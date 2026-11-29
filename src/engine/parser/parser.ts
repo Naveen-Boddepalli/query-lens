@@ -89,6 +89,7 @@ import type {
   AggregateArg,
   AggregateFn,
   AnalyzeStatement,
+  CreateStatisticsStatement,
   CompareOp,
   CompoundStatement,
   DeleteStatement,
@@ -134,7 +135,7 @@ class ParseError extends Error {
 const OUT_OF_SCOPE: Record<string, string> = {
   USING: 'USING is not in the v0 subset — write the equality out: JOIN t ON a.x = t.y.',
   DISTINCT: 'DISTINCT applies to the whole SELECT list — write `SELECT DISTINCT a, b …` — or to an aggregate\'s argument, as in `COUNT(DISTINCT x)`.',
-  CREATE: 'QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.',
+  CREATE: 'The one CREATE QueryLens runs is CREATE STATISTICS name ON a, b FROM t. Edit the seed data to change a table.',
   DROP: 'QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.',
 };
 
@@ -1988,9 +1989,10 @@ export const MAX_HISTOGRAM_BUCKETS = 100;
 
 /**
  * Words the parser reads by their spelling in one place only, and so are not keywords: a column may still be called
- * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5) is where.
+ * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5) and `CREATE STATISTICS s (dependencies, ndistinct) ON …`
+ * (plan.md §28.5 Q1) are where.
  */
-export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS']);
+export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT']);
 
 function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
   const analyzeToken = c.expectKeyword('ANALYZE', 'to begin an analyze');
@@ -2019,6 +2021,81 @@ function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
   return { kind: 'analyze', table, span: { from: analyzeToken.from, to: table.span.to } };
 }
 
+/* -------------------------------------------------------------------------- */
+/* CREATE STATISTICS                                                           */
+/* -------------------------------------------------------------------------- */
+
+/** The extended statistics kinds PostgreSQL has; QueryLens builds the first two (plan.md §28.5 Q1). */
+const STATISTICS_KINDS = ['dependencies', 'ndistinct'] as const;
+
+/** `CREATE STATISTICS name [(kind [, kind])] ON column, column FROM table` (plan.md §28.5 Q1). */
+function parseCreateStatisticsBody(c: Cursor): CreateStatisticsStatement {
+  const createToken = c.expectKeyword('CREATE', 'to begin CREATE STATISTICS');
+  c.next(); // STATISTICS, already seen by the caller
+  const nameToken = c.peek();
+  if (nameToken.type !== 'identifier') {
+    throw new ParseError(`Expected a name for the statistics after CREATE STATISTICS, found ${describe(nameToken)}.`, nameToken, 'For example: CREATE STATISTICS dept_office ON department, office FROM employees');
+  }
+  c.next();
+  const kinds: CreateStatisticsStatement['kinds'] = [];
+  if (c.peek().type === 'lparen') {
+    c.next();
+    for (;;) {
+      const kind = c.peek();
+      const word = kind.value.toLowerCase();
+      if (kind.type !== 'identifier' || !(STATISTICS_KINDS as readonly string[]).includes(word)) {
+        throw new ParseError(
+          word === 'mcv' ? 'QueryLens builds dependencies and ndistinct statistics, not mcv.' : `Expected dependencies or ndistinct, found ${describe(kind)}.`,
+          kind,
+          'A statistics object holds dependencies (how far one column fixes the other), ndistinct (how many distinct pairs), or both.',
+        );
+      }
+      c.next();
+      const k = word as (typeof STATISTICS_KINDS)[number];
+      if (!kinds.includes(k)) kinds.push(k);
+      if (c.peek().type === 'comma') {
+        c.next();
+        continue;
+      }
+      const close = c.peek();
+      if (close.type !== 'rparen') throw new ParseError(`Expected \`)\` after the statistics kinds, found ${describe(close)}.`, close);
+      c.next();
+      break;
+    }
+  }
+  c.expectKeyword('ON', 'before the columns the statistics cover');
+  const columns: { name: string; span: Span }[] = [];
+  for (;;) {
+    const column = c.expectIdentifier('a column name');
+    columns.push({ name: column.value, span: { from: column.from, to: column.to } });
+    if (c.peek().type !== 'comma') break;
+    c.next();
+  }
+  if (columns.length !== 2) {
+    const at = columns[2] ?? columns[0]!;
+    throw new ParseError(
+      `QueryLens's extended statistics cover exactly two columns, not ${String(columns.length)}.`,
+      at.span,
+      'Name two columns that move together: ON department, office.',
+    );
+  }
+  if (columns[0]!.name === columns[1]!.name) {
+    const at = columns[1]!;
+    throw new ParseError('The two columns must be different.', at.span);
+  }
+  c.expectKeyword('FROM', 'before the table the statistics are on');
+  const table = parseTableRef(c);
+  expectStatementEnd(c);
+  return {
+    kind: 'createStatistics',
+    name: nameToken.value,
+    kinds: kinds.length === 0 ? [...STATISTICS_KINDS] : STATISTICS_KINDS.filter((k) => kinds.includes(k)),
+    columns: [columns[0]!, columns[1]!],
+    table,
+    span: { from: createToken.from, to: table.span.to },
+  };
+}
+
 export type StatementOutcome = { ok: true; ast: Statement } | { ok: false; error: QueryError };
 
 /**
@@ -2032,6 +2109,10 @@ export function parseStatement(sql: string): StatementOutcome {
     const first = c.peek();
     if (first.type === 'keyword' && first.upper === 'EXPLAIN') return parseExplainBody(c);
     if (first.type === 'keyword' && first.upper === 'ANALYZE') return parseAnalyzeBody(c);
+    const second = c.peekAt(1);
+    if (first.type === 'keyword' && first.upper === 'CREATE' && second.type === 'identifier' && second.upper === 'STATISTICS') {
+      return parseCreateStatisticsBody(c);
+    }
     if (first.type === 'keyword' && first.upper === 'DELETE') return parseDeleteBody(c);
     if (first.type === 'keyword' && first.upper === 'INSERT') return parseInsertBody(c);
     if (first.type === 'keyword' && first.upper === 'UPDATE') return parseUpdateBody(c);

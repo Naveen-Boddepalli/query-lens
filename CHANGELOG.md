@@ -67,6 +67,17 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   a broadcast holds one per worker, and beats both on a key with only five values. A new test holds the sort's answer
   to the engine's own, row for row, over random queries; the join's count is held to the engine's as before.
 
+- **Extended statistics** (plan.md §28.5 Q1). `CREATE STATISTICS dept_office ON department, office FROM employees`,
+  PostgreSQL's statement, tells the planner two columns are not independent. `dependencies` measures how far each
+  fixes the other, and an `AND` of an equality on each is priced from it: on the `employees` preset the correlated
+  query's estimate goes from 0 rows to 10, its q-error from 11.0× to 1.00×. `ndistinct` counts the distinct pairs, and
+  a `GROUP BY` or `DISTINCT` of both estimates 25 groups instead of 250. With no kinds named you get both. `EXPLAIN`
+  prints the old estimate beside the new one (`est ~10 rows, ~0 without dept_office`). The object counts at once on a
+  table that has never been analyzed, and from the next `ANALYZE` on one that has, as in PostgreSQL. It covers exactly
+  two columns. There is no `mcv` kind, so a dependency still assumes the values asked for go together, and the docs say
+  so. [Histograms](/tools/histograms) gains a section with the three queries under each kind. Two steps close the
+  histograms lesson, and a new challenge, *Two columns that move together*, starts on the kind that does not help.
+
 ### Changed
 
 - **Dependency updates** (Dependabot #49, the dev group): `@axe-core/playwright` 4.13.0 → 4.14.0, `@playwright/test`

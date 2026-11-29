@@ -189,6 +189,39 @@ export const EXECUTION_STEPS: Record<string, LessonStep[]> = {
         </>
       ),
     },
+    {
+      heading: 'Two columns the planner takes for independent',
+      body: (
+        <>
+          A histogram is one column&rsquo;s. On the employees preset {code('department')} fixes {code('office')}, but
+          for {code("department = 'engineering' AND office = 'building-1'")} the planner multiplies 1/25 by 1/25 and
+          estimates <strong>0</strong> rows of 250. There are <strong>10</strong>: 11.0×.{' '}
+          {code('CREATE STATISTICS dept_office (dependencies) ON department, office FROM employees')} measures how far
+          one column fixes the other — here outright, degree 1 — and the estimate becomes P(department) alone:{' '}
+          <strong>10</strong>, 1.00×.
+        </>
+      ),
+      link: to('pairDependencies', 'Open the dependency'),
+      tryThis: (
+        <>
+          In the Playground, on the employees preset, run the {code('CREATE STATISTICS')} statement and then the
+          preset&rsquo;s {code('EXPLAIN ANALYZE')}: the scan prints both estimates, {code('~10 rows, ~0 without dept_office')}.
+        </>
+      ),
+    },
+    {
+      heading: 'A dependency does not count groups',
+      body: (
+        <>
+          The same object leaves {code('GROUP BY department, office')} at <strong>250</strong> groups estimated, 25 / 25
+          multiplied, against <strong>25</strong> real ones: 9.65×. Counting groups needs the pair&rsquo;s distinct count,
+          the {code('ndistinct')} kind. With both kinds, all three estimates are right. Neither kind can tell that{' '}
+          {code("'engineering'")} and {code("'building-2'")} never meet: the dependency assumes the values asked for go
+          together, and still estimates ten rows.
+        </>
+      ),
+      link: to('pairBoth', 'Open both kinds'),
+    },
   ],
   parallel: [
     {

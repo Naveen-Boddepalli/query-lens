@@ -411,6 +411,20 @@ export interface AnalyzeStatement {
   span: Span;
 }
 
+/**
+ * `CREATE STATISTICS name [(dependencies, ndistinct)] ON a, b FROM table` (plan.md §28.5 Q1), PostgreSQL's spelling: an
+ * extended statistics object over two of the table's columns. A statistics statement, as `ANALYZE` is — it defines
+ * what to compute, and changes no row and no table's shape. Without kinds, both.
+ */
+export interface CreateStatisticsStatement {
+  kind: 'createStatistics';
+  name: string;
+  kinds: ('dependencies' | 'ndistinct')[];
+  columns: [{ name: string; span: Span }, { name: string; span: Span }];
+  table: TableRef;
+  span: Span;
+}
+
 /** Every statement form `parseStatement` can produce. `parse` stays SELECT-only. */
 export type Statement =
   | SelectStatement
@@ -419,7 +433,8 @@ export type Statement =
   | InsertStatement
   | UpdateStatement
   | ExplainStatement
-  | AnalyzeStatement;
+  | AnalyzeStatement
+  | CreateStatisticsStatement;
 
 /**
  * The direct sub-expressions of a node, in source order. An `exists` has none here: its subquery is a different

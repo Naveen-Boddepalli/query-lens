@@ -21,6 +21,7 @@ export type {
   AggregateArg,
   AggregateFn,
   AnalyzeStatement,
+  CreateStatisticsStatement,
   CompareOp,
   CompoundStatement,
   DeleteStatement,

@@ -14,7 +14,8 @@
  */
 
 import type { CompareOp, Expr } from '../parser/index.ts';
-import type { Row, SqlValue, Table } from '../types.ts';
+import type { ExtendedStatistics, Row, SqlValue, Table } from '../types.ts';
+import { computeExtended } from '../stats.ts';
 import { columnsOfIndex } from '../index/spec.ts';
 import { conjuncts, lookupKeysOf, rangeOn } from './plan.ts';
 import type { Plan } from './plan.ts';
@@ -43,6 +44,11 @@ export interface CostEstimate {
    * pages (plan.md §28.5 I4). Absent means a rescan costs `estPages`, as a scan's does.
    */
   rescanPages?: number;
+  /**
+   * Set when extended statistics (plan.md §28.5 Q1) priced this node: the object's name and the rows the estimate
+   * would have been without it, every column independent.
+   */
+  without?: { rows: number; statistics: string };
 }
 
 /** Per-node estimates for one plan tree, keyed by node identity. */
@@ -80,6 +86,44 @@ export function ndistinct(table: Table, column: string): number {
   return stat ? Math.max(stat.nDistinct, 1) : liveNdistinct(table.rows, column);
 }
 
+const liveExtended = new WeakMap<Table, ExtendedStatistics[]>();
+
+/**
+ * A table's extended statistics as the planner reads them (plan.md §28.5 Q1), on the same rule as every column's:
+ * what `ANALYZE` stored when it has run — which leaves out an object defined after it — and otherwise the objects
+ * `CREATE STATISTICS` defined, computed off the live rows.
+ */
+export function extendedStatisticsOf(table: Table): ExtendedStatistics[] {
+  if (table.stats) return table.stats.extended ?? [];
+  const defs = table.statistics ?? [];
+  if (defs.length === 0) return [];
+  let live = liveExtended.get(table);
+  if (!live) {
+    live = defs.map((d) => computeExtended(table.rows, d));
+    liveExtended.set(table, live);
+  }
+  return live;
+}
+
+/**
+ * The distinct groups a list of the table's columns makes, with the pair's own count from extended statistics standing
+ * in for the product of two columns' counts when an object covers both (plan.md §28.5 Q1); `without` is the product
+ * alone, set only when an object was used.
+ */
+function groupCount(table: Table, columns: readonly string[]): { groups: number; basis: string; without?: { groups: number; statistics: string } } {
+  const product = (cols: readonly string[]) => cols.reduce((p, n) => p * ndistinct(table, n), 1);
+  const stat = extendedStatisticsOf(table).find((x) => x.ndistinct !== undefined && x.columns.every((c) => columns.includes(c)));
+  if (!stat || stat.ndistinct === undefined) {
+    return { groups: product(columns), basis: columns.map((c) => `ndistinct(${c})`).join(' × ') };
+  }
+  const rest = columns.filter((c) => !stat.columns.includes(c));
+  return {
+    groups: stat.ndistinct * product(rest),
+    basis: [`${String(stat.ndistinct)} distinct (${stat.columns.join(', ')}) in ${stat.name}`, ...rest.map((c) => `ndistinct(${c})`)].join(' × '),
+    without: { groups: product(columns), statistics: stat.name },
+  };
+}
+
 function columnName(expr: Expr): string | null {
   if (expr.kind !== 'compare') return null;
   if (expr.left.kind === 'column') return expr.left.name;
@@ -98,6 +142,46 @@ interface Selectivity {
   fraction: number;
   /** Terse enough to sit on a plan node. */
   basis: string;
+  /** Set when extended statistics changed the answer (plan.md §28.5 Q1): the fraction without them, and their name. */
+  without?: { fraction: number; statistics: string };
+}
+
+/**
+ * An `AND`'s equalities on two columns a functional dependency covers (plan.md §28.5 Q1), priced as PostgreSQL prices
+ * them: `P(a = x AND b = y) = P(a = x) × (d + (1 − d) × P(b = y))`, `d` the degree to which `a` fixes `b`, taking
+ * whichever direction has the higher degree. At `d = 1` the second equality excludes nothing; at `d = 0` it is the
+ * independent product again. Null when no object covers two of the conjuncts.
+ */
+function dependencySelectivity(parts: readonly Expr[], table: Table): { selectivity: Selectivity; used: Expr[] } | null {
+  const stats = extendedStatisticsOf(table).filter((x) => x.dependencies);
+  if (stats.length === 0) return null;
+  const equalities = new Map<string, Expr>();
+  for (const part of parts) {
+    if (part.kind !== 'compare' || part.op !== '=') continue;
+    const column = columnName(part);
+    const literal = literalValue(part);
+    const sides = [part.left.kind, part.right.kind];
+    if (column === null || literal === null || !sides.includes('column') || !sides.includes('literal')) continue;
+    if (!equalities.has(column)) equalities.set(column, part);
+  }
+  for (const stat of stats) {
+    if (!stat.columns.every((c) => equalities.has(c))) continue;
+    const best = [...stat.dependencies!].sort((x, y) => y.degree - x.degree)[0]!;
+    const fromPart = equalities.get(best.from)!;
+    const toPart = equalities.get(best.to)!;
+    const from = equalitySelectivity(best.from, table, literalValue(fromPart));
+    const to = equalitySelectivity(best.to, table, literalValue(toPart));
+    const d = best.degree;
+    return {
+      selectivity: {
+        fraction: from.fraction * (d + (1 - d) * to.fraction),
+        basis: `${from.basis} × (${d.toFixed(2)} + ${(1 - d).toFixed(2)} × ${to.basis}), ${best.from} → ${best.to} in ${stat.name}`,
+        without: { fraction: from.fraction * to.fraction, statistics: stat.name },
+      },
+      used: [fromPart, toPart],
+    };
+  }
+  return null;
 }
 
 /**
@@ -303,6 +387,19 @@ function boundedRanges(parts: readonly Expr[]): { ranges: { column: string; low:
 export function selectivityOf(expr: Expr, table: Table): Selectivity {
   switch (expr.kind) {
     case 'and': {
+      // Two equalities a functional dependency covers are priced together (plan.md §28.5 Q1); the rest as before.
+      const dependency = dependencySelectivity(conjuncts(expr), table);
+      if (dependency) {
+        const others = conjuncts(expr).filter((part) => !dependency.used.includes(part));
+        const rest = others.map((part) => selectivityOf(part, table));
+        const restFraction = rest.reduce((product, piece) => product * piece.fraction, 1);
+        const d = dependency.selectivity;
+        return {
+          fraction: d.fraction * restFraction,
+          basis: [d.basis, ...rest.map((piece) => piece.basis)].join(' × '),
+          without: { fraction: d.without!.fraction * restFraction, statistics: d.without!.statistics },
+        };
+      }
       const { ranges, rest } = boundedRanges(conjuncts(expr));
       if (ranges.length > 0) {
         const pieces = [
@@ -544,8 +641,13 @@ function estimateNode(
     }
     case 'SeqScan': {
       if (plan.filter) {
-        const { fraction, basis } = selectivityOf(plan.filter, table);
-        estimate = { estRows: clampRows(rowCount * fraction), estPages: heapPages, basis };
+        const { fraction, basis, without } = selectivityOf(plan.filter, table);
+        estimate = {
+          estRows: clampRows(rowCount * fraction),
+          estPages: heapPages,
+          basis,
+          ...(without ? { without: { rows: clampRows(rowCount * without.fraction), statistics: without.statistics } } : {}),
+        };
       } else {
         estimate = { estRows: rowCount, estPages: heapPages, basis: 'every row' };
       }
@@ -636,8 +738,13 @@ function estimateNode(
     }
     case 'Filter': {
       const child = estimateNode(plan.child, table, rowsPerPage, into, otherTables);
-      const { fraction, basis } = selectivityOf(plan.predicate, table);
-      estimate = { estRows: clampRows(child.estRows * fraction), estPages: child.estPages, basis };
+      const { fraction, basis, without } = selectivityOf(plan.predicate, table);
+      estimate = {
+        estRows: clampRows(child.estRows * fraction),
+        estPages: child.estPages,
+        basis,
+        ...(without ? { without: { rows: clampRows(child.estRows * without.fraction), statistics: without.statistics } } : {}),
+      };
       break;
     }
     case 'HashDistinct':
@@ -649,10 +756,14 @@ function estimateNode(
       const project = plan.child.op === 'Project' ? plan.child.columns : null;
       let bound = child.estRows;
       let basis = 'no distinct-value statistic for this list';
+      let without: CostEstimate['without'];
       if (project?.kind === 'columns' && project.names.every((n) => table.columns.includes(n))) {
-        const distinct = project.names.reduce((product, n) => product * ndistinct(table, n), 1);
-        bound = Math.min(child.estRows, distinct);
-        basis = `min(${String(child.estRows)}, ${project.names.map((n) => `${String(ndistinct(table, n))} distinct ${n}`).join(' × ')})`;
+        const counted = groupCount(table, project.names);
+        bound = Math.min(child.estRows, counted.groups);
+        basis = counted.without
+          ? `min(${String(child.estRows)}, ${counted.basis})`
+          : `min(${String(child.estRows)}, ${project.names.map((n) => `${String(ndistinct(table, n))} distinct ${n}`).join(' × ')})`;
+        if (counted.without) without = { rows: clampRows(Math.min(child.estRows, counted.without.groups)), statistics: counted.without.statistics };
       }
       // A sort-based DISTINCT spills exactly like `Sort`: every row written once and read back once.
       const spill = plan.op === 'SortDistinct' ? 2 * Math.max(1, Math.ceil(child.estRows / rowsPerPage)) : 0;
@@ -660,6 +771,7 @@ function estimateNode(
         estRows: clampRows(bound),
         estPages: child.estPages + spill,
         basis: plan.op === 'SortDistinct' ? `${basis}; sorted first (${String(spill)} spill pages)` : basis,
+        ...(without ? { without } : {}),
       };
       break;
     }
@@ -703,15 +815,19 @@ function estimateNode(
           const owner = key.slice(0, dot) === table.name ? table : otherTables[key.slice(0, dot)];
           return owner ? ndistinct(owner, key.slice(dot + 1)) : 1;
         };
-        const groups = plan.groupBy.reduce((product, col) => product * ndistinctOf(col), 1);
-        const groupBasis = `${plan.groupBy.map((c) => `ndistinct(${c})`).join(' × ')}, capped at the input`;
+        // Extended statistics (plan.md §28.5 Q1) count a pair of the table's own columns together.
+        const own = plan.groupBy.every((c) => !c.includes('.') && table.columns.includes(c)) ? groupCount(table, plan.groupBy) : null;
+        const groups = own ? own.groups : plan.groupBy.reduce((product, col) => product * ndistinctOf(col), 1);
+        const groupBasis = `${own?.without ? own.basis : plan.groupBy.map((c) => `ndistinct(${c})`).join(' × ')}, capped at the input`;
+        const cap = (n: number) => Math.max(1, Math.min(child.estRows, clampRows(n)));
         estimate = {
-          estRows: Math.max(1, Math.min(child.estRows, clampRows(groups))),
+          estRows: cap(groups),
           estPages: child.estPages + spillPages,
           basis:
             plan.op === 'SortAggregate'
               ? `${groupBasis}; sorts ${String(child.estRows)} rows first (${String(spillPages)} spill pages)`
               : groupBasis,
+          ...(own?.without ? { without: { rows: cap(own.without.groups), statistics: own.without.statistics } } : {}),
         };
       }
       break;

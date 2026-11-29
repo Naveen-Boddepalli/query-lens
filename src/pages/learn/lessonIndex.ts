@@ -158,8 +158,9 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
       {
         id: 'histograms',
         title: 'Histograms: how many buckets an estimate needs',
-        minutes: 4,
-        summary: 'ANALYZE cuts a column into buckets of equal depth. Too few, and a range over a gap is guessed many times too high.',
+        minutes: 6,
+        summary:
+          'ANALYZE cuts a column into buckets of equal depth. Too few, and a range over a gap is guessed many times too high. Two correlated columns need statistics of their own.',
       },
       {
         id: 'parallel',

@@ -61,7 +61,14 @@ function planLines(root: PlanNode, actual: ReadonlyMap<string, number> | null): 
   const lines: string[] = [];
   const walk = (node: PlanNode, depth: number): void => {
     const parts: string[] = [];
-    if (node.estRows !== undefined) parts.push(`est ~${String(node.estRows)} rows`);
+    // Priced by extended statistics (plan.md §28.5 Q1): the estimate without them beside it, so the plan shows both.
+    if (node.estRows !== undefined) {
+      parts.push(
+        node.estWithout
+          ? `est ~${String(node.estRows)} rows, ~${String(node.estWithout.rows)} without ${node.estWithout.statistics}`
+          : `est ~${String(node.estRows)} rows`,
+      );
+    }
     const rows = actual?.get(nodeKey(node.op, node.table));
     if (rows !== undefined) {
       parts.push(`actual ${String(rows)} rows`);

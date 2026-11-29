@@ -125,6 +125,11 @@ export interface PlanNode {
   estRows?: number;
   /** The heuristic behind `estRows`, in a few words. */
   estBasis?: string;
+  /**
+   * Set when extended statistics (plan.md §28.5 Q1) priced this node: the statistics object, and what the estimate
+   * would have been without it — every column independent — so a plan can show both.
+   */
+  estWithout?: { rows: number; statistics: string };
   /** The same disambiguator a matching `execute` event's own `table` carries — see its doc comment. */
   table?: string;
   children?: PlanNode[];
@@ -331,6 +336,34 @@ export interface Table {
    * when it is absent.
    */
   stats?: TableStats;
+  /**
+   * The table's extended statistics objects (plan.md §28.5 Q1), as `CREATE STATISTICS` defined them — definitions
+   * only. `ANALYZE` computes them into `stats.extended`; until the table has been analyzed at all, the planner reads
+   * them off the live rows, as it does every column's statistics. The caller persists this the way it does `stats`.
+   */
+  statistics?: ExtendedStatisticsDef[];
+}
+
+/** The kinds of extended statistics QueryLens builds — two of PostgreSQL's three (no `mcv`). */
+export type ExtendedStatisticsKind = 'dependencies' | 'ndistinct';
+
+/** `CREATE STATISTICS name (kinds) ON a, b FROM table` (plan.md §28.5 Q1): what to compute about two columns together. */
+export interface ExtendedStatisticsDef {
+  name: string;
+  columns: [string, string];
+  kinds: ExtendedStatisticsKind[];
+}
+
+/**
+ * One extended statistics object, computed (plan.md §28.5 Q1). PostgreSQL's `pg_stats_ext` names them: `dependencies`
+ * holds, for each direction, the fraction of rows whose first column's value fixes the second's — the rows in groups
+ * (by the first column) where every row has the same second value; `ndistinct` counts the distinct pairs.
+ */
+export interface ExtendedStatistics {
+  name: string;
+  columns: [string, string];
+  dependencies?: { from: string; to: string; degree: number }[];
+  ndistinct?: number;
 }
 
 /**
@@ -368,6 +401,8 @@ export interface ColumnStats {
 export interface TableStats {
   rowCount: number;
   columns: Record<string, ColumnStats>;
+  /** The table's extended statistics objects as `ANALYZE` computed them (plan.md §28.5 Q1); absent when it had none. */
+  extended?: ExtendedStatistics[];
 }
 
 /** One index a table declares — its columns in key order. More than one column makes it composite. */
@@ -545,6 +580,11 @@ export interface RunResult {
    * a caller never re-attaches has no effect beyond its own trace and `rows`' one-time printout.
    */
   analyze?: { table: string; stats: TableStats };
+  /**
+   * Present only for a successful `CREATE STATISTICS` (plan.md §28.5 Q1): the definition, which the caller appends to
+   * the table's `statistics` the way it attaches `analyze.stats` — nothing in the engine keeps it otherwise.
+   */
+  statistics?: { table: string; definition: ExtendedStatisticsDef };
   /**
    * The write-ahead log a logged write leaves (plan.md §28.5 I2), present only when the caller attached one
    * (`RunHooks.engineLog`) and the write succeeded — or a `BEGIN`, `COMMIT` or `ROLLBACK` did. The caller keeps it for

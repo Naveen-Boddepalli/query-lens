@@ -3,8 +3,8 @@ title: Supported SQL
 description: The exact SQL subset QueryLens's parser accepts, and what it says when you write something outside it.
 ---
 
-QueryLens implements four statements — `SELECT`, `DELETE`, `INSERT` and `UPDATE` — plus `EXPLAIN` for a `SELECT`
-and `ANALYZE` for a table, over one table at a time (more, for a chain of `JOIN`s, or SELECTs combined by
+QueryLens implements four statements — `SELECT`, `DELETE`, `INSERT` and `UPDATE` — plus `EXPLAIN` for a `SELECT`,
+`ANALYZE` for a table and [`CREATE STATISTICS`](#create-statistics) for two of its columns, over one table at a time (more, for a chain of `JOIN`s, or SELECTs combined by
 [`UNION`, `INTERSECT` or `EXCEPT`](#union-intersect-except)). This page is the complete
 subset: if it isn't listed here, the parser does not accept it yet, and it will tell you so by name rather than
 failing with a generic syntax error.
@@ -350,6 +350,22 @@ them. No `WHERE`, no `JOIN`: `ANALYZE` names exactly one table. `WITH n BUCKETS`
 T5) sets how many buckets each column's histogram gets, 1 to 100; without it, 10. `WITH` and `BUCKETS` are read
 as words only there, so a column may still be called `buckets`.
 
+## CREATE STATISTICS
+
+```sql
+CREATE STATISTICS dept_office ON department, office FROM employees;
+CREATE STATISTICS dept_office (dependencies) ON department, office FROM employees;
+```
+
+PostgreSQL's statement (plan.md §28.5 Q1): an extended statistics object over two columns of one table, which tells
+the planner they are not independent. `dependencies` records how far each column fixes the other, for an `AND` of an
+equality on each; `ndistinct` the number of distinct pairs, for a `GROUP BY` or `DISTINCT` of both; with no kinds
+named, both. It changes no rows. Its result is what it would hold now, one row per dependency or count, and every
+later query in the session reads it — at once on a table that has never been `ANALYZE`d, and from the next `ANALYZE`
+on one that has, as in PostgreSQL. `EXPLAIN` then prints the estimate it replaced beside the new one:
+`est ~10 rows, ~0 without dept_office`. Exactly two columns; no `mcv` kind; no `DROP STATISTICS` — choosing the
+dataset again starts its tables with none. See [Statistics](/docs/reference/limits#statistics).
+
 ## DELETE, INSERT, UPDATE
 
 ```sql
@@ -395,7 +411,9 @@ with a generic syntax error:
 | A subquery used as a value that reads the outer query's table | *There is no table called `customers` in this query.* — it runs once, on its own; for a per-row test, use `EXISTS`. |
 | `EXISTS` under `OR`, or in `HAVING`, `DELETE` or `UPDATE` | *EXISTS has to be one of the conditions WHERE joins with AND* — it runs as a semi-join, which keeps or drops whole rows. |
 | `BEGIN` / `COMMIT` / `ROLLBACK` | In the Playground with the write-ahead log on (*Durability*): one session, one transaction at a time — see [the limits](/docs/reference/limits#transactions). Without the log: *`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.* Two sessions sharing a table run in [Transaction schedules](/tools/schedule). |
-| `CREATE` / `DROP` | *QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.* |
+| `CREATE TABLE`, `CREATE INDEX` and every other `CREATE` | *The one CREATE QueryLens runs is CREATE STATISTICS name ON a, b FROM t. Edit the seed data to change a table.* |
+| `CREATE STATISTICS s (mcv) …`, or on one or three columns | *QueryLens builds dependencies and ndistinct statistics, not mcv.* — or *QueryLens's extended statistics cover exactly two columns, not 3.* |
+| `DROP` | *QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.* |
 
 ## The seed tables
 

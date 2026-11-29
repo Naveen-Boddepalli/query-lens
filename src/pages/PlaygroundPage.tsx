@@ -454,6 +454,18 @@ export function PlaygroundPage() {
           });
         }
       }
+
+      // CREATE STATISTICS (plan.md §28.5 Q1) the same way: the definition joins the table, for the next query and the
+      // next ANALYZE to read.
+      if (next.statistics) {
+        const { table, definition } = next.statistics;
+        const target = database.tables[table];
+        if (target) {
+          setDb({
+            tables: { ...database.tables, [table]: { ...target, statistics: [...(target.statistics ?? []), definition] } },
+          });
+        }
+      }
     },
     [sql, db, options, playback, predictOn, durability],
   );

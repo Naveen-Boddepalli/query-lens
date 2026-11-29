@@ -313,15 +313,27 @@ index entries of the rows it touches.
 - **A statement, not a button.** Its answer travels through the trace, the URL, a saved moment and
   an assignment link the same way any other statement's does — there is nothing about `ANALYZE`
   itself that the rest of the app treats specially.
-- **Single-column only — nothing records how two columns co-occur**, which is the independence
-  assumption every `AND` in `WHERE` makes (`fraction × fraction`) and exactly where it can badly
-  fail. The `employees` preset dataset is built to show it: `department` and `office` are perfectly
-  correlated, so `WHERE department = 'x' AND office = 'y'` is no narrower than `department = 'x'`
-  alone, but the optimizer estimates it as if the two were independent. `EXPLAIN ANALYZE` reports
-  the gap as **q-error** (`max(est/actual, actual/est)`, the metric Leis et al.'s *How Good Are
-  Query Optimizers, Really?* uses) beside any operator whose estimate is off by 2× or more — the
-  `employees` headline query measures **11×**. Nothing here *corrects* for the correlation; naming
-  it honestly is the whole feature.
+- **Column by column, unless you say otherwise.** Every `AND` in `WHERE` multiplies its parts' fractions, the
+  independence assumption, and that is exactly where it can badly fail. The `employees` preset dataset is built to
+  show it: `department` and `office` are perfectly correlated, so `WHERE department = 'x' AND office = 'y'` is no
+  narrower than `department = 'x'` alone, but the optimizer estimates it as if the two were independent.
+  `EXPLAIN ANALYZE` reports the gap as **q-error** (`max(est/actual, actual/est)`, the metric Leis et al.'s *How Good
+  Are Query Optimizers, Really?* uses) beside any operator whose estimate is off by 2× or more — the `employees`
+  headline query measures **11×**.
+- **[`CREATE STATISTICS`](/docs/reference/sql#create-statistics) corrects it, for two columns** (plan.md §28.5 Q1),
+  PostgreSQL's two kinds of extended statistics. `dependencies` measures PostgreSQL's *dependency degree* both ways —
+  the share of rows whose value of one column decides the other's — and an `AND` of an equality on each is priced
+  `P(a) · (d + (1 − d) · P(b))`, the stronger direction's: degree 1, and the estimate is `P(a)` alone. On `employees`
+  the 11× falls to 1.00×. `ndistinct` counts the distinct pairs, and a `GROUP BY` or `DISTINCT` of both columns
+  estimates that many groups — 25, where multiplying the two columns' counts says 250. Neither kind does the other's
+  job, and [Histograms](/tools/histograms) shows the three queries under each. `EXPLAIN` prints the estimate the
+  object replaced beside the new one, `est ~10 rows, ~0 without dept_office`, on the node it priced.
+- **What it leaves out.** Exactly two columns per object; no `mcv` list, so a dependency still assumes the values
+  asked for go together — `department = 'engineering' AND office = 'building-2'`, which matches nothing, is estimated
+  at ten rows (PostgreSQL's `mcv` kind is how it catches that); only equalities against a literal, not ranges or
+  `IN`; no `DROP STATISTICS` — choosing the dataset again starts its tables with none. Like a column's statistics, an
+  object counts at once on a table never `ANALYZE`d, read off the live rows, and on an analyzed one only from the next
+  `ANALYZE`, which stores it in the snapshot.
 
 ## Parallel execution
 

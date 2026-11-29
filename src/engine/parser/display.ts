@@ -10,6 +10,7 @@ import type { ASTNode, Span } from '../types.ts';
 import type { Emit } from '../trace.ts';
 import type {
   AnalyzeStatement,
+  CreateStatisticsStatement,
   CompoundStatement,
   DeleteStatement,
   Expr,
@@ -316,6 +317,7 @@ const ROOT_KIND = {
   INSERT: 'InsertStatement',
   UPDATE: 'UpdateStatement',
   ANALYZE: 'AnalyzeStatement',
+  'CREATE STATISTICS': 'CreateStatisticsStatement',
 } as const;
 
 function root(
@@ -580,6 +582,33 @@ export function emitUpdateParseEvents(emit: Emit, ast: UpdateStatement): void {
   const tree = root([...children], ast.span, 'UPDATE');
   emit(
     `Parsing is done: ${countNodes(tree)} AST nodes and no data touched. The planner turns the WHERE clause into a plan next — the SET clause has nothing to plan, it only takes effect once a row is found.`,
+    { stage: 'parse', ast: tree, span: ast.span },
+  );
+}
+
+/** The display tree for `CREATE STATISTICS` (plan.md §28.5 Q1): its name and kinds, its two columns, its table. */
+export function createStatisticsDisplayTree(ast: CreateStatisticsStatement): ASTNode {
+  const statistics: ASTNode = { id: 'statistics', kind: 'Statistics', label: ast.name, detail: ast.kinds.join(', '), span: ast.span };
+  const columns: ASTNode = {
+    id: 'columns',
+    kind: 'Columns',
+    label: 'ON',
+    detail: ast.columns.map((c) => c.name).join(', '),
+    span: { from: ast.columns[0].span.from, to: ast.columns[1].span.to },
+    children: ast.columns.map((c, i) => ({ id: `columns.c${String(i)}`, kind: 'Column', label: c.name, span: c.span })),
+  };
+  return root([statistics, columns, updateTableNode(ast.table)], ast.span, 'CREATE STATISTICS');
+}
+
+/** The parse stage for `CREATE STATISTICS`: one step for the columns, one for the whole. Nothing to plan follows. */
+export function emitCreateStatisticsParseEvents(emit: Emit, ast: CreateStatisticsStatement): void {
+  const tree = createStatisticsDisplayTree(ast);
+  emit(
+    `Read the columns: \`${ast.name}\` is about \`${ast.columns[0].name}\` and \`${ast.columns[1].name}\` of \`${ast.table.name}\` together — ${ast.kinds.join(' and ')}.`,
+    { stage: 'parse', ast: tree, span: { from: ast.columns[0].span.from, to: ast.table.span.to } },
+  );
+  emit(
+    `Parsing is done: ${String(countNodes(tree))} AST nodes and no data touched. CREATE STATISTICS defines what to learn about the two columns; there is nothing to plan.`,
     { stage: 'parse', ast: tree, span: ast.span },
   );
 }

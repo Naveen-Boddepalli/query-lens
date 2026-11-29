@@ -2186,6 +2186,26 @@ test('the plan can be read as relational algebra, and copied as a σ π ⋈ γ e
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('\\sigma_{age > 30}');
 });
 
+test('CREATE STATISTICS on the correlated columns, and EXPLAIN ANALYZE prints both estimates (plan.md §28.5 Q1)', async ({ page }) => {
+  await page.goto('/playground?x=0');
+  await page.getByRole('button', { name: 'employees', exact: true }).click();
+  const editor = page.locator('.cm-content');
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('CREATE STATISTICS dept_office ON department, office FROM employees');
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByRole('cell', { name: 'department → office' })).toBeVisible();
+  await expect(page.getByText(/`department` fixes `office` outright/).first()).toBeVisible();
+
+  // The same session's next query reads the object: the scan's estimate is now the count, the old one beside it.
+  await page.getByRole('button', { name: 'Correlated AND' }).click();
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByRole('cell', { name: /SeqScan employees .*est ~10 rows, ~0 without dept_office; actual 10 rows/ })).toBeVisible();
+  await expect(page.getByText(/SeqScan employees.*q-error/)).toHaveCount(0);
+});
+
 /**
  * plan.md §25.4 B6 — EXPLAIN [ANALYZE] as SQL: the keyword works in the editor,
  * and its answer is a result you can read like any other.
@@ -2271,6 +2291,20 @@ test('the histogram tool reads a range estimate off the buckets ANALYZE builds, 
   await expect(page.getByLabel('Readout')).toContainText('181');
   await page.getByRole('region', { name: 'Buckets' }).getByRole('radio', { name: 'Table' }).click();
   await expect(page.getByRole('table').filter({ hasText: 'Rows (assumed)' })).toBeVisible();
+});
+
+test('the histogram tool’s extended-statistics section: each kind fixes its own estimates (plan.md §28.5 Q1)', async ({ page }) => {
+  await page.goto('/tools/histograms?xs=dependencies');
+  const section = page.getByRole('region', { name: 'Two columns at once: extended statistics' });
+  await expect(section).toBeInViewport();
+  const row = (name: string) => section.getByRole('row', { name: new RegExp(`^${name}`) });
+  await expect(row('Both columns equal')).toHaveText(/10\s*0 · 11\.00×\s*10 · 1\.00×/);
+  await expect(row('Grouped by both')).toHaveText(/25\s*250 · 9\.65×\s*250 · 9\.65×/);
+  await section.getByRole('radio', { name: 'ndistinct' }).click();
+  await expect(row('Both columns equal')).toHaveText(/0 · 11\.00×\s*0 · 11\.00×/);
+  await expect(row('Distinct pairs')).toHaveText(/250 · 9\.65×\s*25 · 1\.00×/);
+  await expect(section).toContainText('CREATE STATISTICS dept_office (ndistinct) ON department, office FROM employees;');
+  await expect.poll(() => page.url()).toContain('xs=ndistinct');
 });
 
 test('the parallel tool runs morsels on scripted workers, and work stealing outruns the slow one', async ({ page }) => {

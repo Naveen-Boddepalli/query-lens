@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { DataTable } from '../../ui/DataView.tsx';
 import {
@@ -27,6 +27,8 @@ import {
   ToolShell,
 } from '../../ui/tool/index.ts';
 import { encodeShareState } from '../../ui/urlState.ts';
+import { createStatisticsSql, isPairKinds, PAIR_KINDS, PAIR_STATISTICS_NAME, pairRows } from '../../ui/pairStatistics.ts';
+import type { PairKinds } from '../../ui/pairStatistics.ts';
 
 /**
  * The histogram standalone (plan.md §27.5 T5): `ANALYZE` with a chosen bucket count, and what it does to one range
@@ -36,7 +38,11 @@ import { encodeShareState } from '../../ui/urlState.ts';
  * Laid out on the tool workbench (`src/ui/tool/`): column, bucket count and range in the inspector, the estimate
  * against the real count in the readout, the buckets on the stage with a table view, and the bucket-count sweep below.
  *
- * URL state: `c` (column), `b` (buckets), `lo` and `hi` (the range), parsed defensively.
+ * Below the sweep, extended statistics (plan.md §28.5 Q1): two columns the planner takes for independent, and what a
+ * `CREATE STATISTICS` object of each kind does to three estimates on them.
+ *
+ * URL state: `c` (column), `b` (buckets), `lo` and `hi` (the range), `xs` (the statistics object's kinds), parsed
+ * defensively.
  */
 
 const W = 640;
@@ -52,6 +58,7 @@ function clampInt(raw: string | null, lo: number, hi: number, fallback: number):
 function readInitial() {
   const p = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
   const raw = p.get('c');
+  const xs = p.get('xs');
   const column: HistogramColumnId = isColumnId(raw) ? raw : 'clustered';
   const preset = HISTOGRAM_COLUMNS.find((c) => c.id === column)!.range;
   const low = clampInt(p.get('lo'), HISTOGRAM_LIMITS.minValue, HISTOGRAM_LIMITS.maxValue, preset.low);
@@ -61,6 +68,7 @@ function readInitial() {
     buckets: clampInt(p.get('b'), HISTOGRAM_LIMITS.minBuckets, HISTOGRAM_LIMITS.maxBuckets, DEFAULT_BUCKETS),
     low: Math.min(low, high),
     high: Math.max(low, high),
+    kinds: isPairKinds(xs) ? xs : null,
   };
 }
 
@@ -80,6 +88,8 @@ export function HistogramToolPage() {
   const [high, setHigh] = useState(INITIAL.high);
   const [view, setView] = useState<'diagram' | 'table'>('diagram');
   const [sweepView, setSweepView] = useState<'diagram' | 'table'>('diagram');
+  const [kinds, setKinds] = useState<PairKinds>(INITIAL.kinds ?? 'both');
+  const [kindsChosen, setKindsChosen] = useState(INITIAL.kinds !== null);
   const about = HISTOGRAM_COLUMNS.find((c) => c.id === column)!;
 
   const now = useMemo(() => estimateAt(column, low, high, buckets), [column, low, high, buckets]);
@@ -92,8 +102,9 @@ export function HistogramToolPage() {
     p.set('b', String(buckets));
     p.set('lo', String(low));
     p.set('hi', String(high));
+    if (kindsChosen) p.set('xs', kinds);
     return p.toString();
-  }, [column, buckets, low, high]);
+  }, [column, buckets, low, high, kinds, kindsChosen]);
   useAddressBarQuery(shareQuery);
 
   // The buckets as the planner reads them: equal depth, each holding the same share of the rows the most-common list
@@ -111,6 +122,18 @@ export function HistogramToolPage() {
   )}`;
   const worst = sweep.reduce((a, b) => (b.qError > a.qError ? b : a));
   const best = sweep.reduce((a, b) => (b.qError < a.qError ? b : a));
+
+  const pairs = useMemo(() => pairRows(kinds), [kinds]);
+  const pairSection = useRef<HTMLDivElement>(null);
+  // A link that names the kinds is a link to this section: bring it into view once, on arrival.
+  useEffect(() => {
+    if (INITIAL.kinds !== null) pairSection.current?.scrollIntoView({ block: 'start' });
+  }, []);
+  const createSql = createStatisticsSql(kinds);
+  const pairPlayground = `/playground?${encodeShareState(
+    { sql: `${createSql};`, policy: 'lru', predictOn: false, step: 1, dataset: 'employees' },
+    undefined,
+  )}`;
 
   const resetRange = () => {
     setLow(about.range.low);
@@ -311,6 +334,69 @@ export function HistogramToolPage() {
             />
           )}
         </ToolSection>
+        <div ref={pairSection} id="extended-statistics" className="scroll-mt-4">
+          <ToolSection
+            title="Two columns at once: extended statistics"
+            description={`A histogram is one column’s. On employees, department fixes office, but the planner multiplies their selectivities as if they were independent. ${PAIR_STATISTICS_NAME} tells it otherwise: dependencies for an AND of both, ndistinct for a GROUP BY or DISTINCT of both.`}
+            controls={
+              <Segmented
+                label="Statistics object"
+                size="sm"
+                value={kinds}
+                onChange={(k) => {
+                  setKinds(k);
+                  setKindsChosen(true);
+                }}
+                options={PAIR_KINDS.map((k) => ({ value: k, label: k }))}
+              />
+            }
+          >
+            <p className="font-mono text-label break-words text-ink">{createSql};</p>
+            <DataTable
+              caption={`Three queries on employees, without a statistics object and with ${PAIR_STATISTICS_NAME} (${kinds})`}
+              rows={pairs}
+              keyOf={(r) => r.query.id}
+              columns={[
+                { header: 'Query', cell: (r) => <span title={r.query.sql}>{r.query.label}</span> },
+                { header: 'Really', cell: (r) => fmt(r.actual) },
+                {
+                  header: 'Without',
+                  cell: (r) => (
+                    <span className={r.without.qError >= 2 ? 'text-evict' : undefined}>
+                      {fmt(r.without.estimate)} · {r.without.qError.toFixed(2)}×
+                    </span>
+                  ),
+                },
+                {
+                  header: `With ${PAIR_STATISTICS_NAME}`,
+                  cell: (r) => (
+                    <span className={r.with.qError >= 2 ? 'text-evict' : 'text-ink'}>
+                      {fmt(r.with.estimate)} · {r.with.qError.toFixed(2)}×
+                    </span>
+                  ),
+                },
+              ]}
+            />
+            <ul className="flex flex-col gap-1 text-label text-ink-dim">
+              {pairs.map((r) => (
+                <li key={r.query.id}>
+                  <code className="font-mono text-ink">{r.query.sql}</code>: {r.with.basis}.
+                </li>
+              ))}
+            </ul>
+            <p className="text-label text-ink-dim">
+              A dependency&rsquo;s degree is the share of rows whose first column fixes the second; with degree{' '}
+              <em>d</em> the planner takes P(a) · (d + (1 − d) · P(b)) for both equal, so degree 1 is P(a) alone. It
+              assumes the values asked for go together: <code className="font-mono text-ink">engineering</code> with{' '}
+              <code className="font-mono text-ink">building-2</code>, which never happens, still gets ten rows. The
+              same statement runs in the{' '}
+              <Link to={pairPlayground} className="underline underline-offset-2 hover:text-ink">
+                Playground on the employees preset
+              </Link>
+              ; <code className="font-mono text-ink">EXPLAIN</code> then prints both estimates on the node it priced.
+            </p>
+          </ToolSection>
+        </div>
       </ToolShell>
     </div>
   );

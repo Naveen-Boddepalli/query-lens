@@ -102,13 +102,14 @@ export interface CompareParallelScenario {
   q: 'status' | 'account' | 'id';
 }
 
-/** A column, a bucket count and a range (plan.md §27.5 T5). */
+/** A column, a bucket count and a range (plan.md §27.5 T5), and the extended-statistics section's kinds (§28.5 Q1). */
 export interface HistogramScenario {
   tool: 'histograms';
   c: 'amount' | 'skewed' | 'clustered';
   b: number;
   lo: number;
   hi: number;
+  xs?: 'dependencies' | 'ndistinct' | 'both';
 }
 
 export type StorageScenario =
@@ -176,6 +177,8 @@ export const STORAGE_SCENARIOS = {
   histogramGapFine: { tool: 'histograms', c: 'clustered', b: 100, lo: 500, hi: 2000 },
   histogramEdge: { tool: 'histograms', c: 'clustered', b: 10, lo: 2400, hi: 2410 },
   histogramEven: { tool: 'histograms', c: 'amount', b: 1, lo: 100, hi: 400 },
+  pairDependencies: { tool: 'histograms', c: 'clustered', b: 10, lo: 500, hi: 2000, xs: 'dependencies' },
+  pairBoth: { tool: 'histograms', c: 'clustered', b: 10, lo: 500, hi: 2000, xs: 'both' },
 
   // — Parallel execution —
   parallelEven: { tool: 'parallel', q: 'grouped', w: 4, d: 'static', m: 16, s: [1, 1, 1, 1] },
@@ -265,6 +268,7 @@ export function storageHref(scenario: StorageScenario): string {
       p.set('b', String(scenario.b));
       p.set('lo', String(scenario.lo));
       p.set('hi', String(scenario.hi));
+      if (scenario.xs !== undefined) p.set('xs', scenario.xs);
       break;
   }
   const query = p.toString();

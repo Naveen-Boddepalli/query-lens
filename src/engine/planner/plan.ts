@@ -672,7 +672,7 @@ function convertBody(
   const kid = (child: Plan) => [convert(child, `${id}.0`, changed, estimates)];
   const estimate = estimates?.get(plan);
   const cost = estimate
-    ? { estRows: estimate.estRows, estBasis: estimate.basis }
+    ? { estRows: estimate.estRows, estBasis: estimate.basis, ...(estimate.without ? { estWithout: estimate.without } : {}) }
     : {};
 
   switch (plan.op) {

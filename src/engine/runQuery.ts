@@ -19,6 +19,7 @@ import {
 } from './parser/index.ts';
 import type { CompoundStatement, InsertStatement, SelectStatement, Statement, TableRef } from './parser/index.ts';
 import { analyzeTable, statsToRows } from './stats.ts';
+import { runCreateStatistics } from './createStatistics.ts';
 import {
   emitCompoundPlanEvents,
   emitDeletePlanEvents,
@@ -306,6 +307,8 @@ export function runQuery(
   if (parsedAst.kind === 'compound') {
     return runCompound(sql, parsedAst, db, options, { emit, drain, poolFor });
   }
+  // CREATE STATISTICS (plan.md §28.5 Q1): a definition handed back to the caller, nothing to plan or run.
+  if (parsedAst.kind === 'createStatistics') return runCreateStatistics(parsedAst, db, emit, drain);
   // A SELECT's aliases (plan.md §27.5 S7) name copies of their tables in `scoped`; the real `db` stays for subqueries
   // and for laying out pages.
   const scoped = parsedAst.kind === 'select' ? scopedDatabase(parsedAst, db) : db;
@@ -684,7 +687,7 @@ function referencedColumns(ast: Exclude<Statement, { kind: 'explain' | 'compound
       else if (item.arg.kind === 'column') push(item.arg);
     }
   }
-  if (ast.kind !== 'insert' && ast.kind !== 'analyze' && ast.where) {
+  if (ast.kind !== 'insert' && ast.kind !== 'analyze' && ast.kind !== 'createStatistics' && ast.where) {
     walkExpr(ast.where, (e) => {
       if (e.kind === 'column') push(e);
     });

@@ -43,13 +43,30 @@ export const GRAMMAR: GrammarRule[] = [
   {
     name: 'statement',
     parts: [
-      choice([rule('explain')], [rule('analyze')], [rule('query')], [rule('delete')], [rule('insert')], [rule('update')]),
+      choice([rule('explain')], [rule('analyze')], [rule('createStatistics')], [rule('query')], [rule('delete')], [rule('insert')], [rule('update')]),
     ],
   },
   { name: 'explain', parts: [lit('EXPLAIN'), opt(lit('ANALYZE')), rule('query')] },
   // One SELECT, or several combined by set operators (plan.md §27.5 S3).
   { name: 'query', parts: [choice([rule('select')], [rule('compound')])] },
   { name: 'analyze', parts: [lit('ANALYZE'), rule('identifier'), opt(lit('WITH'), rule('number'), lit('BUCKETS')), opt(lit(';'))] },
+  // Extended statistics on two columns (plan.md §28.5 Q1), PostgreSQL's spelling; without kinds, both.
+  {
+    name: 'createStatistics',
+    parts: [
+      lit('CREATE'),
+      lit('STATISTICS'),
+      rule('identifier'),
+      opt(lit('('), choice([lit('DEPENDENCIES')], [lit('NDISTINCT')]), repeat(lit(','), choice([lit('DEPENDENCIES')], [lit('NDISTINCT')])), lit(')')),
+      lit('ON'),
+      rule('identifier'),
+      lit(','),
+      rule('identifier'),
+      lit('FROM'),
+      rule('identifier'),
+      opt(lit(';')),
+    ],
+  },
   {
     name: 'select',
     parts: [

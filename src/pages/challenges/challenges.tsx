@@ -12,6 +12,7 @@ import {
 } from '../../engine/index.ts';
 import type { ASTNode, Database, DatasetId, EngineOptions, RunResult, StepEvent } from '../../engine/index.ts';
 import { sandboxHref } from '../learn/sandboxScenarios.ts';
+import { estimateOf, PAIR_QUERIES } from '../../ui/pairStatistics.ts';
 
 /**
  * plan.md §22.4/§23.1: goal-shaped puzzles with a client-side check. Each
@@ -1101,6 +1102,55 @@ export const CHALLENGES: Challenge[] = [
         The grammar diagram is what the parser can <em>read</em>, not what the query <em>means</em>. A query can be
         perfectly well-formed and still be refused — a column that is not grouped has no one value per group — and the
         message says which rule said no.
+      </>
+    ),
+  },
+  {
+    // plan.md §28.5 Q1: extended statistics.
+    id: 'two-columns-together',
+    title: 'Two columns that move together',
+    difficulty: 'Intermediate',
+    category: 'Query Planning',
+    requirements: [
+      'Write a CREATE STATISTICS statement on employees',
+      'Bring the planner’s estimate for department AND office within 1.5× of the real count',
+    ],
+    brief: (
+      <>
+        On <code className="font-mono">employees</code>, every department sits in one office, so{' '}
+        <code className="font-mono">department = &apos;engineering&apos; AND office = &apos;building-1&apos;</code> finds
+        10 rows. The planner multiplies 1/25 by 1/25 and expects none: 11.0×. Write the{' '}
+        <code className="font-mono">CREATE STATISTICS</code> that tells it the two columns move together, so that the
+        same <code className="font-mono">EXPLAIN ANALYZE</code> afterwards is within <strong>1.5×</strong>.
+      </>
+    ),
+    hint: (
+      <>
+        A statistics object has kinds. <code className="font-mono">ndistinct</code> counts the distinct pairs, which a{' '}
+        <code className="font-mono">GROUP BY</code> of both needs; an <code className="font-mono">AND</code> of two
+        equalities needs to know how far one column fixes the other — the{' '}
+        <code className="font-mono">dependencies</code> kind. Leave the kinds out and you get both.
+      </>
+    ),
+    starter: 'CREATE STATISTICS dept_office (ndistinct) ON department, office FROM employees;',
+    dataset: 'employees',
+    check: (r) => {
+      if (r.error || !r.statistics) return false;
+      const db = DATASETS.employees.make();
+      const table = db.tables[r.statistics.table];
+      if (!table) return false;
+      table.statistics = [r.statistics.definition];
+      const query = PAIR_QUERIES.find((q) => q.id === 'and')!;
+      const actual = runQuery(query.sql, db).rows.length;
+      return estimateOf(query.sql, db, actual).qError <= 1.5;
+    },
+    misconception: (
+      <>
+        &ldquo;Statistics on both columns&rdquo; is not one thing. The pair&rsquo;s distinct count fixes the estimate of
+        how many groups there are and leaves an <code className="font-mono">AND</code> of the two exactly where it was;
+        the functional dependency does the opposite. PostgreSQL builds what the kinds name and nothing else, and so does
+        QueryLens. Even the dependency only knows the columns go together, not which values do: it still expects ten
+        rows for an office the department never uses.
       </>
     ),
   },

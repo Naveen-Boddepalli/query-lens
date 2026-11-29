@@ -58,6 +58,7 @@ describe('challenges', () => {
     'and-before-or': 'SELECT * FROM users WHERE (id = 1 OR id = 3 OR id = 4) AND age > 30;',
     'every-clause':
       'SELECT DISTINCT age, COUNT(*) FROM users WHERE age > 20 GROUP BY age HAVING COUNT(*) >= 1 ORDER BY age LIMIT 5 OFFSET 1;',
+    'two-columns-together': 'CREATE STATISTICS dept_office ON department, office FROM employees;',
   };
 
   it('has a solution wired for every challenge', () => {
@@ -137,6 +138,10 @@ describe('challenges', () => {
       ['count-each-once', 'SELECT COUNT(DISTINCT customerId), COUNT(*) FROM orders;'],
       ['count-each-once', 'SELECT COUNT(*) FROM customers WHERE EXISTS (SELECT * FROM orders WHERE orders.customerId = customers.id);'],
       // The average typed in, a different statistic, every product, or the wrong side of it.
+      // The wrong kind, the wrong pair, or no statistics at all.
+      ['two-columns-together', 'CREATE STATISTICS d (ndistinct) ON office, department FROM employees;'],
+      ['two-columns-together', 'CREATE STATISTICS d (dependencies) ON department, salary FROM employees;'],
+      ['two-columns-together', "EXPLAIN ANALYZE SELECT * FROM employees WHERE department = 'engineering' AND office = 'building-1';"],
       ['above-average', 'SELECT name FROM products WHERE price > 84.625;'],
       ['above-average', 'SELECT name FROM products WHERE price > (SELECT MIN(price) FROM products);'],
       ['above-average', 'SELECT name FROM products;'],
