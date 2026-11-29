@@ -129,7 +129,7 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
         id: 'planner-rules',
         title: 'Rewrite rules need each other',
         minutes: 3,
-        summary: 'Eight rules, two of which make a lookup — and what each does alone.',
+        summary: 'Nine rules, two of which make a lookup — and what each does alone.',
       },
       {
         id: 'buffer-pool',

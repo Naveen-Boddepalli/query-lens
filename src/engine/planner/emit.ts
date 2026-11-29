@@ -63,6 +63,10 @@ export function emitPlanEvents(
    * not the written one; `runQuery.ts`'s `applyCostOrder` is the only caller that ever sets this.
    */
   writtenJoinOrder?: readonly string[],
+  /** How the join-order search sizes a join (`EngineOptions.joinOrderEstimate`, plan.md §28.5 I4). */
+  joinOrderEstimate: 'step' | 'subset' = 'step',
+  /** `false` leaves `bushy-join` out (`EngineOptions.bushyJoins`, plan.md §28.5 I4). */
+  bushyJoins = true,
 ): Plan {
   const structuralJoinStrategy = joinStrategy ?? 'nested-loop';
   // Every table this query names, keyed by name — including `table` itself. A single join only ever needed the
@@ -84,8 +88,8 @@ export function emitPlanEvents(
     const allTables: Record<string, Table> = { ...joinTables, [table.name]: table };
     const { nodes, edges } = joinGraphFromAst(ast, allTables, rowsPerPage);
     const chosenOrder = [ast.from.name, ...(ast.joins ?? []).map((j) => j.table.name)];
-    const writtenCost = costOfOrder(nodes, edges, writtenJoinOrder);
-    const chosenCost = costOfOrder(nodes, edges, chosenOrder);
+    const writtenCost = costOfOrder(nodes, edges, writtenJoinOrder, joinOrderEstimate);
+    const chosenCost = costOfOrder(nodes, edges, chosenOrder, joinOrderEstimate);
     const ratio = writtenCost.pages / Math.max(1, chosenCost.pages);
     emit(
       `This query's JOINs run in a different order than written (plan.md §25.4 C5 slice 3): a cost-based join-order search chose \`${chosenOrder.join(' → ')}\` over the written \`${writtenJoinOrder.join(' → ')}\` — an estimated ${String(chosenCost.pages)} pages against ${String(writtenCost.pages)}, about ${ratio.toFixed(1)}× cheaper. Unlike the algorithm each step runs (plan.md §25.4 C5 slice 2), there is no "declines but stays" version of this: every left-deep order of the same tables returns the same rows, so the cheaper one always wins.`,
@@ -163,9 +167,9 @@ export function emitPlanEvents(
   if (allJoins.length >= 2 && joinTables && !writtenJoinOrder && allJoins.every((j) => j.on)) {
     const allTables: Record<string, Table> = { ...joinTables, [table.name]: table };
     const { nodes, edges } = joinGraphFromAst(ast, allTables, rowsPerPage);
-    const dp = runJoinOrderDP(nodes, edges);
+    const dp = runJoinOrderDP(nodes, edges, joinOrderEstimate);
     const written = writtenOrderFromAst(ast);
-    const writtenCost = costOfOrder(nodes, edges, written);
+    const writtenCost = costOfOrder(nodes, edges, written, joinOrderEstimate);
     const ratio = writtenCost.pages / dp.winner.pages;
     const outerJoin = allJoins.find((j) => j.joinType === 'left' || j.joinType === 'right' || j.joinType === 'full');
     emit(
@@ -330,8 +334,9 @@ export function emitPlanEvents(
 
   // `join-algorithm-selection` is the one rule left out when the caller forced a specific `joinStrategy` — see
   // this function's own parameter doc above.
-  const enabledRules =
-    joinStrategy === undefined ? new Set(OPTIMIZER_RULES) : new Set(OPTIMIZER_RULES.filter((r) => r !== 'join-algorithm-selection'));
+  const enabledRules = new Set(
+    OPTIMIZER_RULES.filter((r) => !(r === 'join-algorithm-selection' && joinStrategy !== undefined) && !(r === 'bushy-join' && !bushyJoins)),
+  );
 
   for (const step of optimize(canonical, table, rowsPerPage, otherTables ?? {}, enabledRules)) {
     emit(

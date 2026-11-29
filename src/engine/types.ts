@@ -174,7 +174,7 @@ export type StepEventBody =
   | { stage: 'parse'; ast: ASTNode; span?: Span }
   /** `whyNot` is set only on the two join-order narration steps (plan.md §25.4 C5, fourth slice) — see `WhyNot`'s own doc comment. */
   | { stage: 'plan'; planTree: PlanNode; whyNot?: WhyNot }
-  /** `whyNot` is set only for a step a cost-based rule produced — `index-selection`, `range-index-selection`, `join-algorithm-selection` (plan.md §25.4 C5, fourth slice); see `WhyNot`'s own doc comment. */
+  /** `whyNot` is set only for a step a cost-based rule produced — `index-selection`, `range-index-selection`, `join-algorithm-selection` (plan.md §25.4 C5, fourth slice), `bushy-join` (plan.md §28.5 I4); see `WhyNot`'s own doc comment. */
   | { stage: 'optimize'; rule: string; before: PlanNode; after: PlanNode; whyNot?: WhyNot }
   /**
    * `table` disambiguates two nodes of the same `op` in one plan — a multi-join chain's several `SeqScan`s, or
@@ -493,6 +493,18 @@ export interface EngineOptions {
    * smaller, often shallower tree, so a lookup reads fewer pages. The answers are identical either way.
    */
   indexBuild?: IndexBuildOptions;
+  /**
+   * How the join-order search sizes each join (plan.md §28.5 I4): `step` (the default, when absent) from the table each
+   * join adds, `subset` with System R's one size per set of tables — the bushy search's. An option, not the default,
+   * because it changes the order `shop`'s three-table join runs in.
+   */
+  joinOrderEstimate?: 'step' | 'subset';
+  /**
+   * Whether the optimizer may run a bushy join tree (plan.md §28.5 I4) — absent means it may: `bushy-join` fires only
+   * when every join of a chain is a nested loop and a bushy tree is priced cheaper. `false` leaves the rule out, so the
+   * same chain runs left-deep: how `/tools/join-order` sets the two runs side by side.
+   */
+  bushyJoins?: boolean;
 }
 
 export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {

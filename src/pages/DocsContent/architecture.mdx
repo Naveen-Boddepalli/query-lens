@@ -65,7 +65,7 @@ heap), `IndexRangeScan` (a range predicate, walking the leaf sibling chain), `Jo
 `nested-loop`, `hash`, `sort-merge`, or `index-nested-loop` — whose inner side is an `IndexProbe`, a
 lookup keyed by the current outer row — and typed inner, `left`, `right`, `full`, `cross`, or `semi`/`anti`
 for `[NOT] EXISTS`), `Filter`, `HashAggregate`, `SortAggregate`, `Having`, `HashDistinct`, `SortDistinct`,
-`Sort`, `Project`, `Limit`, and `SetOp` (`UNION`/`INTERSECT`/`EXCEPT` over members each planned on its own). `DELETE`/`INSERT`/`UPDATE` have their own executors (`exec/delete.ts`,
+`Sort`, `Project`, `Limit`, `SetOp` (`UNION`/`INTERSECT`/`EXCEPT` over members each planned on its own), and `Materialize` (a bushy join's inner side, itself a join, computed once and rescanned from pages of its own). `DELETE`/`INSERT`/`UPDATE` have their own executors (`exec/delete.ts`,
 `exec/insert.ts`, `exec/update.ts`) that reuse the same scan/index-lookup machinery to find their
 target rows.
 
@@ -86,7 +86,7 @@ about 3 pages; the scan reads 12") — never a number invented for one compariso
 [plan.md §12](https://github.com/Naveen-Boddepalli/query-lens/blob/main/plan.md) would call
 plausible-but-false. A choice made by cost carries a *Why not?* note naming the runner-up.
 
-Eight rules, applied in this order (`OPTIMIZER_RULES` in `planner/optimize.ts`), each producing one
+Nine rules, applied in this order (`OPTIMIZER_RULES` in `planner/optimize.ts`), each producing one
 `optimize` event with before/after trees and the changed nodes highlighted:
 
 1. **`constant-folding`** — drops a conjunct that is always true regardless of the row (two
@@ -100,20 +100,24 @@ Eight rules, applied in this order (`OPTIMIZER_RULES` in `planner/optimize.ts`),
    conjunct naming only one side of a `JOIN` into that side's own scan, never into a side a join pads.
 5. **`join-algorithm-selection`** — prices nested-loop, hash, sort-merge and (where the inner table has an
    index on its join column) index nested-loop for each join, and the cheapest wins.
-6. **`index-selection`** — swaps `SeqScan` for `IndexScan` when a conjunct is an equality on an
+6. **`bushy-join`** — for a chain of inner joins over three or more tables, all nested loops, runs the
+   cheapest plan of any shape when `planner/joinShapes.ts` prices it below every left-deep one: a join
+   whose inner side is itself a join reads it through a `Materialize`, computed once and written to
+   pages of its own. The *Why not?* note names the cheapest left-deep plan.
+7. **`index-selection`** — swaps `SeqScan` for `IndexScan` when a conjunct is an equality on an
    indexed column, picking the candidate that pins the most rows down — then declines it if its
    estimated cost does not beat the scan.
-7. **`range-index-selection`** — the same idea for a range (`<`, `>`, `<=`, `>=`, `BETWEEN`), only
+8. **`range-index-selection`** — the same idea for a range (`<`, `>`, `<=`, `>=`, `BETWEEN`), only
    ever firing on a scan `index-selection` left untouched, since an equality always wins first.
-8. **`index-only-scan`** — narrows an `IndexScan` further when the SELECT list needs nothing but
+9. **`index-only-scan`** — narrows an `IndexScan` further when the SELECT list needs nothing but
    the index's own columns, so the lookup never fetches the heap page at all.
 
 When nothing fires, the optimizer says so out loud rather than silently emitting nothing. The join
 order is not a rule: `planner/emit.ts` runs a Selinger-style search over the subset lattice
 (`runJoinOrderDP`, `planner/joinOrder.ts`) when the plan is first built, and a chain of plain inner joins
 runs in the cheapest left-deep order it finds; a chain with an outer join keeps its written order.
-`planner/joinShapes.ts` prices bushy trees beside the left-deep ones for `/tools/join-order`, but the
-planner never runs one. A table may also be **clustered** (index-organized) on one of its `UNIQUE`
+`planner/joinShapes.ts` prices bushy trees beside the left-deep ones, for `/tools/join-order` and for
+`bushy-join`, which runs one when the joins are nested loops. A table may also be **clustered** (index-organized) on one of its `UNIQUE`
 indexes, its other indexes then carrying the clustering key instead of a row address — see
 [The B+Tree](/docs/concepts/btree#clustered-index-organized-tables).
 

@@ -51,6 +51,7 @@ const ALL_RULES = [
   'product-to-join',
   'join-predicate-pushdown',
   'join-algorithm-selection',
+  'bushy-join',
   'index-selection',
   'range-index-selection',
   'index-only-scan',

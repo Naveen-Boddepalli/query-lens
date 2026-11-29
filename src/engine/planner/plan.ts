@@ -228,6 +228,13 @@ export type Plan =
       /** Which SELECT of the compound `right` is — 2 for the second — telling this node apart from another in a chain. */
       position: number;
     }
+  /**
+   * A join's inner side computed once and kept (plan.md §28.5 I4): the first time it is opened it pulls every row of
+   * `child` — itself a `Join`, in a bushy plan — and writes them to pages of its own through the buffer pool; every
+   * later open reads those pages back, so a nested loop over it rescans the stored result rather than running the
+   * join under it again. Only ever a `Join`'s `right`. A physical node: in the algebra it is the relation it holds.
+   */
+  | { op: 'Materialize'; child: Plan }
   /** `LIMIT n`, always the outermost node when present: `Limit → Project → …`. */
   | { op: 'Limit'; count: number; /** Rows skipped first (`OFFSET m`); absent means none. */ offset?: number; child: Plan };
 
@@ -240,7 +247,8 @@ export function childOf(plan: Plan): Plan | undefined {
     plan.op === 'SortAggregate' ||
     plan.op === 'Sort' ||
     plan.op === 'Project' ||
-    plan.op === 'Limit'
+    plan.op === 'Limit' ||
+    plan.op === 'Materialize'
     ? plan.child
     : undefined;
 }
@@ -294,7 +302,44 @@ export function joinsIn(plan: Plan): Extract<Plan, { op: 'Join' }>[] {
   let node: Plan | undefined = plan;
   while (node && node.op !== 'Join') node = childOf(node);
   if (!node) return [];
-  return [...joinsIn(node.left), node];
+  // A bushy plan's inner side may be a `Materialize` over another join (plan.md §28.5 I4): its joins run first.
+  return [...joinsIn(node.left), ...joinsIn(node.right), node];
+}
+
+/** Every `Materialize` in `plan`, innermost first — `runQuery.ts` gives each its own pages before the pool exists. */
+export function materializesIn(plan: Plan): Extract<Plan, { op: 'Materialize' }>[] {
+  let node: Plan | undefined = plan;
+  while (node && node.op !== 'Join') node = childOf(node);
+  if (!node) return [];
+  const right = node.right.op === 'Materialize' ? [...materializesIn(node.right.child), node.right] : [];
+  return [...materializesIn(node.left), ...right];
+}
+
+/** The tables a join tree reads, leftmost first — its scans' tables. */
+export function joinTablesOf(plan: Plan): string[] {
+  switch (plan.op) {
+    case 'SeqScan':
+    case 'IndexScan':
+    case 'IndexOnlyScan':
+    case 'IndexRangeScan':
+    case 'IndexProbe':
+      return [plan.table];
+    case 'Join':
+      return [...joinTablesOf(plan.left), ...joinTablesOf(plan.right)];
+    case 'SetOp':
+      return joinTablesOf(plan.left);
+    default:
+      return joinTablesOf(plan.child);
+  }
+}
+
+/**
+ * The table that tells a `Join` apart from every other in its plan, for EXPLAIN ANALYZE and the trace: the one it
+ * introduces. A left-deep join's inner side is that one table; a bushy join's (plan.md §28.5 I4) is a materialized
+ * join, and its leftmost table is the one — no two joins in a tree share it, as no two inner sides start at one leaf.
+ */
+export function joinIdentity(plan: Extract<Plan, { op: 'Join' }>): string {
+  return plan.right.op === 'Materialize' ? joinTablesOf(plan.right)[0]! : plan.rightTable;
 }
 
 /**
@@ -510,7 +555,7 @@ function boundSql(column: string, bound: RangeBound, side: 'low' | 'high'): stri
  * become σ over the relation — which is exactly the point: the algebra says
  * *what* is computed, the plan tree says *how*.
  */
-function raOf(plan: Plan): RaInfo {
+function raOf(plan: Exclude<Plan, { op: 'Materialize' }>): RaInfo {
   switch (plan.op) {
     case 'SeqScan':
       return plan.filter
@@ -612,6 +657,8 @@ function convert(
   changed: ReadonlySet<Plan>,
   estimates: PlanCost | undefined,
 ): PlanNode {
+  // A `Materialize` (plan.md §28.5 I4) is how a relation is kept, not what it is: the algebra reads straight through it.
+  if (plan.op === 'Materialize') return convertBody(plan, id, changed, estimates);
   return { ...convertBody(plan, id, changed, estimates), ra: raOf(plan) };
 }
 
@@ -646,7 +693,9 @@ function convertBody(
         label:
           plan.joinType === 'semi' || plan.joinType === 'anti'
             ? `${JOIN_WORD[plan.joinType]} (${plan.algorithm}) ${plan.leftTable} ${joinSymbol(plan)} ${plan.rightTable}`
-            : `${JOIN_WORD[plan.joinType ?? 'inner']} (${plan.algorithm}) ${plan.leftTable} × ${plan.rightTable}`,
+            : plan.right.op === 'Materialize'
+              ? `${JOIN_WORD[plan.joinType ?? 'inner']} (${plan.algorithm}) ${joinTablesOf(plan.left).join(' ⋈ ')} × (${joinTablesOf(plan.right).join(' ⋈ ')})`
+              : `${JOIN_WORD[plan.joinType ?? 'inner']} (${plan.algorithm}) ${plan.leftTable} × ${plan.rightTable}`,
         detail:
           plan.joinType === 'cross'
             ? 'every pair of rows'
@@ -655,7 +704,8 @@ function convertBody(
         // never allows a query to name the same table twice (plan.md §25.4 C3 slice b) — so it is what disambiguates
         // this node from another `Join` in the same chain for EXPLAIN ANALYZE's actual-row lookup (see `table`'s
         // own doc comment on `PlanNode`), the same way `plan.table` does for a scan below.
-        table: plan.rightTable,
+        // A bushy join's inner side is a materialized join (plan.md §28.5 I4), named by its first table instead.
+        table: joinIdentity(plan),
         ...(highlight ? { highlight } : {}),
         ...cost,
         children: [
@@ -801,6 +851,19 @@ function convertBody(
         ...cost,
         children: kid(plan.child),
       };
+    case 'Materialize': {
+      const tables = joinTablesOf(plan.child);
+      return {
+        id,
+        op: 'Materialize',
+        label: `Materialize ${tables.join(' ⋈ ')}`,
+        detail: 'computed once, its rows written to pages of their own; every rescan reads those pages',
+        table: tables[0]!,
+        ...(highlight ? { highlight } : {}),
+        ...cost,
+        children: kid(plan.child),
+      };
+    }
     case 'Limit':
       return {
         id,

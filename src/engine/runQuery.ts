@@ -30,6 +30,8 @@ import {
   findSortDistinct,
   isReorderableChain,
   joinsIn,
+  joinTablesOf,
+  materializesIn,
   projectListFor,
   reorderJoinsIfCheaper,
 } from './planner/index.ts';
@@ -114,6 +116,7 @@ function applyCostOrder(
   ast: SelectStatement,
   db: Database,
   rowsPerPage: number,
+  estimate: EngineOptions['joinOrderEstimate'],
 ): { ast: SelectStatement; writtenOrder?: readonly string[] } {
   if (!isReorderableChain(ast)) return { ast };
   const names = [ast.from.name, ...(ast.joins ?? []).map((j) => j.table.name)];
@@ -123,7 +126,7 @@ function applyCostOrder(
     if (!t) return { ast };
     tables[name] = t;
   }
-  const reordered = reorderJoinsIfCheaper(ast, tables, rowsPerPage);
+  const reordered = reorderJoinsIfCheaper(ast, tables, rowsPerPage, estimate);
   return reordered ? { ast: { ...ast, from: reordered.from, joins: reordered.joins }, writtenOrder: names } : { ast };
 }
 
@@ -197,6 +200,22 @@ function reserveSortMergeBases(
       bases.set(j, { leftBase, rightBase });
     }
     if (j.joinType !== 'semi' && j.joinType !== 'anti') worstCaseLeftRows *= Math.max(1, jTable.rows.length);
+  }
+  return { bases, end: next };
+}
+
+/**
+ * A bushy plan's materialized inner sides (plan.md §28.5 I4), innermost first, each a block from `pageBase` sized for
+ * every row its join could make — the product of its tables' rows, an empty one counted as one — at `rowsPerPage` to a
+ * page. `tables` names every table the plan reads, its FROM table included.
+ */
+function reserveMaterializeBases(plan: Plan, tables: Record<string, Table>, rowsPerPage: number, pageBase: number): { bases: Map<Plan, number>; end: number } {
+  const bases = new Map<Plan, number>();
+  let next = pageBase;
+  for (const m of materializesIn(plan)) {
+    bases.set(m, next);
+    const most = joinTablesOf(m.child).reduce((product, name) => product * Math.max(1, tables[name]!.rows.length), 1);
+    next += Math.max(1, Math.ceil(most / rowsPerPage));
   }
   return { bases, end: next };
 }
@@ -298,7 +317,7 @@ export function runQuery(
   // ever set alongside a real change, and is threaded through to `emitPlanEvents` so the trace can say so.
   const { ast, writtenOrder: writtenJoinOrder } =
     parsedAst.kind === 'select'
-      ? applyCostOrder(parsedAst, scoped, options.rowsPerPage)
+      ? applyCostOrder(parsedAst, scoped, options.rowsPerPage, options.joinOrderEstimate)
       : { ast: parsedAst, writtenOrder: undefined };
   const tableRef = ast.kind === 'insert' ? ast.into : ast.kind === 'update' || ast.kind === 'analyze' ? ast.table : ast.from;
 
@@ -517,6 +536,8 @@ export function runQuery(
     joinTables,
     options.joinStrategy,
     writtenJoinOrder,
+    options.joinOrderEstimate,
+    options.bushyJoins ?? true,
   );
 
   // Every joined table gets its own heap, its pages numbered right after whatever came before it — so all of them
@@ -568,9 +589,15 @@ export function runQuery(
   // the FROM table itself (`table.rows.length`, unchanged from before chains existed); a later step's worst case is
   // the product of every earlier table's row count, since no join can ever produce more rows than that — counting an
   // empty table as one row, because a LEFT JOIN onto it still passes every left row through, NULL-padded.
-  const reserved = reserveSortMergeBases(plan, table.rows.length, joinTables, options, pageBase);
+  // The FROM table too: a bushy plan (plan.md §28.5 I4) may join it on an inner side.
+  const reserved = reserveSortMergeBases(plan, table.rows.length, { ...joinTables, [table.name]: table }, options, pageBase);
   const sortMergeBases = reserved.bases;
   pageBase = reserved.end;
+
+  // A bushy plan's materialized inner sides (plan.md §28.5 I4), each with a block of its own.
+  const materialized = reserveMaterializeBases(plan, { ...joinTables, [table.name]: table }, options.rowsPerPage, pageBase);
+  const materializeBases = materialized.bases;
+  pageBase = materialized.end;
 
   // Every other sort the plan runs gets its own block of scratch page ids after those, in the order the sorts run —
   // a SortAggregate's own sort, then ORDER BY's Sort above it (plan.md §26 Feature 1), then a sort-based DISTINCT
@@ -600,15 +627,18 @@ export function runQuery(
     distinctBase,
     ...(partnerNames.length > 0
       ? {
-          joinPartners: Object.fromEntries(
-            partnerNames.map((name) => [
+          joinPartners: Object.fromEntries<{ table: Table; heap: Heap; trees: Record<string, BPlusTree> }>([
+            ...partnerNames.map((name) => [
               name,
               { table: joinTables[name]!, heap: joinHeaps[name]!, trees: joinTrees[name] ?? {} },
-            ]),
-          ),
+            ] as const),
+            // A bushy plan may read the FROM table on an inner side (plan.md §28.5 I4), where a join finds it here.
+            ...(materializeBases.size > 0 ? [[table.name, { table, heap, trees }] as const] : []),
+          ]),
         }
       : {}),
     ...(sortMergeBases.size > 0 ? { sortMergeBases } : {}),
+    ...(materializeBases.size > 0 ? { materializeBases } : {}),
   }));
 }
 
@@ -732,7 +762,7 @@ function runCompound(
   for (const member of compound.members) {
     // Each SELECT scopes its own aliases (plan.md §27.5 S7).
     const scoped = scopedDatabase(member, db);
-    const { ast, writtenOrder } = applyCostOrder(member, scoped, options.rowsPerPage);
+    const { ast, writtenOrder } = applyCostOrder(member, scoped, options.rowsPerPage, options.joinOrderEstimate);
     const table = scoped.tables[ast.from.name];
     if (!table) return fail(noSuchTable(ast.from, db));
     const partners = partnerTablesOf(ast, scoped);
@@ -782,7 +812,7 @@ function runCompound(
     m.ast = exists.value;
   }
 
-  const planned = emitCompoundPlanEvents(emit, compound, prepared, options.rowsPerPage, options.aggregateStrategy ?? 'hash', options.joinStrategy);
+  const planned = emitCompoundPlanEvents(emit, compound, prepared, options.rowsPerPage, options.aggregateStrategy ?? 'hash', options.joinStrategy, options.joinOrderEstimate, options.bushyJoins ?? true);
 
   // Every stored table once: its heap, then all its indexes — a FROM table needs them, and an index nested-loop probes
   // one. A table read under an alias (plan.md §27.5 S7) reads the stored table's pages; `scopedAs` gives it its name.
@@ -807,8 +837,11 @@ function runCompound(
   const spill = (rows: number, present: boolean) => (present ? sortTempPageCount(rows, options.rowsPerPage, options.bufferFrames) : 0);
   const memberParts = prepared.map((m, i) => {
     const plan = planned.members[i]!;
-    const reserved = reserveSortMergeBases(plan, m.table.rows.length, m.joinTables, options, pageBase);
+    const memberTables = { ...m.joinTables, [m.table.name]: m.table };
+    const reserved = reserveSortMergeBases(plan, m.table.rows.length, memberTables, options, pageBase);
     pageBase = reserved.end;
+    const materialized = reserveMaterializeBases(plan, memberTables, options.rowsPerPage, pageBase);
+    pageBase = materialized.end;
     const worst = worstCaseRowsOf(m.ast, m.table, m.joinTables);
     const aggregateSortBase = pageBase;
     pageBase += spill(worst, findSortAggregate(plan) !== null);
@@ -824,7 +857,12 @@ function runCompound(
       sortBase,
       distinctBase,
       ...(reserved.bases.size > 0 ? { sortMergeBases: reserved.bases } : {}),
-      joinPartners: Object.fromEntries(partnerNames.map((name) => [name, scopedAs(m.joinTables[name]!)])),
+      ...(materialized.bases.size > 0 ? { materializeBases: materialized.bases } : {}),
+      joinPartners: Object.fromEntries([
+        ...partnerNames.map((name) => [name, scopedAs(m.joinTables[name]!)] as const),
+        // A bushy member may read its FROM table on an inner side (plan.md §28.5 I4).
+        ...(materialized.bases.size > 0 ? [[m.table.name, scopedAs(m.table)] as const] : []),
+      ]),
       worst,
     };
   });
@@ -875,6 +913,7 @@ function runCompound(
       distinctBase: part.distinctBase,
       ...(Object.keys(part.joinPartners).length > 0 ? { joinPartners: part.joinPartners } : {}),
       ...(part.sortMergeBases ? { sortMergeBases: part.sortMergeBases } : {}),
+      ...(part.materializeBases ? { materializeBases: part.materializeBases } : {}),
     });
   }
   planned.distincts.forEach((d, i) => contexts.set(d, { ...top, distinctBase: distinctBases[i]! }));

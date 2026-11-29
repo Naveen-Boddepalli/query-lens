@@ -43,6 +43,19 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   oracle, `oracle/transactions.test.ts`, runs 1,000 generated scripts on both engines: they must accept the same
   statements and hold the same table after every step. The four-page model agrees on each new script in
   `engineLog.test.ts`. The *Durability* button says when a transaction is open.
+- **Bushy plans run** (plan.md §28.5 I4). When every join of a chain of three or more inner `JOIN`s is a nested loop,
+  the optimizer runs the cheapest plan of any shape. A new rule, `bushy-join`, runs it when the bushy search on
+  [Join order](/tools/join-order) prices a bushy tree below every left-deep one, and its *Why not?* note names the
+  cheapest left-deep plan at its price. A join whose inner side is itself a join reads it through a new
+  `Materialize` node. The inner join runs once, before the outer side is read; its rows are written to pages of
+  their own through the buffer pool, and every outer row rescans those pages. `EXPLAIN ANALYZE` and the relational
+  algebra show it. On the join-order demo query the bushy plan reads 287,592 pages and writes 1,250, against the
+  left-deep plan's 290,252 reads, and the page now runs both. A new SQLite oracle, `oracle/bushy.test.ts`, runs
+  1,000 generated four-table chains and stars a run: SQLite's rows, and bushy exactly when the search says. The
+  bushy search now tries only splits a join predicate crosses. The planner's order search can use the bushy
+  search's one-size-per-subset estimate, as the engine option `joinOrderEstimate: 'subset'`; it is not the default,
+  because it changes the `shop` preset's join order. The Playground chooses each join's algorithm by cost, so it
+  still runs left-deep.
 
 ### Changed
 

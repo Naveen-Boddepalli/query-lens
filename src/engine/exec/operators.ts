@@ -12,7 +12,7 @@ import type { StatementLog } from '../recovery/engineLog.ts';
 import type { Emit } from '../trace.ts';
 import type { EngineOptions, Row, SqlValue, Table } from '../types.ts';
 import type { Expr } from '../parser/index.ts';
-import { distinctSortColumn, lookupKeysOf } from '../planner/index.ts';
+import { distinctSortColumn, joinIdentity, joinTablesOf, lookupKeysOf } from '../planner/index.ts';
 import type { AggregateSpec, Plan, ProjectList, RangeBound } from '../planner/index.ts';
 import type { BufferPool, Heap, ScanRing } from '../storage/index.ts';
 import { PoolExhausted, scanUsesRing } from '../storage/index.ts';
@@ -70,6 +70,23 @@ export interface ExecContext {
    * with its own sort block. A `SetOp` builds each input with the context named here, or its own.
    */
   members?: Map<Plan, ExecContext>;
+  /**
+   * Each `Materialize`'s first page id (plan.md §28.5 I4), keyed by plan node: a block of its own past every other,
+   * sized for the most rows its join could make. Set by `runQuery.ts` when the plan is bushy, which then also lists
+   * the `FROM` table in `joinPartners`, since a bushy plan may read it on an inner side.
+   */
+  materializeBases?: Map<Plan, number>;
+}
+
+/**
+ * The context a subtree runs in: its leftmost table's. A left-deep chain's is always the `FROM` table's, `ctx` itself;
+ * a bushy plan's inner side (plan.md §28.5 I4), and its outer side when the `FROM` table is not first, start elsewhere.
+ */
+function sideContext(plan: Plan, ctx: ExecContext): ExecContext {
+  const first = joinTablesOf(plan)[0];
+  if (first === undefined || first === ctx.table.name) return ctx;
+  const partner = ctx.joinPartners?.[first];
+  return partner ? { ...ctx, table: partner.table, heap: partner.heap, trees: partner.trees } : ctx;
 }
 
 /**
@@ -997,7 +1014,8 @@ function sortDistinct(plan: Extract<Plan, { op: 'SortDistinct' }>, child: Operat
 function mergeJoinedRow(leftTable: string, leftRow: Row, rightTable: string, rightRow: Row): Row {
   const merged: Row = {};
   for (const [key, value] of Object.entries(leftRow)) merged[key.includes('.') ? key : `${leftTable}.${key}`] = value;
-  for (const [key, value] of Object.entries(rightRow)) merged[`${rightTable}.${key}`] = value;
+  // A bushy join's inner rows (plan.md §28.5 I4) come out of another join, already qualified.
+  for (const [key, value] of Object.entries(rightRow)) merged[key.includes('.') ? key : `${rightTable}.${key}`] = value;
   return merged;
 }
 
@@ -1025,7 +1043,7 @@ function tablesOf(plan: Plan): string[] {
     case 'IndexProbe':
       return [plan.table];
     case 'Join':
-      return plan.joinType === 'semi' || plan.joinType === 'anti' ? tablesOf(plan.left) : [...tablesOf(plan.left), plan.rightTable];
+      return plan.joinType === 'semi' || plan.joinType === 'anti' ? tablesOf(plan.left) : [...tablesOf(plan.left), ...tablesOf(plan.right)];
     case 'SetOp':
       return tablesOf(plan.left);
     default:
@@ -1108,6 +1126,8 @@ function semiVerdict(kind: 'semi' | 'anti', found: boolean): string {
 function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   const joinRight = ctx.joinPartners?.[plan.rightTable];
   if (!joinRight) throw new Error("unreachable: a Join plan implies ExecContext.joinPartners has this Join's rightTable");
+  // A bushy join (plan.md §28.5 I4) rescans a materialized join, not a table: said as what it holds.
+  const inner = plan.right.op === 'Materialize' ? `(${joinTablesOf(plan.right).join(' ⋈ ')})` : plan.rightTable;
   const isLeft = plan.joinType === 'left' || plan.joinType === 'full';
   // A semi- or anti-join (plan.md §27.5 S1) is this same loop with one change: the rescan of `right` stops at the first
   // match, because one is all EXISTS asks for. That is exactly what running the subquery again for every outer row does.
@@ -1120,7 +1140,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   let matchedRight = new Set<Row>();
   let sweeping = false;
 
-  const left = buildOperator(plan.left, ctx);
+  const left = buildOperator(plan.left, sideContext(plan.left, ctx));
   const right = buildOperator(plan.right, {
     ...ctx,
     table: joinRight.table,
@@ -1128,7 +1148,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
     trees: joinRight.trees,
   });
 
-  const produced = counter(ctx, 'Join', plan.rightTable);
+  const produced = counter(ctx, 'Join', joinIdentity(plan));
   let leftRow: Row | null = null;
   let rightOpen = false;
   let checked = 0;
@@ -1140,6 +1160,10 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   return {
     name: 'Join',
     open() {
+      // A materialized inner (plan.md §28.5 I4) is computed before the outer side is read, as a hash join builds
+      // first: the join under it then never holds its pages while the outer's are pinned, so a bushy plan needs no
+      // more frames than the left-deep one would.
+      if (plan.right.op === 'Materialize') right.open();
       left.open();
       leftRow = null;
       rightOpen = false;
@@ -1198,7 +1222,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
 
         // NULL never matches NULL — the same three-valued rule an ordinary
         // `=` predicate follows, so a NULL join key simply finds no partner.
-        if (!cross && compare('=', leftJoinValue(leftRow!, plan.leftTable, plan.leftColumn), rightRow[plan.rightColumn] ?? null) !== true) {
+        if (!cross && compare('=', leftJoinValue(leftRow!, plan.leftTable, plan.leftColumn), leftJoinValue(rightRow, plan.rightTable, plan.rightColumn)) !== true) {
           continue;
         }
 
@@ -1222,7 +1246,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
         matched = true;
         if (keepsRight) matchedRight.add(rightRow);
         produced(
-          `Join matches a row from ${plan.leftTable} with one from ${plan.rightTable} (${checked} candidate${
+          `Join matches a row from ${plan.leftTable} with one from ${inner} (${checked} candidate${
             checked === 1 ? '' : 's'
           } checked so far).`,
         );
@@ -1885,6 +1909,102 @@ function setOp(plan: Extract<Plan, { op: 'SetOp' }>, ctx: ExecContext): Operator
   };
 }
 
+/**
+ * A bushy join's inner side, computed once (plan.md §28.5 I4). The first `open` pulls every row of the join beneath it
+ * and writes them out, `rowsPerPage` to a page, to the block `runQuery.ts` reserved — through the buffer pool, so the
+ * writes take frames and evict as a sort's spill does. Every `open` after that only rewinds: `next` reads the stored
+ * pages back in order, each fetched and pinned while its rows are read, so a nested loop rescanning it pays a page read
+ * per page (or a hit, while the page stays in the pool) instead of running the join again.
+ */
+function materialize(plan: Extract<Plan, { op: 'Materialize' }>, ctx: ExecContext): Operator {
+  const reserved = ctx.materializeBases?.get(plan);
+  if (reserved === undefined) throw new Error('unreachable: runQuery reserves a block for every Materialize in the plan');
+  const base: number = reserved;
+  const tables = joinTablesOf(plan.child);
+  const name = tables.join(' ⋈ ');
+  const child = buildOperator(plan.child, sideContext(plan.child, ctx));
+  const produced = counter(ctx, 'Materialize', tables[0]);
+  const pages: Row[][] = [];
+  let stored = 0;
+  let filled = false;
+  let pageIndex = 0;
+  let rowIndex = 0;
+  let pinnedFrame: number | null = null;
+
+  function releasePage(): void {
+    if (pinnedFrame !== null) {
+      ctx.pool.unpin(pinnedFrame);
+      pinnedFrame = null;
+    }
+  }
+
+  function fill(): void {
+    let page: Row[] = [];
+    const writeOut = () => {
+      const pageId = base + pages.length;
+      const written = ctx.pool.write(pageId);
+      if (!written) throw new PoolExhausted(pageId, ctx.options.bufferFrames);
+      ctx.pool.unpin(written.frameId);
+      pages.push(page);
+      page = [];
+    };
+    child.open();
+    for (let row = child.next(); row; row = child.next()) {
+      page.push(row);
+      stored += 1;
+      if (page.length === ctx.options.rowsPerPage) writeOut();
+    }
+    child.close();
+    if (page.length > 0 || pages.length === 0) writeOut();
+    filled = true;
+    const last = base + pages.length - 1;
+    ctx.emit(
+      `Materialize has computed ${name} once: ${String(stored)} row${stored === 1 ? '' : 's'}, written to ${
+        pages.length === 1 ? `page ${String(base)}` : `pages ${String(base)}–${String(last)}`
+      }. Every pass of the join above reads ${pages.length === 1 ? 'that page' : `those ${String(pages.length)} pages`}, not the join beneath.`,
+      { stage: 'execute', op: 'Materialize', rowsProduced: 0, table: tables[0]! },
+    );
+  }
+
+  return {
+    name: 'Materialize',
+    open() {
+      if (!filled) fill();
+      releasePage();
+      pageIndex = 0;
+      rowIndex = 0;
+    },
+    next() {
+      for (;;) {
+        const page = pages[pageIndex];
+        if (!page) {
+          releasePage();
+          return null;
+        }
+        if (rowIndex === 0) {
+          releasePage();
+          const pageId = base + pageIndex;
+          const fetched = ctx.pool.fetch(pageId);
+          if (!fetched) throw new PoolExhausted(pageId, ctx.options.bufferFrames);
+          pinnedFrame = fetched.frameId;
+        }
+        const row = page[rowIndex];
+        if (!row) {
+          pageIndex += 1;
+          rowIndex = 0;
+          continue;
+        }
+        rowIndex += 1;
+        produced(`Materialize returns a stored row of ${name} from page ${String(base + pageIndex)}.`);
+        return row;
+      }
+    },
+    close() {
+      releasePage();
+    },
+  };
+}
+
 /** Dispatches a `Join` node to its own algorithm's operator. */
 function buildJoinOperator(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   switch (plan.algorithm) {
@@ -1935,5 +2055,7 @@ export function buildOperator(plan: Plan, ctx: ExecContext): Operator {
       return sortDistinct(plan, buildOperator(plan.child, ctx), ctx);
     case 'Limit':
       return limit(plan.count, plan.offset ?? 0, buildOperator(plan.child, ctx), ctx);
+    case 'Materialize':
+      return materialize(plan, ctx);
   }
 }

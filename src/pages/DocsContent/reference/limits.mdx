@@ -164,18 +164,30 @@ concept explanation.
   and this DP does not attempt the harder problem of reordering *around* that constraint. For a chain like
   that, the plan-stage narration and `/tools/join-order` still show what the search would have picked —
   purely informational there, never a rewrite, exactly as every chain's order used to be before this.
-- **Bushy plans are priced, never run** (plan.md §27.5 T4). [`/tools/join-order`](/tools/join-order) searches the
-  same subset lattice a second way, trying every split of a subset into an outer and an inner part rather than only
-  which table goes last: `2^k − 2` splits for a `k`-table subset where left-deep tries `k`, over `(2n − 2)!/(n − 1)!`
-  plans where left-deep has `n!` (120 against 24 for four tables). A join whose inner side is itself a join computes
-  it once, writes it out — a page per four rows — and reads it once per outer row. That search gives every plan for
+- **Bushy plans run when every join is a nested loop** (plan.md §27.5 T4, §28.5 I4). [`/tools/join-order`](/tools/join-order)
+  searches the same subset lattice a second way, trying every split of a subset into an outer and an inner part rather
+  than only which table goes last: `2^k − 2` splits for a `k`-table subset where left-deep tries `k`, over
+  `(2n − 2)!/(n − 1)!` plans where left-deep has `n!` (120 against 24 for four tables). That search gives every plan for
   the same tables one row estimate, System R's (each predicate keeps one row in the larger of its columns' distinct
-  counts), so plans differ only in shape and the search is exact — a test prices every plan outright to check. The
-  planner's own search estimates each join from the table it adds, so the same tables can get a different size in
-  a different order; keeping only the cheapest plan per subset then is not always exact, and on random graphs it
-  sometimes misses the cheapest left-deep order its own estimates allow. On the demo query the two agree. The
-  page's explorer — four tables joined by foreign keys, chain or star, sizes from a menu — searches all 2,592
-  graphs its menus make: a bushy plan is cheaper in 425 of them, never by more than 1.32×.
+  counts), so plans differ only in shape and the search is exact — a test prices every plan outright to check. It
+  prices nested loops only. So when every join of a chain of three or more plain inner `JOIN`s is a nested loop —
+  forced by the engine's `joinStrategy` option — and the search prices a bushy tree
+  below every left-deep one, the optimizer's `bushy-join` rule runs that tree, and its *Why not?* note names the
+  cheapest left-deep plan at its price. A join whose inner side is itself a join reads it through a **`Materialize`**:
+  the inner join runs once, before the outer side is read, its rows written to pages of their own through the buffer
+  pool — a page per `rowsPerPage` rows, counted as writes — and every outer row rescans those pages, counted as reads,
+  instead of running the join again. The search only splits a subset where a join predicate crosses the split, so a
+  bushy plan never joins two parts by a cross product. Where the joins are chosen by cost (the Playground, and
+  everywhere nothing is forced) a chain still runs left-deep, since the other algorithms are priced one join at a
+  time. On the demo query, all nested loops, the bushy plan reads 287,592 pages and writes 1,250 against the left-deep
+  plan's 290,252 reads — each exactly its price — and the page runs both.
+- **The planner's own order search keeps its own estimate.** It sizes each join from the table it adds, so the same
+  tables can get a different size in a different order; keeping only the cheapest plan per subset then is not always
+  exact, and on random graphs it sometimes misses the cheapest left-deep order its own estimates allow. Switching it to
+  the bushy search's one-size-per-subset estimate was measured (plan.md §28.5 I4): it changes the order chosen for the
+  `shop` preset's three-table join, so it is offered as the engine option `joinOrderEstimate: 'subset'`, not made the
+  default. The page's explorer — four tables joined by foreign keys, chain or star, sizes from a menu — searches all
+  2,592 graphs its menus make: a bushy plan is cheaper in 425 of them, never by more than 1.32×.
 
 ## IN subquery
 

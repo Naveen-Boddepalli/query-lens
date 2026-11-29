@@ -262,7 +262,11 @@ describe('the generators reach what the oracle is meant to check', () => {
   });
 
   it('fires every optimizer rule', () => {
-    for (const rule of OPTIMIZER_RULES) expect(stats.rules.get(rule) ?? 0, `rule ${rule} fired too rarely`).toBeGreaterThan(5);
+    // A bushy plan wins over four tables and these generators join at most three, so `bushy-join` (plan.md §28.5 I4)
+    // has a suite of its own, `bushy.test.ts`, with floors of its own.
+    for (const rule of OPTIMIZER_RULES.filter((r) => r !== 'bushy-join')) {
+      expect(stats.rules.get(rule) ?? 0, `rule ${rule} fired too rarely`).toBeGreaterThan(5);
+    }
   });
 
   it('generates every predicate form, including the negated ones and the NULL-in-list trap', () => {

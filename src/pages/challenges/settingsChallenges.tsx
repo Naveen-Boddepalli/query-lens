@@ -89,6 +89,7 @@ const RULES = [
   { value: 'product-to-join', label: 'product-to-join' },
   { value: 'join-predicate-pushdown', label: 'join-predicate-pushdown' },
   { value: 'join-algorithm-selection', label: 'join-algorithm-selection' },
+  { value: 'bushy-join', label: 'bushy-join' },
   { value: 'index-selection', label: 'index-selection' },
   { value: 'range-index-selection', label: 'range-index-selection' },
   { value: 'index-only-scan', label: 'index-only-scan' },
@@ -945,7 +946,7 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
     tool: 'planner',
     brief: (
       <>
-        The planner has eight rewrite rules, all on. For {code('SELECT name, email FROM users WHERE id = 5 AND age > 30')}{' '}
+        The planner has nine rewrite rules, all on. For {code('SELECT name, email FROM users WHERE id = 5 AND age > 30')}{' '}
         the result is an {code('IndexScan')}. Switch rules off until <strong>at most two remain</strong> and the plan is
         still an {code('IndexScan')}.
       </>
@@ -960,7 +961,7 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
     controls: [{ kind: 'checks', key: 'rules', label: 'Rules that are on', options: RULES }],
     starter: {
       rules:
-        'constant-folding,predicate-pushdown,product-to-join,join-predicate-pushdown,join-algorithm-selection,index-selection,range-index-selection,index-only-scan',
+        'constant-folding,predicate-pushdown,product-to-join,join-predicate-pushdown,join-algorithm-selection,bushy-join,index-selection,range-index-selection,index-only-scan',
     },
     misconception: (
       <>

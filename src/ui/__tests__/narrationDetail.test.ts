@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { eventKey } from '../../engine/eventKey.ts';
 import { createTraceProjector, DATASETS, DEFAULT_ENGINE_OPTIONS, runQuery } from '../../engine/index.ts';
-import type { DatasetId, EngineOptions, RunResult } from '../../engine/index.ts';
+import type { Database, DatasetId, EngineOptions, RunResult } from '../../engine/index.ts';
 import { loggedRun, openEngineLog } from '../../engine/recovery/engineLogOps.ts';
 import { readDetailParam } from '../detailLevel.ts';
 import { expertLine, firstOfEachKind, narrationAt, NOVICE_LINES, noviceLine } from '../narrationDetail.ts';
@@ -49,6 +49,22 @@ const rolledBack = (): { sql: string; options: EngineOptions; result: RunResult 
   return { sql: 'ROLLBACK', options, result: runQuery('ROLLBACK', after, options, { engineLog: loggedRun(update.engineLog!) }) };
 };
 
+/** A bushy plan (plan.md §28.5 I4): four tables, two small at either end of a big one, joined by nested loops. */
+const bushy = (): { sql: string; options: EngineOptions; result: RunResult } => {
+  const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+  const db: Database = {
+    tables: {
+      a: { name: 'a', columns: ['id', 'ab'], rows: range(4).map((id) => ({ id, ab: id })) },
+      b: { name: 'b', columns: ['id', 'ab', 'bc'], rows: range(40).map((id) => ({ id, ab: (id % 4) + 1, bc: ((id + 1) % 4) + 1 })) },
+      c: { name: 'c', columns: ['id', 'bc', 'cd'], rows: range(4).map((id) => ({ id, bc: id, cd: id })) },
+      d: { name: 'd', columns: ['id', 'cd'], rows: range(12).map((id) => ({ id, cd: (id % 4) + 1 })) },
+    },
+  };
+  const sql = 'SELECT a.id, d.id FROM a JOIN b ON a.ab = b.ab JOIN c ON b.bc = c.bc JOIN d ON c.cd = d.cd';
+  const options: EngineOptions = { ...DEFAULT_ENGINE_OPTIONS, joinStrategy: 'nested-loop' };
+  return { sql, options, result: runQuery(sql, db, options) };
+};
+
 const runs: { sql: string; options: EngineOptions; result: RunResult }[] = [
   ...CORPUS.map(([dataset, sql, extra]) => {
     const options = { ...DEFAULT_ENGINE_OPTIONS, ...extra };
@@ -56,6 +72,7 @@ const runs: { sql: string; options: EngineOptions; result: RunResult }[] = [
   }),
   logged(),
   rolledBack(),
+  bushy(),
 ];
 
 describe('narration detail levels (plan.md §27.5 L2)', () => {

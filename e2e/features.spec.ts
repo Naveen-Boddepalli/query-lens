@@ -550,7 +550,7 @@ test('the planner sandbox runs the rewrite rules one at a time', async ({ page }
   await expect(page.getByText('optimized · unchanged')).toBeVisible();
   await expect(page.getByText(/predicate-pushdown — turned off/)).toBeVisible();
   await expect.poll(() => page.url()).toMatch(
-    /rules=constant-folding%2Cproduct-to-join%2Cjoin-predicate-pushdown%2Cjoin-algorithm-selection%2Cindex-selection%2Crange-index-selection%2Cindex-only-scan/,
+    /rules=constant-folding%2Cproduct-to-join%2Cjoin-predicate-pushdown%2Cjoin-algorithm-selection%2Cbushy-join%2Cindex-selection%2Crange-index-selection%2Cindex-only-scan/,
   );
 });
 
@@ -2235,6 +2235,21 @@ test('the join-order page prices bushy plans beside left-deep ones, and finds wh
   await section.getByRole('button', { name: 'Show the biggest win' }).click();
   await expect(section.getByLabel('Rows in B')).toHaveValue('2000');
   await expect(section.getByRole('status').nth(1)).toContainText('1.32× fewer pages');
+});
+
+test('the join-order page runs the bushy plan, its materialized inner counted, against the left-deep one', async ({ page }) => {
+  await page.goto('/tools/join-order');
+  const section = page.getByRole('region', { name: 'The engine runs it' });
+  await section.getByRole('button', { name: 'Run both' }).click();
+  await expect(section.getByRole('status')).toContainText('Ran: (departments ⋈ projects) ⋈ (employees ⋈ timesheets)');
+  await expect(section.getByText(/Why not left-deep: /)).toBeVisible();
+  // The engine's own counters, which here equal the prices: 287,592 reads and 1,250 materialized pages written, bushy;
+  // 290,252 reads, left-deep. Both runs return the same 30,000 rows.
+  const row = (name: string) => section.getByRole('row', { name: new RegExp(`^${name} `) });
+  await expect(row('bushy')).toHaveText(/bushy\s*30,000\s*287,592\s*1,250\s*288,842/);
+  await expect(row('left-deep')).toHaveText(/left-deep\s*30,000\s*290,252\s*0\s*290,252/);
+  await section.getByText('The bushy plan, node by node').click();
+  await expect(section.getByText(/^Materialize /).first()).toBeVisible();
 });
 
 test('the histogram tool reads a range estimate off the buckets ANALYZE builds, at every bucket count', async ({ page }) => {

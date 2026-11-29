@@ -38,6 +38,11 @@ export interface CostEstimate {
   estPages: number;
   /** The heuristic in a few words, shown on the node so the number is legible. */
   basis: string;
+  /**
+   * What reading this node's rows again costs, when that is less than computing them again: a `Materialize`'s own
+   * pages (plan.md §28.5 I4). Absent means a rescan costs `estPages`, as a scan's does.
+   */
+  rescanPages?: number;
 }
 
 /** Per-node estimates for one plan tree, keyed by node identity. */
@@ -522,10 +527,13 @@ function estimateNode(
           estimate = {
             // Nested-loop's own cost is the honest, unflattering number:
             // the outer read once, plus a full rescan of the inner for
-            // every outer row — no index taken advantage of yet, since
-            // `left`/`right` are always a bare SeqScan in v1.
+            // every outer row. A materialized inner (plan.md §28.5 I4) is computed once and then rescanned from its
+            // own pages: `inner + rows(outer) × pages(result)`, T4's bushy price.
             estRows,
-            estPages: left.estPages + left.estRows * right.estPages,
+            estPages:
+              right.rescanPages === undefined
+                ? left.estPages + left.estRows * right.estPages
+                : left.estPages + right.estPages + left.estRows * right.rescanPages,
             basis: semiKind
               ? `${rowsBasis}; nested-loop rescans ${plan.rightTable} once per ${plan.leftTable} row — at most, since it stops at the first match`
               : `${rowsBasis}; nested-loop rescans ${plan.rightTable} once per ${plan.leftTable} row`,
@@ -724,6 +732,18 @@ function estimateNode(
     case 'Project': {
       const child = estimateNode(plan.child, table, rowsPerPage, into, otherTables);
       estimate = { estRows: child.estRows, estPages: child.estPages, basis: child.basis };
+      break;
+    }
+    case 'Materialize': {
+      // Computed once and written out, ⌈rows / rowsPerPage⌉ pages — T4's bushy price (`joinShapes.ts`), which this is.
+      const child = estimateNode(plan.child, table, rowsPerPage, into, otherTables);
+      const written = Math.max(1, Math.ceil(child.estRows / rowsPerPage));
+      estimate = {
+        estRows: child.estRows,
+        estPages: child.estPages + written,
+        basis: `${child.basis}; computed once and written to ${String(written)} page${written === 1 ? '' : 's'}, which each rescan reads`,
+        rescanPages: written,
+      };
       break;
     }
     case 'Limit': {
