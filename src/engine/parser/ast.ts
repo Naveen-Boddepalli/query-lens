@@ -266,6 +266,18 @@ export interface SelectStatement {
    * after parsing, never by the parser, with those conjuncts removed from `where`. Planned after every `JOIN`.
    */
   semiJoins?: SemiJoinClause[];
+  /**
+   * `FOR UPDATE` or `FOR SHARE` (plan.md §28.5 Q5): a *locking read*. In a schedule it locks what it reads — X or S,
+   * and under InnoDB's next-key locking the gaps too — and under versions it reads the latest committed rows rather
+   * than its snapshot. With one session, as in the Playground, there is no one to lock out, and it reads as a plain
+   * `SELECT`. Only on a plain query of one table: no `JOIN`, grouping, aggregate or `DISTINCT`.
+   */
+  lock?: LockingClause;
+  span: Span;
+}
+
+export interface LockingClause {
+  mode: 'update' | 'share';
   span: Span;
 }
 

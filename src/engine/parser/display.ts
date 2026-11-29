@@ -19,6 +19,7 @@ import type {
   InsertStatement,
   InsertValues,
   LimitClause,
+  LockingClause,
   OrderByClause,
   SelectItem,
   SelectList,
@@ -246,6 +247,10 @@ function limitNode(limit: LimitClause): ASTNode {
   };
 }
 
+function lockNode(lock: LockingClause): ASTNode {
+  return { id: 'lock', kind: 'Locking', label: `FOR ${lock.mode.toUpperCase()}`, span: lock.span };
+}
+
 function intoNode(into: TableRef): ASTNode {
   return {
     id: 'into',
@@ -336,6 +341,7 @@ export function toDisplayTree(ast: SelectStatement): ASTNode {
   if (ast.having) children.push(havingNode(ast.having));
   if (ast.orderBy) children.push(orderByNode(ast.orderBy));
   if (ast.limit) children.push(limitNode(ast.limit));
+  if (ast.lock) children.push(lockNode(ast.lock));
   return root(children, ast.span);
 }
 
@@ -468,6 +474,14 @@ export function emitParseEvents(emit: Emit, ast: SelectStatement): void {
         ? `Read the LIMIT clause: cap the result at ${ast.limit.value}.`
         : `Read the LIMIT clause: skip the first ${ast.limit.offset} rows, then cap the result at ${ast.limit.value}.`,
       { stage: 'parse', ast: root([...children], ast.span), span: ast.limit.span },
+    );
+  }
+
+  if (ast.lock) {
+    children.push(lockNode(ast.lock));
+    emit(
+      `Read FOR ${ast.lock.mode.toUpperCase()}: a locking read, which takes ${ast.lock.mode === 'update' ? 'an exclusive' : 'a shared'} lock on each row it reads. With no other session running there is no one to lock out, so here it reads as a plain SELECT.`,
+      { stage: 'parse', ast: root([...children], ast.span), span: ast.lock.span },
     );
   }
 

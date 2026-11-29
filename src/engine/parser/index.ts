@@ -34,6 +34,7 @@ export type {
   InsertValues,
   JoinClause,
   LimitClause,
+  LockingClause,
   OrderByClause,
   SelectItem,
   SelectList,

@@ -88,6 +88,16 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   three-transaction schedules, one where SSI commits what the check refuses and one where it aborts a transaction no
   cycle needed: its false positive. Over 600 fuzzed schedules SSI never aborts more than the check, and every run it
   lets commit is serializable by the precedence graph. The check stays the default.
+- **InnoDB's locking writes, and locking reads** (plan.md §28.5 Q5). At `REPEATABLE READ` on InnoDB's versions, an
+  `UPDATE`, a `DELETE` and a new `SELECT … FOR UPDATE` / `FOR SHARE` are current reads under next-key locks: they
+  see what is committed now and lock the records and gaps they scan, so nothing can be inserted into that range
+  until they end, while a plain read stays a snapshot read that locks nothing. The isolation matrix's InnoDB column
+  runs this way, and every cell MySQL published still agrees. The page now also runs the write-predicate variants of
+  PMP and G-single that MySQL's page ran, and the five published cells agree. [Transaction schedules](/tools/schedule)
+  gains *Versions like: PostgreSQL / InnoDB* and a *Locking read* example. A locking read locks on the other engines
+  too: X for `FOR UPDATE` on locks, and a first-committer conflict on PostgreSQL's versions when the row changed
+  since the snapshot. The Playground, with one session, runs it as the plain `SELECT`. A fuzz test of 300 InnoDB
+  schedules whose every read is a locking one finds no cycle, phantom or changed re-read.
 
 ### Changed
 

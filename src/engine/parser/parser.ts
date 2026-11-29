@@ -101,6 +101,7 @@ import type {
   InsertStatement,
   JoinClause,
   LimitClause,
+  LockingClause,
   SelectItem,
   SelectList,
   SelectStatement,
@@ -555,6 +556,9 @@ function parseTableRef(c: Cursor, aliases = false): TableRef {
   if (!aliases) return { name: token.value, span };
   const as = isKeyword(c.peek(), 'AS') ? c.next() : undefined;
   if (!as && c.peek().type !== 'identifier') return { name: token.value, span };
+  // `FROM accounts FOR UPDATE` is a locking read (plan.md §28.5 Q5), not the table under the name `for` — a word
+  // PostgreSQL reserves too.
+  if (!as && c.peek().upper === 'FOR') return { name: token.value, span };
   const alias = c.expectIdentifier(`a name for \`${token.value}\` after AS`);
   return { name: alias.value, source: token.value, span: { from: token.from, to: alias.to } };
 }
@@ -1666,9 +1670,46 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   const limit = parseLimit(c);
   // A scalar subquery (plan.md §27.5 S6) ends at its `)`, which the caller reads.
   if (mode === 'scalar') return statement(orderBy, limit);
+  const lock = parseLocking(c);
+  if (lock) {
+    const aggregate = select.kind === 'columns' && select.items.some((item) => item.kind === 'aggregate');
+    const why = hasJoin ? 'a JOIN' : groupBy || having ? 'GROUP BY' : aggregate ? 'an aggregate' : distinct ? 'DISTINCT' : null;
+    if (why) {
+      throw new ParseError(
+        `FOR ${lock.mode.toUpperCase()} is not supported on a query with ${why}.`,
+        lock.span,
+        'A locking read locks the rows it reads, so it goes on a plain SELECT of one table: `SELECT * FROM accounts WHERE id = 1 FOR UPDATE`.',
+      );
+    }
+    if (isSetOp(c.peek())) {
+      throw new ParseError(`FOR ${lock.mode.toUpperCase()} does not go before a ${c.peek().upper}.`, lock.span);
+    }
+  }
   refuseMidCompound(c);
   expectStatementEnd(c);
-  return statement(orderBy, limit);
+  const out = statement(orderBy, limit);
+  return lock ? { ...out, lock, span: { from: out.span.from, to: lock.span.to } } : out;
+}
+
+/**
+ * `FOR UPDATE` or `FOR SHARE`, if present (plan.md §28.5 Q5): a locking read. `FOR` and `SHARE` are not keywords, so a
+ * column of either name still works everywhere else.
+ */
+function parseLocking(c: Cursor): LockingClause | undefined {
+  const forToken = c.peek();
+  if (forToken.type !== 'identifier' || forToken.upper !== 'FOR') return undefined;
+  c.next();
+  const mode = c.peek();
+  if (mode.type === 'keyword' && mode.upper === 'UPDATE') {
+    c.next();
+    return { mode: 'update', span: { from: forToken.from, to: mode.to } };
+  }
+  if (mode.type === 'identifier' && mode.upper === 'SHARE') {
+    c.next();
+    return { mode: 'share', span: { from: forToken.from, to: mode.to } };
+  }
+  c.guardScope(mode);
+  throw new ParseError(`Expected UPDATE or SHARE after FOR, found ${describe(mode)}.`, mode, 'A locking read ends `FOR UPDATE` or `FOR SHARE`.');
 }
 
 /** `LIMIT n [OFFSET m]`, if present — shared by a SELECT and a compound query's whole result. */

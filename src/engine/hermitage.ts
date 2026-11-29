@@ -14,7 +14,7 @@
 
 import { ISOLATION_LABELS } from './isolation.ts';
 import { runSchedule } from './schedule.ts';
-import type { ScheduleResult, ScheduleStep, ScheduleStepResult } from './schedule.ts';
+import type { LockingOptions, ScheduleResult, ScheduleStep, ScheduleStepResult } from './schedule.ts';
 import type { IsolationLevel } from './transactionControl.ts';
 import type { Database } from './types.ts';
 
@@ -46,16 +46,33 @@ export type EngineKind = 'locks' | 'mvcc' | 'innodb';
  * MySQL's InnoDB is neither engine alone, and what it is depends on the level: `READ UNCOMMITTED` reads the latest
  * version whatever its state, so it is the locking engine's dirty reads with write locks; `READ COMMITTED` is a
  * snapshot for each statement; `REPEATABLE READ` is a snapshot for the transaction for plain reads and a current read
- * for writes (`currentWrites`), which is how it differs from PostgreSQL's; and at `SERIALIZABLE` a plain read becomes a
+ * for writes (`currentWrites`), which is how it differs from PostgreSQL's — and its writes take next-key locks
+ * (plan.md §28.5 Q5), so nothing can be inserted into a range one scanned until it ends, while its plain reads lock
+ * nothing; and at `SERIALIZABLE` a plain read becomes a
  * locking one, so it is the locking engine again — with InnoDB's next-key locks (plan.md §27.5 T3) where the locks
  * engine has a predicate lock: the phantom is kept out by a lock on the gap it would go into.
  */
 const INNODB_AT: Record<IsolationLevel, { mvcc: boolean; currentWrites?: boolean; nextKey?: boolean }> = {
   'read-uncommitted': { mvcc: false, nextKey: true },
   'read-committed': { mvcc: true },
-  'repeatable-read': { mvcc: true, currentWrites: true },
+  'repeatable-read': { mvcc: true, currentWrites: true, nextKey: true },
   serializable: { mvcc: false, nextKey: true },
 };
+
+/**
+ * InnoDB at one level, as schedule options (plan.md §28.5 Q5): what the matrix runs its column with, and the schedule
+ * tool's *InnoDB* versions. Row locks at `READ UNCOMMITTED` and `SERIALIZABLE`, versions at the two between.
+ */
+export function innodbLocking(level: IsolationLevel): LockingOptions {
+  const how = INNODB_AT[level];
+  return {
+    granularity: 'row',
+    isolation: level,
+    ...(how.mvcc ? { mvcc: true } : {}),
+    ...(how.currentWrites ? { currentWrites: true } : {}),
+    ...(how.nextKey ? { nextKey: true } : {}),
+  };
+}
 
 export interface HermitageTest {
   id: AnomalyId;
@@ -301,16 +318,17 @@ export interface MatrixCell {
 
 /** Runs one schedule at one level on one engine. */
 export function runHermitage(test: HermitageTest, level: IsolationLevel, engine: EngineKind): MatrixCell {
-  const how = engine === 'innodb' ? INNODB_AT[level] : { mvcc: engine === 'mvcc' };
-  const result = runSchedule(test.steps, createHermitageDatabase(), undefined, {
-    granularity: 'row',
-    isolation: level,
-    ...(how.mvcc ? { mvcc: true } : {}),
-    // PostgreSQL's SERIALIZABLE is serializable snapshot isolation (plan.md §28.5 Q2), not the commit-time read check.
-    ...(engine === 'mvcc' && level === 'serializable' ? { ssi: true } : {}),
-    ...('currentWrites' in how && how.currentWrites ? { currentWrites: true } : {}),
-    ...('nextKey' in how && how.nextKey ? { nextKey: true } : {}),
-  });
+  const locking: LockingOptions =
+    engine === 'innodb'
+      ? innodbLocking(level)
+      : {
+          granularity: 'row',
+          isolation: level,
+          ...(engine === 'mvcc' ? { mvcc: true } : {}),
+          // PostgreSQL's SERIALIZABLE is serializable snapshot isolation (plan.md §28.5 Q2), not the commit-time read check.
+          ...(engine === 'mvcc' && level === 'serializable' ? { ssi: true } : {}),
+        };
+  const result = runSchedule(test.steps, createHermitageDatabase(), undefined, locking);
   return { test: test.id, level, engine, occurred: test.occurred(result), result };
 }
 
@@ -387,3 +405,82 @@ export const KNOWN_DIFFERENCES: { engine: EngineKind; level: IsolationLevel; tes
       'consistent values SQL Server’s own run of it shows — so the schedule does not exhibit the anomaly here.',
   },
 ];
+
+/** What a session's writes changed, in the order they ran: for a `DELETE`, the rows it removed. */
+function writesOf(result: ScheduleResult, session: string): ScheduleStepResult[] {
+  return result.steps.filter(
+    (s) =>
+      s.session === session &&
+      s.kind === 'statement' &&
+      (s.phase === 'ran' || s.phase === 'resumed') &&
+      s.error === undefined &&
+      s.run?.write !== undefined,
+  );
+}
+
+/**
+ * The write-predicate variants of PMP and G-single (plan.md §28.5 Q5), which MySQL's page ran for InnoDB where the
+ * matrix runs the read ones: a `DELETE … WHERE value = 20` decides which rows match against one state of the table
+ * while the transaction's reads see another. They are what InnoDB's locking writes — a current read, under next-key
+ * locks — are judged by. Each is one schedule, run at every level: the page's own at `REPEATABLE READ`; at `READ
+ * COMMITTED` the page's T2 reads every row rather than those where `value = 20`, which sees the same; and at
+ * `SERIALIZABLE` the page ran PMP's in another order, where MySQL called a deadlock; a test runs that order too,
+ * which this lock table settles by letting T2, the only holder, upgrade first — prevented either way.
+ */
+export const WRITE_PREDICATE_TESTS: HermitageTest[] = [
+  {
+    id: 'PMP',
+    name: 'Predicate-many-preceders, on a write',
+    means:
+      'T1 adds 10 to every row; T2 reads the rows where value = 20 and deletes the rows where value = 20 — and the delete, made after T1 commits, removes a row the read did not return.',
+    steps: [
+      BEGIN('T1'),
+      BEGIN('T2'),
+      t('T1', 'UPDATE test SET value = value + 10'),
+      t('T2', 'SELECT * FROM test WHERE value = 20'),
+      t('T2', 'DELETE FROM test WHERE value = 20'),
+      COMMIT('T1'),
+      t('T2', 'SELECT * FROM test'),
+      COMMIT('T2'),
+    ],
+    occurred: (r) => {
+      const read = readsOf(r, 'T2').find((s) => s.sql.includes('value = 20'));
+      const removed = writesOf(r, 'T2')[0];
+      if (!read || !removed) return false;
+      const key = (rows: readonly Record<string, unknown>[]) => rows.map((row) => String(row.id)).sort().join();
+      return key(read.rows) !== key(removed.rows);
+    },
+  },
+  {
+    id: 'G-single',
+    name: 'Read skew, on a write',
+    means:
+      'T1 reads one row; T2 changes both and commits; T1 deletes the rows where value = 20, which removes nothing — and then still reads a row whose value is 20.',
+    steps: [
+      BEGIN('T1'),
+      BEGIN('T2'),
+      t('T1', 'SELECT * FROM test WHERE id = 1'),
+      t('T2', 'SELECT * FROM test'),
+      t('T2', 'UPDATE test SET value = 12 WHERE id = 1'),
+      t('T2', 'UPDATE test SET value = 18 WHERE id = 2'),
+      COMMIT('T2'),
+      t('T1', 'DELETE FROM test WHERE value = 20'),
+      t('T1', 'SELECT * FROM test WHERE id = 2'),
+      COMMIT('T1'),
+    ],
+    occurred: (r) => readsOf(r, 'T1').some((s) => valueOf(s, 2) === 20),
+  },
+];
+
+/** What MySQL's page published for the write-predicate variants (MySQL 5.6.21): `true` where the anomaly can occur. */
+export const WRITE_PREDICATE_DOCUMENTED: Record<IsolationLevel, Partial<Record<AnomalyId, boolean>>> = {
+  'read-uncommitted': {},
+  'read-committed': { PMP: true },
+  'repeatable-read': { PMP: true, 'G-single': true },
+  serializable: { PMP: false, 'G-single': false },
+};
+
+/** The write-predicate variants at every level on InnoDB. */
+export function writePredicateMatrix(): MatrixCell[] {
+  return WRITE_PREDICATE_TESTS.flatMap((test) => HERMITAGE_LEVELS.map((level) => runHermitage(test, level, 'innodb')));
+}

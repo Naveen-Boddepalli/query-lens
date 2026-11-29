@@ -417,12 +417,14 @@ export function entriesOf(
 /** The table a statement reads or changes and what it filters on — enough to decide what it must lock. */
 function targetOf(
   sql: string,
-): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined } | null {
+): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined; lock?: 'update' | 'share' } | null {
   const parsed = parseStatement(sql);
   if (!parsed.ok) return null;
   const ast = parsed.ast;
   // The stored table, not an alias for it (plan.md §27.5 S7): a lock is on what is stored.
-  if (ast.kind === 'select') return { table: baseTableOf(ast.from), kind: 'select', where: ast.where };
+  if (ast.kind === 'select') {
+    return { table: baseTableOf(ast.from), kind: 'select', where: ast.where, ...(ast.lock ? { lock: ast.lock.mode } : {}) };
+  }
   if (ast.kind === 'insert') return { table: baseTableOf(ast.into), kind: 'insert', where: undefined };
   if (ast.kind === 'update') return { table: baseTableOf(ast.table), kind: 'update', where: ast.where };
   if (ast.kind === 'delete') return { table: baseTableOf(ast.from), kind: 'delete', where: ast.where };
@@ -565,7 +567,10 @@ export function runSchedule(
   const writesRows = (text: string): boolean => /^\s*(update|delete|insert)\b/i.test(text);
   const rowLevel = mvcc || timestamped || locking?.granularity === 'row';
   // Next-key locking (plan.md §27.5 T3): row locks only, and only where reads take locks.
-  const nextKey = locking?.nextKey === true && locking.granularity === 'row' && !mvcc && !timestamped;
+  // Under versions, only with InnoDB's current-read writes (plan.md §28.5 Q5): its locking statements take them, and
+  // its plain reads stay snapshot reads that lock nothing.
+  const nextKey =
+    locking?.nextKey === true && !timestamped && (mvcc ? currentWrites : locking.granularity === 'row');
   /** Every row image a write has made, per table: with the start, every key an index has ever held (`keysEver`). */
   const writtenRows = new Map<string, Row[]>();
   /** What each gap resource is, for the leaf view: its table, its index, and the key it sits below (null: above the last). */
@@ -775,7 +780,8 @@ export function runSchedule(
     const heapPages = Math.ceil(table.rows.length / rowsPerPage);
     const multi = Object.keys(db.tables).length > 1;
     const pageLabel = (n: number) => (multi ? `page ${String(n)} of ${target.table}` : `page ${String(n)}`);
-    const writes = target.kind !== 'select';
+    // A locking read's FOR UPDATE takes X, as a write would (plan.md §28.5 Q5) — where the protocol takes locks at all.
+    const writes = target.kind !== 'select' || (target.lock === 'update' && !optimistic && !timestamped);
 
     // The pages the statement touched, from the engine's own lock events — the same ones the Locks panel draws. Index
     // pages come after the heap and are latched, not locked; only the data pages are a transaction's to hold.
@@ -850,7 +856,8 @@ export function runSchedule(
     const consider = (row: Row): void => {
       // A subquery has no value until it has run; treating every row as matching is the safe reading.
       const matches = unresolved || passes(target.where, row);
-      if (!scanned && !matches) return;
+      // Under versions a locking read locks the rows it returns, not the others its scan passed (plan.md §28.5 Q5).
+      if ((!scanned || (mvcc && target.lock !== undefined)) && !matches) return;
       const key = `${target.table}/row/${String(ridOf(row))}`;
       const mode: LockMode = matches && writes ? 'exclusive' : 'shared';
       const value = first === undefined ? '' : String(row[first] ?? 'NULL');
@@ -990,8 +997,13 @@ export function runSchedule(
     if (!target || target.kind === 'insert') return null;
     const table = view.tables[target.table];
     if (!table) return null;
-    const mode: LockMode = target.kind === 'select' ? 'shared' : 'exclusive';
-    const rows = [...table.rows, ...stonesOf(target.table, table.rows)];
+    const mode: LockMode = target.kind === 'select' && target.lock !== 'update' ? 'shared' : 'exclusive';
+    // Under versions (plan.md §28.5 Q5) another open transaction's new or changed row is not in a current read's view,
+    // but its record is in the index, locked by its writer: a locking statement whose range covers it waits for it.
+    const pending = mvcc
+      ? (latest().tables[target.table]?.rows ?? []).filter((r) => !table.rows.some((x) => ridOf(x) === ridOf(r)))
+      : [];
+    const rows = [...table.rows, ...pending, ...stonesOf(target.table, table.rows)];
     let index = primaryOf(target.table);
     let range: KeyRange | null = null;
     const scan = scanOf(run);
@@ -1561,8 +1573,12 @@ export function runSchedule(
     // An ordinary statement. What it *sees* is the shared database as it stands — or, under MVCC, the versions its
     // snapshot can see, whatever else is going on.
     const isolation = txn?.isolation ?? defaultIsolation;
-    // InnoDB's current read: a write at REPEATABLE READ sees what is committed now, whatever the snapshot says.
-    const currentRead = currentWrites && txn !== undefined && isolation === 'repeatable-read' && writesRows(sql);
+    // A locking read, `FOR UPDATE` or `FOR SHARE` (plan.md §28.5 Q5): it locks what it reads, where the protocol locks.
+    const lockRead = locking && !optimistic && !timestamped ? targetOf(sql)?.lock : undefined;
+    // InnoDB's current read: a write — or a locking read — at REPEATABLE READ sees what is committed now, whatever the
+    // snapshot says.
+    const currentRead =
+      currentWrites && txn !== undefined && isolation === 'repeatable-read' && (writesRows(sql) || lockRead !== undefined);
     const viewNow = (): Database =>
       optimistic && txn?.workspace
         ? workspaceView(txn)
@@ -1601,6 +1617,19 @@ export function runSchedule(
       return 'done';
     }
 
+    if (lockRead && mvcc) {
+      const clause = `FOR ${lockRead.toUpperCase()}`;
+      notes.push(
+        currentRead
+          ? `${session}'s ${clause} is a current read: it reads what is committed now, not its snapshot, and locks what it reads.`
+          : `${session}'s ${clause} locks each row it returns${
+              txn && (isolation === 'repeatable-read' || isolation === 'serializable')
+                ? ', and a row a committed transaction has changed since its snapshot cannot be locked: that is a conflict'
+                : ''
+            }.`,
+      );
+    }
+
     // Under locking, take every lock the statement needs before it runs, holding each to the end of the transaction.
     let needs: Need[] = [];
     let escalated: Need[] = [];
@@ -1635,8 +1664,11 @@ export function runSchedule(
       // These two never wait: whatever they must refuse, they refuse (or defer to commit) instead.
       if (optimistic || timestamped) needs = [];
       // READ UNCOMMITTED reads without asking anyone, and so does every reader under MVCC. Writes still take their
-      // exclusive locks.
-      if (mvcc || isolation === 'read-uncommitted') needs = needs.filter((n) => n.mode === 'exclusive');
+      // exclusive locks — and, under next-key locking, the gaps of the range they scanned (plan.md §28.5 Q5). A
+      // locking read takes every lock it reads under, whatever the level.
+      if ((mvcc || isolation === 'read-uncommitted') && lockRead === undefined) {
+        needs = needs.filter((n) => n.mode === 'exclusive' || (nextKey && writesRows(sql) && gapInfo.has(n.key)));
+      }
       // Under MVCC another transaction's uncommitted row is invisible, so a duplicate of its key would go unnoticed:
       // a write that adds a unique key waits for whoever else is adding it, as a real unique index makes it.
       if (mvcc && !optimistic) {
@@ -1750,6 +1782,26 @@ export function runSchedule(
       notes.push(
         `${session} would hold more than ${String(locking?.escalateAt)} locks on ${table}, so it escalates: it holds ${modePhrase(e.mode)} lock on the whole table instead, and lets its ${plural(finer.length, 'finer lock')} go.`,
       );
+    }
+
+    // A locking read of a snapshot (PostgreSQL's, plan.md §28.5 Q5) cannot lock a row a transaction committed a change
+    // to after the snapshot: the row it would lock is not the one it read. First committer wins, as for a write.
+    if (lockRead && mvcc && !currentWrites && txn && (isolation === 'repeatable-read' || isolation === 'serializable')) {
+      const changed = matchedRows(sql, view).some((row) => {
+        const version = store.find((v) => v.row === row);
+        return version !== undefined && version.xmax !== null && version.xmax !== txn.xid && committedXids.has(version.xmax);
+      });
+      if (changed) {
+        const rolled = rollBackTransaction(session);
+        endLocks(session, notes);
+        record(step, 'statement', 'victim', {
+          run,
+          error: `Could not serialize access due to a concurrent update: a row this FOR ${lockRead.toUpperCase()} read was changed by a transaction that committed after its snapshot. ${session} is rolled back.`,
+          notes: [...rolled, ...notes],
+        });
+        drain();
+        return 'victim';
+      }
     }
 
     // Holding the key's lock, check the key against everything committed, whatever the snapshot — a unique index
@@ -2058,8 +2110,9 @@ export function runSchedule(
     if (resumed === 'queue') notes.unshift(`${session}'s step waited behind its blocked statement, and now runs.`);
     let gaveBack = false;
     if (locking && txn) {
-      if (isolation === 'read-committed') {
-        // READ COMMITTED reads under a lock held only as long as the statement, then gives it back.
+      if (isolation === 'read-committed' && lockRead !== 'share') {
+        // READ COMMITTED reads under a lock held only as long as the statement, then gives it back. A FOR SHARE keeps
+        // its: holding what it read to the end is what it is for.
         let released = 0;
         for (const need of needs) {
           if (need.mode !== 'shared' || heldShared.has(need.key) || !holds(locks, session, need.key, 'shared')) continue;

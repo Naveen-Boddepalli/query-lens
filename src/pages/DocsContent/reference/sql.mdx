@@ -90,6 +90,12 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   **`OFFSET m`** to skip the first `m` rows of the (ordered) result: `LIMIT 10 OFFSET 20` is page three.
   An `OFFSET` needs its `LIMIT`. It is *not* free — the skipped rows are still produced by everything
   beneath and then thrown away, so paging deeper reads more (the trace says so).
+- **`FOR UPDATE`** / **`FOR SHARE`**: a *locking read*, the last clause of a plain SELECT of one table (no
+  `JOIN`, grouping, aggregate or `DISTINCT`). In [Transaction schedules](/tools/schedule) it locks what it reads —
+  X for `FOR UPDATE`, S for `FOR SHARE`, held to the end of the transaction — and under versions it is a current
+  read on InnoDB's and refused on PostgreSQL's when a row changed since the snapshot (see
+  [the limits](/docs/reference/limits#transactions)). With one session there is no one to lock out, so the
+  Playground runs it as the plain SELECT.
 - Keywords are case-insensitive, `--` starts a line comment, `/* */` a block comment, and a
   trailing `;` is optional.
 

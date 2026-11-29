@@ -491,14 +491,19 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /tools/concurrency's new section asks the precedence graph whether its false positive was needed, which brings
  *    `precedence.ts` into that chunk: 212.7 kB of its 209 → 216, measured + 3, rounded up. Every other route that
  *    loads the runner stays under its budget.
+ *  - 2026-11-30, InnoDB's locking writes (plan.md §28.5 Q5): the parser's `FOR UPDATE` / `FOR SHARE` clause and its
+ *    AST node ship with every engine route, and the schedule runner's locking reads with every route that loads it.
+ *    /tools/schedule also brings `hermitage.ts` in, for InnoDB's options at each level. Over by 0.1–2.7 kB, each set
+ *    to measured + 3, rounded up: /playground 366 → 370, /learn/:id 228 → 232, /tools/btree 223 → 227,
+ *    /tools/schedule 221 → 227, and the opt-in `ScriptChallengeView` 35 → 39.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 191, note: 'the landing page' },
-  { route: '/playground', roots: [P('PlaygroundPage')], kb: 366, note: 'the Playground: the editor, every stage panel, the engine — the heaviest route, and the one most people land on' },
+  { route: '/playground', roots: [P('PlaygroundPage')], kb: 370, note: 'the Playground: the editor, every stage panel, the engine — the heaviest route, and the one most people land on' },
   { route: '/stages', roots: ['src/ui/StagesLayout.tsx', P('StagesIndex')], kb: 194, note: 'the stage explainers, index' },
   { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 232, note: 'one stage explainer' },
   { route: '/learn', roots: [P('LearnPage')], kb: 120, note: 'the lesson track' },
-  { route: '/learn/:id', roots: [P('LessonPage')], kb: 228, note: 'one lesson' },
+  { route: '/learn/:id', roots: [P('LessonPage')], kb: 232, note: 'one lesson' },
   { route: '/examples', roots: [P('ExamplesPage')], kb: 117, note: 'preset queries' },
   { route: '/gallery', roots: [P('GalleryPage')], kb: 194, note: 'named moments' },
   { route: '/compare', roots: [P('ComparePage')], kb: 205, note: 'index vs scan, policy vs policy, hash vs sort, join algorithms, B+Tree vs. LSM' },
@@ -513,7 +518,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools', roots: [P('ToolsIndexPage')], kb: 119, note: 'the tools index' },
   { route: '/tools/buffer-pool', roots: [T('BufferPoolToolPage')], kb: 203, note: 'buffer-pool sandbox' },
   { route: '/tools/parser', roots: [T('ParserToolPage')], kb: 222, note: 'tokenizer + parser sandbox' },
-  { route: '/tools/btree', roots: [T('BTreeToolPage')], kb: 223, note: 'B+Tree sandbox' },
+  { route: '/tools/btree', roots: [T('BTreeToolPage')], kb: 227, note: 'B+Tree sandbox' },
   { route: '/tools/page', roots: [T('PageToolPage')], kb: 199, note: 'slotted-page inspector' },
   { route: '/tools/sort', roots: [T('SortToolPage')], kb: 128, note: 'external merge sort' },
   { route: '/tools/planner', roots: [T('PlannerToolPage')], kb: 224, note: 'planner sandbox' },
@@ -522,7 +527,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/recovery', roots: [T('RecoveryToolPage')], kb: 132, note: 'crash recovery: checkpoints, a crash, and ARIES analysis, redo and undo' },
   { route: '/tools/wal', roots: [T('WalToolPage')], kb: 132, note: 'write-ahead log: a pool, a disk, a log and the rule between them' },
   { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 216, note: 'one schedule under six concurrency-control protocols, each really run' },
-  { route: '/tools/schedule', roots: [T('ScheduleToolPage')], kb: 221, note: 'transaction schedules (the engine, a shared database, two sessions)' },
+  { route: '/tools/schedule', roots: [T('ScheduleToolPage')], kb: 227, note: 'transaction schedules (the engine, a shared database, two sessions)' },
   { route: '/tools/grammar', roots: [T('GrammarToolPage')], kb: 117, note: 'the SQL grammar diagram' },
   { route: '/tools/hash-join', roots: [T('HashJoinToolPage')], kb: 129, note: 'Grace hash join' },
   { route: '/tools/join-order', roots: [T('JoinOrderToolPage')], kb: 199, note: 'Selinger join-order search over the subset lattice' },
@@ -587,7 +592,7 @@ export const OPT_IN: readonly { key: string; kb: number; note: string; after?: s
   { key: 'src/ui/ParallelCompare.tsx', kb: 9, after: 'src/pages/ComparePage.tsx', note: 'Compare’s serial-against-parallel mode (plan.md §27.5 P3): the morsel model and its scaling table — fetched only when that mode is chosen' },
   { key: 'src/ui/narrationDetail.ts', kb: 7, after: 'src/pages/PlaygroundPage.tsx', note: 'the narration\'s novice and expert lines (plan.md §27.5 L2) and the event keys they are looked up by — fetched only when one of those levels is chosen' },
   { key: 'src/ui/DurabilityDialog.tsx', kb: 27, after: 'src/pages/PlaygroundPage.tsx', note: 'the Durability dialog (§25.4 E4, §28.5 I2): the engine\'s write-ahead log, crash and recovery — fetched only when the Playground\'s Durability button is pressed' },
-  { key: 'src/pages/challenges/ScriptChallengeView.tsx', kb: 35, after: 'src/pages/ChallengePage.tsx', note: 'a transaction or durability challenge: the schedule runner, the protocol comparison and the log machine — fetched only when one of those challenges is opened' },
+  { key: 'src/pages/challenges/ScriptChallengeView.tsx', kb: 39, after: 'src/pages/ChallengePage.tsx', note: 'a transaction or durability challenge: the schedule runner, the protocol comparison and the log machine — fetched only when one of those challenges is opened' },
   { key: 'src/pages/challenges/SettingsChallengeView.tsx', kb: 8, after: 'src/pages/ChallengePage.tsx', note: 'a storage, execution or isolation challenge: the form and the runner — no driver; each tool\'s own checks are the rows below, fetched when one of its challenges is opened' },
   ...SETTINGS_TOOL_CHECKS.map(([tool, kb, what]) => ({
     key: `src/pages/challenges/settings/${tool}.ts`,

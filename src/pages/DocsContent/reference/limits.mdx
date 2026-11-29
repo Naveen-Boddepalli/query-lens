@@ -518,6 +518,20 @@ index entries of the rows it touches.
   inserts still wait for others' gap locks. Each step draws the locks on the index's leaf level, keys in order with a
   gap between every two. A test holds it to the precedence graph: no fuzzed schedule at either level has a cycle,
   a phantom or a changed re-read.
+- **InnoDB's versions** (plan.md §28.5 Q5) — *Versions like: InnoDB* (`f=innodb`), and the matrix's InnoDB column
+  — put the two together as InnoDB does. At `REPEATABLE READ` a plain read is a snapshot read and locks nothing,
+  while an `UPDATE`, a `DELETE` and a **locking read** (`SELECT … FOR UPDATE`, `… FOR SHARE`) are *current reads*:
+  they see what is committed now, not the snapshot, and take next-key locks on what they scan — X on each record
+  for a write or `FOR UPDATE`, S for `FOR SHARE`, and S on the gaps — so nothing can be inserted into that range
+  until the transaction ends. Another transaction's uncommitted row in the range is waited for, then read. A
+  locking read does not take the transaction's snapshot; the first plain read does, as in InnoDB. At `READ
+  COMMITTED` the locks are on rows only; at `READ UNCOMMITTED` and `SERIALIZABLE` InnoDB is the locking engine with
+  next-key locks, as the matrix has it. Elsewhere a locking read locks too: on the locks engine `FOR UPDATE` takes X
+  where a read takes S, and a `FOR SHARE` keeps its locks to the end even at `READ COMMITTED`; on PostgreSQL's
+  versions it locks the rows its snapshot returns, and at `REPEATABLE READ` and above a row a transaction has
+  committed a change to since the snapshot is a conflict, as a write's would be; the two lock-free protocols read
+  it as a plain read. A fuzz test holds InnoDB to the precedence graph: with every read a locking one, no schedule
+  has a cycle, a phantom or a changed re-read.
 - **With versions (MVCC)** a row is a chain of versions, each stamped with the transaction that made it (`xmin`)
   and the one that deleted or replaced it (`xmax`), and a reader takes **no lock at all**: it sees, for every
   row, the version its *snapshot* can see — one created by a transaction that had committed when the snapshot was
@@ -559,8 +573,11 @@ index entries of the rows it touches.
   The results are held, in a test, against what PostgreSQL (for versions), SQL Server's locking levels (for locks)
   and MySQL (for InnoDB) publish: 79 of 80 cells agree for the first two, and the one that does not — `OTV` at
   `READ UNCOMMITTED` — is marked and explained on the page, as is the same cell for InnoDB. MySQL's page ran only
-  19 of the 40 cells, and `PMP` and `G-single` in read and write variants of which the matrix runs the read ones;
-  the other 21 are computed and carry no claim.
+  19 of the 40 cells; the other 21 are computed and carry no claim. It also ran `PMP` and `G-single` with the
+  predicate on a write (`DELETE … WHERE value = 20`), the cases InnoDB's locking writes are judged by: the page runs
+  both at every level on InnoDB, and the five cells MySQL published agree. One differs in how, not whether: in the
+  order MySQL ran `PMP` at `SERIALIZABLE` it found a deadlock, where this lock table lets the transaction that holds
+  the only lock upgrade it first, so the other simply waits.
 - **Two protocols never wait** (plan.md §25.4 D6), for comparing against locks and snapshots. **Basic timestamp
   ordering** gives each transaction a timestamp when it begins, and each row remembers the newest timestamp that
   read it and the newest that wrote it; an operation that arrives after a *younger* transaction has already read
@@ -606,8 +623,8 @@ index entries of the rows it touches.
   and a wait for another session's uncommitted row on a `UNIQUE` key — a duplicate is rejected at once, where a
   real engine would wait to find out whether the other insert commits. The predicate lock is a *toy*: it
   matches a `WHERE` against the rows a write would add, which is enough for these tables; next-key locks are the
-  real thing, and replace it where they are on. They are not modelled under versions: InnoDB's `REPEATABLE READ`
-  writes take next-key locks too, and the matrix's InnoDB column does not.
+  real thing, and replace it where they are on. An upgrade from S to X is granted to a sole holder ahead of anyone
+  queued for X, where InnoDB queues it and may call the pair a deadlock.
 - A statement outside `BEGIN … COMMIT` is its own transaction. A statement that fails changes nothing and
   leaves the transaction open, as MySQL does; PostgreSQL would instead refuse everything until
   `ROLLBACK`. There are no savepoints.
