@@ -2293,9 +2293,10 @@ test('the parallel tool runs morsels on scripted workers, and work stealing outr
 
 test('the parallel tool’s exchange section joins by broadcast or repartition, and counts the rows moved', async ({ page }) => {
   await page.goto('/tools/parallel');
-  const section = page.getByRole('region', { name: 'Exchange: a parallel hash join' });
+  const section = page.getByRole('region', { name: 'A parallel hash join: exchange, or one shared table' });
   await expect(section.getByRole('status')).toHaveText('3.58×');
-  await expect(section.getByText(/moves 3,903 rows/)).toBeVisible();
+  const ways = section.getByRole('table', { name: /The same join all three ways/ });
+  await expect(ways.getByRole('row', { name: /^Repartition both/ })).toContainText('3,903');
   await section.getByRole('radio', { name: 'Big with big' }).click();
   await section.getByRole('radio', { name: 'Repartition both' }).click();
   await expect(section.getByRole('status')).toHaveText('2.72×');
@@ -2304,6 +2305,33 @@ test('the parallel tool’s exchange section joins by broadcast or repartition, 
   await expect(section.getByRole('status')).toHaveText('4.44×');
   await expect.poll(() => page.url()).toContain('jq=few-keys');
   await expect(section.getByRole('table', { name: /Rows sent in the exchange/ })).toBeVisible();
+});
+
+test('the parallel tool’s shared hash table moves no rows and beats both exchanges on five keys (plan.md §28.5 I5)', async ({ page }) => {
+  await page.goto('/tools/parallel?jq=few-keys&jw=8');
+  const section = page.getByRole('region', { name: 'A parallel hash join: exchange, or one shared table' });
+  await section.getByRole('radio', { name: 'One shared table' }).click();
+  await expect(section.getByRole('status')).toHaveText('6.65×');
+  await expect.poll(() => page.url()).toContain('jx=shared');
+  const ways = section.getByRole('table', { name: /The same join all three ways/ });
+  await expect(ways.getByRole('row', { name: /^One shared table/ })).toHaveText(/One shared table\s*7\s*30\s*230\s*215\s*6\.65×/);
+  await expect(ways.getByRole('row', { name: /^Broadcast the smaller side/ })).toContainText('240');
+  await expect(section.getByRole('table', { name: /Nothing moves/ })).toBeVisible();
+  await expect(section.getByRole('table', { name: /Rows sent in the exchange/ })).toHaveCount(0);
+});
+
+test('the parallel tool sorts in parallel: runs on the workers, one k-way merge, the engine’s rows (plan.md §28.5 I5)', async ({ page }) => {
+  await page.goto('/tools/parallel');
+  const section = page.getByRole('region', { name: 'A parallel sort' });
+  await expect(section.getByRole('status', { name: 'Sort speedup' })).toHaveText('1.53×');
+  await expect(section.getByText('47 (6 per row)')).toBeVisible();
+  await expect(section.getByText(/18,000 sorting the runs.*18,000 in the merge/)).toBeVisible();
+  const sweep = section.getByRole('table', { name: /The same sort at every morsel size/ });
+  await expect(sweep.getByRole('row', { name: /^Speedup/ })).toHaveText(/1\.14\s*1\.22\s*1\.32\s*1\.41\s*1\.53\s*1\.57\s*1\.49/);
+  await section.getByRole('radio', { name: 'The ten largest' }).click();
+  await expect(section.getByRole('status', { name: 'Sort speedup' })).toHaveText('6.06×');
+  await expect.poll(() => page.url()).toContain('sq=top-ten');
+  await expect(section.getByRole('table', { name: /The first 5 rows of 10/ })).toBeVisible();
 });
 
 test('Compare runs one query serially and on one to eight workers, against Amdahl’s law', async ({ page }) => {

@@ -478,9 +478,12 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    `planner/joinShapes.ts` moved from /tools/join-order's chunk into the engine every route that runs a query loads,
  *    with the new `Materialize` operator and its narration. That put 15 routes 0.3–2.7 kB over; each is set to
  *    measured + 3, rounded up. /tools/join-order, which already loaded the search, stays under its 193.
+ *  - 2026-11-29, a parallel sort and a shared hash table (plan.md §28.5 I5): both live in /tools/parallel's chunk
+ *    (151.8 kB of its 152). The engine's sort comparator is now exported so the parallel sort orders NULLs exactly as
+ *    the engine does, and that put / at 188.0 kB of its 188: 188 → 191, measured + 3, rounded up.
  */
 export const ROUTES: readonly RouteBudget[] = [
-  { route: '/', roots: [P('LandingPage')], kb: 188, note: 'the landing page' },
+  { route: '/', roots: [P('LandingPage')], kb: 191, note: 'the landing page' },
   { route: '/playground', roots: [P('PlaygroundPage')], kb: 366, note: 'the Playground: the editor, every stage panel, the engine — the heaviest route, and the one most people land on' },
   { route: '/stages', roots: ['src/ui/StagesLayout.tsx', P('StagesIndex')], kb: 189, note: 'the stage explainers, index' },
   { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 226, note: 'one stage explainer' },

@@ -56,6 +56,16 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   search's one-size-per-subset estimate, as the engine option `joinOrderEstimate: 'subset'`; it is not the default,
   because it changes the `shop` preset's join order. The Playground chooses each join's algorithm by cost, so it
   still runs left-deep.
+- **A parallel sort and a shared hash table** (plan.md §28.5 I5), two new sections of
+  [Parallel execution](/tools/parallel). *A parallel sort* runs `ORDER BY` on the same workers, speeds, dispatcher and
+  morsels as the page's first section: each worker sorts every morsel it takes into a run, then the fastest worker
+  merges all the runs at once. The section shows the timeline, the comparisons on each side of that split, and the
+  speedup at every morsel size. Finer morsels balance the workers but leave more runs to merge, and the merge is the
+  part no extra worker shortens. At the defaults it is three quarters of the run, and the speedup is 1.53×. The
+  hash-join section gains a third way, *One shared table*. Nothing moves: every worker inserts its rows into one hash
+  table and then probes it with its own. It ties repartitioning on two big tables, holds one copy of the table where
+  a broadcast holds one per worker, and beats both on a key with only five values. A new test holds the sort's answer
+  to the engine's own, row for row, over random queries; the join's count is held to the engine's as before.
 
 ### Changed
 

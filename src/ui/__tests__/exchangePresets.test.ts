@@ -45,7 +45,7 @@ describe('the exchange section’s joins (plan.md §27.5 P2)', () => {
       const serial = runQuery(q.sql, db, DEFAULT_ENGINE_OPTIONS);
       const engine = q.sql.startsWith('SELECT COUNT(*)') ? (serial.rows[0]!['COUNT(*)'] as number) : serial.rows.length;
       expect(engine, `${q.id}: the engine alone agrees with the hash count`).toBe(expected);
-      for (const strategy of ['broadcast', 'repartition'] as JoinExchange[]) {
+      for (const strategy of ['broadcast', 'repartition', 'shared'] as JoinExchange[]) {
         for (let workers = 1; workers <= 8; workers++) {
           expect(ok(runParallelJoin(q.sql, db, { workers, strategy })).count, `${q.id} ${strategy} ${String(workers)}`).toBe(expected);
         }
@@ -60,5 +60,18 @@ describe('the exchange section’s joins (plan.md §27.5 P2)', () => {
     expect(pair('big-big', 4)).toEqual(['1.60', '2.72']);
     expect(pair('few-keys', 8)).toEqual(['5.96', '4.44']);
     expect(joinRun('few-keys', 8, 'repartition').held.probe.filter((h) => h === 0)).toHaveLength(3);
+  });
+
+  it('one shared table (plan.md §28.5 I5): moves no rows, holds one copy, keeps up with repartitioning and beats both on five keys', () => {
+    const three = (id: string, w: number) => (['broadcast', 'repartition', 'shared'] as const).map((s) => joinRun(id, w, s).speedup.toFixed(2));
+    expect(three('big-big', 8)).toEqual(['1.78', '5.10', '5.13']);
+    expect(three('few-keys', 8)).toEqual(['5.96', '4.44', '6.65']);
+    expect(three('small-big', 4)).toEqual(['3.58', '2.84', '2.88']);
+    const shared = joinRun('few-keys', 8, 'shared');
+    expect(shared.moved.exchange).toBe(0);
+    expect(shared.entries).toBe(30);
+    expect(joinRun('few-keys', 8, 'broadcast').entries).toBe(240);
+    // Every worker probes the rows it held: none sits idle, as three do under repartitioning.
+    expect(shared.held.probe.every((h) => h > 0)).toBe(true);
   });
 });
