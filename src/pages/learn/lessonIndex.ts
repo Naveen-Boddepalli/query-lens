@@ -253,7 +253,7 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
         id: 'protocols',
         title: 'Locks, timestamps or optimism?',
         minutes: 5,
-        summary: 'One schedule under five protocols, each really run: who waited, who was thrown away, what survived.',
+        summary: 'One schedule under six protocols, each really run: who waited, who was thrown away, what survived.',
       },
       {
         id: 'log-first',

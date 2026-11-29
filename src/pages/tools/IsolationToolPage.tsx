@@ -36,7 +36,7 @@ const ENGINES: { kind: EngineKind; title: string; blurb: string; reference: stri
   {
     kind: 'mvcc',
     title: 'Versions and snapshots',
-    blurb: 'Readers take no lock. REPEATABLE READ is snapshot isolation; SERIALIZABLE checks reads at commit.',
+    blurb: 'Readers take no lock. REPEATABLE READ is snapshot isolation; SERIALIZABLE is PostgreSQL’s serializable snapshot isolation (SSI).',
     reference: 'PostgreSQL',
   },
   {

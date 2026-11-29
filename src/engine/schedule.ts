@@ -32,7 +32,9 @@
  * `REPEATABLE READ` takes one for the transaction, which is snapshot isolation — no dirty, non-repeatable or phantom
  * read, and a write to a row someone else committed since the snapshot fails (first committer wins), but write skew
  * gets through; `SERIALIZABLE` adds a check at `COMMIT` that nothing the transaction read has changed since its
- * snapshot, which stops write skew at the price of more aborts than PostgreSQL's own scheme. Writers still take an
+ * snapshot, which stops write skew at the price of more aborts than PostgreSQL's own scheme — or, with `ssi`
+ * (plan.md §28.5 Q2), PostgreSQL's own scheme: SIREAD marks, rw-antidependencies and the dangerous structure
+ * (`ssi.ts`). Writers still take an
  * exclusive lock on each row they change, so two writers to one row wait for each other, and a deadlock is still a
  * deadlock. `VACUUM` removes the versions no one can see again.
  *
@@ -54,6 +56,8 @@ import { buildHeap } from './storage/index.ts';
 import { ISOLATION_LABELS } from './isolation.ts';
 import { isDead, viewOf } from './mvcc.ts';
 import type { Version } from './mvcc.ts';
+import { doomed, markText, marksOf, rwEdges, structureText } from './ssi.ts';
+import type { RwEdge, SsiTxn } from './ssi.ts';
 import { controlKindOf, isolationLevelOf } from './transactionControl.ts';
 import type { ControlKind, IsolationLevel } from './transactionControl.ts';
 import { DEFAULT_ENGINE_OPTIONS } from './types.ts';
@@ -87,6 +91,14 @@ export interface LockingOptions {
    * `UPDATE` and `DELETE`, and so — unlike PostgreSQL's — lets a lost update happen. Default off: first committer wins.
    */
   currentWrites?: boolean;
+  /**
+   * Under MVCC at `SERIALIZABLE`, PostgreSQL's serializable snapshot isolation (plan.md §28.5 Q2) in place of the
+   * commit-time read check: each serializable transaction's reads leave SIREAD marks, a write that a concurrent
+   * reader's mark covers records an rw-antidependency, and a transaction that would be the pivot of two consecutive rw
+   * edges — the far one's transaction committed first — is aborted (`ssi.ts`). Fewer aborts than the check, and still
+   * some it did not need. Default off: the check.
+   */
+  ssi?: boolean;
   /**
    * A protocol that takes no locks at all (plan.md §25.4 D6), for comparing against the two above. `timestamp` is basic
    * timestamp ordering: each transaction gets a timestamp when it begins, each row remembers the newest timestamp
@@ -240,6 +252,14 @@ export interface ScheduleResult {
    * committed, and the id it would run as (null in autocommit, which sees only what is committed).
    */
   snapshots: { session: string; xid: number | null; committed: number[] }[];
+  /**
+   * Under `ssi` (plan.md §28.5 Q2): every SIREAD mark a serializable transaction left, and every rw-antidependency, at
+   * the record where it formed. Null otherwise.
+   */
+  ssi: {
+    marks: { txn: string; session: string; text: string; step: number }[];
+    edges: { from: string; to: string; item: string; how: RwEdge['how']; step: number }[];
+  } | null;
 }
 
 /** A hostile or pasted schedule should not hang the tab. Not a security boundary — a size limit. */
@@ -531,6 +551,16 @@ export function runSchedule(
   const timestamped = locking?.protocol === 'timestamp';
   const mvcc = locking?.mvcc === true || optimistic;
   const currentWrites = mvcc && !optimistic && locking?.currentWrites === true;
+  // Serializable snapshot isolation (plan.md §28.5 Q2). Inert unless `locking.ssi`.
+  const ssi = mvcc && !optimistic && !currentWrites && locking?.ssi === true;
+  const ssiTxns: SsiTxn[] = [];
+  /** The open SSI record of each session's transaction. */
+  const ssiOpen = new Map<string, SsiTxn>();
+  let ssiClock = 0;
+  let nextReadOnly = -1;
+  /** Every rw edge once, keyed `from>to`, with the record it formed at. */
+  const ssiEdges = new Map<string, { edge: RwEdge; step: number }>();
+  const ssiLabel = (id: number): string => ssiTxns.find((t) => t.id === id)?.label ?? `T${String(id)}`;
   /** Whether a statement writes: the three that do are the ones a current read applies to. */
   const writesRows = (text: string): boolean => /^\s*(update|delete|insert)\b/i.test(text);
   const rowLevel = mvcc || timestamped || locking?.granularity === 'row';
@@ -1170,6 +1200,11 @@ export function runSchedule(
       abortedXids.add(txn.xid);
       openXids.delete(txn.xid);
       transactions.delete(session);
+      const mine = ssiOpen.get(session);
+      if (mine) {
+        mine.aborted = true;
+        ssiOpen.delete(session);
+      }
       current = latest();
       return [`${session}'s transaction T${String(txn.number)} is rolled back: its versions are now invisible to everyone.`];
     }
@@ -1343,6 +1378,36 @@ export function runSchedule(
   }
 
   /**
+   * Serializable snapshot isolation (plan.md §28.5 Q2): records the rw edges the store shows now that were not there
+   * before, at record `step`, and returns them in words.
+   */
+  function noteEdges(step: number): string[] {
+    const notes: string[] = [];
+    for (const edge of rwEdges(ssiTxns, store)) {
+      const key = `${String(edge.from)}>${String(edge.to)}`;
+      if (ssiEdges.has(key)) continue;
+      ssiEdges.set(key, { edge, step });
+      const r = ssiLabel(edge.from);
+      const w = ssiLabel(edge.to);
+      notes.push(
+        `rw-antidependency ${r} →rw ${w}: ${r}'s read covers ${edge.item}, and ${
+          edge.how === 'created' ? `${w}'s version of it is one ${r}'s snapshot cannot see` : `${w} changed the version of it ${r}'s snapshot sees`
+        } — so ${r} must come before ${w} in any serial order.`,
+      );
+    }
+    return notes;
+  }
+
+  /** Whether `session`'s serializable transaction must be aborted rather than commit, under SSI: why, or null. */
+  function ssiConflict(session: string): string | null {
+    const mine = ssiOpen.get(session);
+    if (!mine) return null;
+    noteEdges(results.length);
+    const structure = doomed(mine, ssiTxns, rwEdges(ssiTxns, store));
+    return structure ? `read/write dependencies among transactions — ${structureText(structure)}` : null;
+  }
+
+  /**
    * Runs one step now. Returns what became of it: `done`, `blocked` (waiting for a lock — it has been recorded and
    * will resume) or `victim` (a deadlock rolled it back). `resumed` marks a step that did not run when it arrived.
    */
@@ -1403,7 +1468,9 @@ export function runSchedule(
         const conflict = optimistic
           ? optimisticConflict(txn)
           : mvcc && txn.isolation === 'serializable'
-            ? readConflict(txn)
+            ? ssi
+              ? ssiConflict(session)
+              : readConflict(txn)
             : null;
         if (conflict) {
           // The read the transaction acted on is stale, so it cannot commit: it is rolled back instead.
@@ -1430,6 +1497,12 @@ export function runSchedule(
           committedXids.add(txn.xid);
           openXids.delete(txn.xid);
           if (optimistic) current = latest();
+          const mine = ssiOpen.get(session);
+          if (mine) {
+            ssiClock += 1;
+            mine.commitAt = ssiClock;
+            ssiOpen.delete(session);
+          }
         }
         transactions.delete(session);
       }
@@ -1497,6 +1570,27 @@ export function runSchedule(
           ? viewOf(template, store, currentRead ? new Set(committedXids) : snapshotFor(txn, isolation), txn?.xid ?? -1)
           : current;
     const view = viewNow();
+    // SSI (plan.md §28.5 Q2) follows every serializable transaction from its snapshot on, and a statement outside one
+    // as a transaction of its own, numbered once it is known whether it writes.
+    let ssiTxn: SsiTxn | undefined;
+    if (ssi && isolation === 'serializable') {
+      ssiTxn = txn ? ssiOpen.get(session) : undefined;
+      if (!ssiTxn) {
+        ssiClock += 1;
+        ssiTxn = {
+          id: txn ? txn.xid : 0,
+          session,
+          label: txn ? `T${String(txn.number)}` : `${session} (on its own)`,
+          snapshot: txn ? (txn.snapshot ?? new Set(committedXids)) : new Set(committedXids),
+          snapAt: ssiClock,
+          commitAt: null,
+          aborted: false,
+          marks: [],
+        };
+        ssiTxns.push(ssiTxn);
+        if (txn) ssiOpen.set(session, ssiTxn);
+      }
+    }
     const run = runQuery(sql, view, options);
     if (run.error) {
       record(step, 'statement', phase, {
@@ -1799,6 +1893,10 @@ export function runSchedule(
         // new one, an insert adds one. An autocommit statement is its own transaction and commits at once.
         const xid = txn ? txn.xid : nextNumber;
         if (!txn) nextNumber += 1;
+        if (!txn && ssiTxn) {
+          ssiTxn.id = xid;
+          ssiTxn.label = `T${String(xid)}`;
+        }
         for (const entry of entries) {
           if (entry.kind === 'insert') {
             store.push({ rid: ridOf(entry.row), table, row: entry.row, xmin: xid, xmax: null, order: nextOrder });
@@ -1888,6 +1986,23 @@ export function runSchedule(
     if (mvcc && txn && (optimistic || txn.isolation === 'serializable') && !run.analyze) {
       const target = targetOf(sql);
       if (target && target.kind !== 'insert') txn.readPredicates.push({ table: target.table, where: target.where });
+    }
+
+    // SSI: the statement's reads leave their marks and the rw edges are brought up to date. Nothing is aborted here:
+    // whether a transaction is caught between two rw edges is decided when it tries to commit, as the read check's
+    // question is, so the two schemes refuse at the same moment and can be counted against each other.
+    if (ssiTxn && !run.analyze) {
+      ssiTxn.marks.push(...marksOf(sql, view, results.length));
+      if (!txn) {
+        // On its own it commits as it ends; one that only read has no xid, so it gets an id no xid can be.
+        if (ssiTxn.id === 0) {
+          ssiTxn.id = nextReadOnly;
+          nextReadOnly -= 1;
+        }
+        ssiClock += 1;
+        ssiTxn.commitAt = ssiClock;
+      }
+      notes.push(...noteEdges(results.length));
     }
 
     // A read that would have returned something else without another session's uncommitted changes.
@@ -2035,6 +2150,18 @@ export function runSchedule(
           };
         })
       : [],
+    ssi: ssi
+      ? {
+          marks: ssiTxns.flatMap((t) => t.marks.map((m) => ({ txn: t.label, session: t.session, text: markText(m), step: m.step }))),
+          edges: [...ssiEdges.values()].map(({ edge, step }) => ({
+            from: ssiLabel(edge.from),
+            to: ssiLabel(edge.to),
+            item: edge.item,
+            how: edge.how,
+            step,
+          })),
+        }
+      : null,
     bloat: mvcc
       ? {
           dead: dead.length,

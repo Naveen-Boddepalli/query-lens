@@ -178,7 +178,8 @@ export const TRANSACTION_STEPS: Record<string, LessonStep[]> = {
         <>
           The write-skew schedule, under the same five. Snapshots commit both transactions — nothing waited, nothing
           was thrown away — and the serial check says no one-at-a-time order explains what they read. Two-phase
-          locking, timestamp ordering, optimistic validation and serializable snapshots each end one of the two.
+          locking, timestamp ordering, optimistic validation and both serializable snapshot schemes — the read check
+          and PostgreSQL&rsquo;s SSI — each end one of the two.
         </>
       ),
       link: to('protocolsWriteSkew', 'Open the comparison'),
@@ -196,7 +197,8 @@ export const TRANSACTION_STEPS: Record<string, LessonStep[]> = {
       link: to('protocolsNonRepeatable', 'Open the comparison'),
       tryThis: (
         <>
-          Count the aborts in that run. Three of the five end A, and all five are serializable. An abort is not
+          Count the aborts in that run. Three of the six end A, and all six are serializable — SSI commits A where the
+          read check ends it, since A has an rw edge out but none in. An abort is not
           evidence of an anomaly, and a commit is not evidence of its absence — the verdict is the check, not the
           protocol&apos;s reputation.
         </>

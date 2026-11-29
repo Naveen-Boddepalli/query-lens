@@ -306,6 +306,8 @@ export function runHermitage(test: HermitageTest, level: IsolationLevel, engine:
     granularity: 'row',
     isolation: level,
     ...(how.mvcc ? { mvcc: true } : {}),
+    // PostgreSQL's SERIALIZABLE is serializable snapshot isolation (plan.md §28.5 Q2), not the commit-time read check.
+    ...(engine === 'mvcc' && level === 'serializable' ? { ssi: true } : {}),
     ...('currentWrites' in how && how.currentWrites ? { currentWrites: true } : {}),
     ...('nextKey' in how && how.nextKey ? { nextKey: true } : {}),
   });

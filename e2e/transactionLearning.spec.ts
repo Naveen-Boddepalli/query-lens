@@ -184,12 +184,12 @@ test('a log challenge refuses a line that is not one of the log tool’s steps, 
   await expect(page.getByRole('alert')).toContainText('Line 2: “frobnicate” is not a step');
 });
 
-test('the protocol challenge shows the same schedule under all five protocols', async ({ page }) => {
+test('the protocol challenge shows the same schedule under all six protocols', async ({ page }) => {
   await page.goto('/challenges/aborted-by-the-clock');
   await page.getByRole('button', { name: 'Run & check' }).click();
   const table = page.getByRole('table', { name: /The same schedule under each protocol/ });
   await expect(table).toBeVisible();
-  await expect(table.getByRole('row')).toHaveCount(6);
+  await expect(table.getByRole('row')).toHaveCount(7);
   await expect(table.getByRole('cell', { name: 'Timestamp ordering' })).toBeVisible();
 
   await solve(

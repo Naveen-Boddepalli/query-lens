@@ -4,7 +4,7 @@ import { createAccountsDatabase, DEFAULT_ENGINE_OPTIONS, runBufferTrace } from '
 import type { Database, Row } from '../../engine/index.ts';
 import { explainVisibility } from '../../engine/mvcc.ts';
 import { MAX_SCHEDULE_STEPS, runSchedule } from '../../engine/schedule.ts';
-import type { LockingOptions, ScheduleStep, ScheduleStepResult, VersionRow } from '../../engine/schedule.ts';
+import type { LockingOptions, ScheduleResult, ScheduleStep, ScheduleStepResult, VersionRow } from '../../engine/schedule.ts';
 import { ISOLATION_LEVELS } from '../../engine/isolation.ts';
 import type { IsolationLevel } from '../../engine/transactionControl.ts';
 import { PageHeader } from '../../ui/PageHeader.tsx';
@@ -67,6 +67,8 @@ interface Preset {
   escalation?: Escalation;
   /** Next-key locks (plan.md §27.5 T3), under row locks. */
   nextKey?: boolean;
+  /** Serializable snapshot isolation (plan.md §28.5 Q2), under versions at SERIALIZABLE. */
+  ssi?: boolean;
 }
 
 const PRESETS: Preset[] = [
@@ -216,6 +218,24 @@ const PRESETS: Preset[] = [
     ],
   },
   {
+    // plan.md §28.5 Q2: the same write skew at SERIALIZABLE, on PostgreSQL's SSI.
+    label: 'Two rw edges',
+    locking: 'mvcc',
+    rows: 20,
+    isolation: 'serializable',
+    ssi: true,
+    steps: [
+      { session: 'A', sql: 'BEGIN' },
+      { session: 'B', sql: 'BEGIN' },
+      { session: 'A', sql: 'SELECT * FROM accounts WHERE id <= 2' },
+      { session: 'B', sql: 'SELECT * FROM accounts WHERE id <= 2' },
+      { session: 'A', sql: 'UPDATE accounts SET balance = 0 WHERE id = 1' },
+      { session: 'B', sql: 'UPDATE accounts SET balance = 0 WHERE id = 2' },
+      { session: 'A', sql: 'COMMIT' },
+      { session: 'B', sql: 'COMMIT' },
+    ],
+  },
+  {
     label: 'Dead tuples',
     locking: 'mvcc',
     rows: 20,
@@ -274,6 +294,7 @@ function readInitial(): {
   isolation: IsolationLevel;
   escalation: Escalation;
   nextKey: boolean;
+  ssi: boolean;
 } {
   const params = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
   const steps = decodeSchedule(params.get('s'));
@@ -282,6 +303,7 @@ function readInitial(): {
   const isolationRaw = params.get('i');
   const escalation: Escalation = ESCALATIONS.find((e) => e > 0 && String(e) === params.get('e')) ?? 0;
   const nextKey = params.get('g') === '1';
+  const ssi = params.get('z') === 'ssi';
   const locking: LockingMode =
     lockingRaw === 'page' || lockingRaw === 'row' || lockingRaw === 'mvcc' ? lockingRaw : 'none';
   const rows: TableSize = rowsRaw === 20 ? 20 : 3;
@@ -296,9 +318,10 @@ function readInitial(): {
       isolation: first.isolation ?? DEFAULT_ISOLATION,
       escalation: first.escalation ?? 0,
       nextKey: first.nextKey ?? false,
+      ssi: first.ssi ?? false,
     };
   }
-  return { steps, locking, rows, isolation, escalation, nextKey };
+  return { steps, locking, rows, isolation, escalation, nextKey, ssi };
 }
 
 const INITIAL = readInitial();
@@ -509,6 +532,43 @@ function BloatPanel({ pages, pagesAfterVacuum }: { pages: number; pagesAfterVacu
   );
 }
 
+/** SSI's bookkeeping for the run (plan.md §28.5 Q2): every SIREAD mark, and every rw-antidependency where it formed. */
+function SsiPanel({ ssi }: { ssi: NonNullable<ScheduleResult['ssi']> }) {
+  return (
+    <section className={card} aria-label="SIREAD marks and rw-antidependencies">
+      <h2 className="mb-2 text-body font-semibold text-ink">SIREAD marks and rw-antidependencies</h2>
+      <p className="mb-2 text-label text-ink-dim">
+        Each read of a serializable transaction leaves a mark; a write by a transaction running beside it, under a mark,
+        is an rw edge from the reader to the writer — the reader has to come first in any serial order. Two in a row
+        through one transaction, the far one committed first, and that transaction is aborted at its commit.
+      </p>
+      {ssi.marks.length === 0 ? (
+        <p className="text-label text-ink-dim">No serializable transaction has read anything yet.</p>
+      ) : (
+        <ul className="space-y-0.5 text-label text-ink-dim">
+          {ssi.marks.map((m, i) => (
+            <li key={i}>
+              Step {m.step + 1}: <span className="text-ink">{m.txn}</span> ({m.session}) marks {m.text}
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3 className="mt-3 mb-1 text-label font-semibold text-ink">rw edges</h3>
+      {ssi.edges.length === 0 ? (
+        <p className="text-label text-ink-dim" role="status">None: no write has landed under another transaction’s mark.</p>
+      ) : (
+        <ul className="space-y-0.5 text-label text-ink" role="status">
+          {ssi.edges.map((e) => (
+            <li key={`${e.from}>${e.to}`}>
+              Step {e.step + 1}: {e.from} →rw {e.to} <span className="text-ink-dim">— on {e.item}, which {e.to} {e.how === 'created' ? 'made in a version' : 'changed from the version'} {e.from}&rsquo;s snapshot {e.how === 'created' ? 'cannot see' : 'sees'}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function resultColumns(rows: Row[]): string[] {
   return rows.length === 0 ? [] : Object.keys(rows[0]!);
 }
@@ -568,8 +628,9 @@ function StepCard({
       )}
 
       <ul className="mt-2 space-y-0.5 text-label text-ink-dim">
-        {step.notes.map((note) => (
-          <li key={note}>{note}</li>
+        {step.notes.map((note, i) => (
+          // By position: two notes of one step can read the same (a lock released twice over).
+          <li key={i}>{note}</li>
         ))}
       </ul>
 
@@ -640,6 +701,7 @@ export function ScheduleToolPage() {
   const [isolation, setIsolation] = useState<IsolationLevel>(INITIAL.isolation);
   const [escalation, setEscalation] = useState<Escalation>(INITIAL.escalation);
   const [nextKey, setNextKey] = useState(INITIAL.nextKey);
+  const [ssi, setSsi] = useState(INITIAL.ssi);
   const [session, setSession] = useState<SessionName>('A');
   const [sql, setSql] = useState('');
 
@@ -652,10 +714,11 @@ export function ScheduleToolPage() {
             granularity: locking === 'page' ? 'page' : 'row',
             isolation,
             ...(locking === 'mvcc' ? { mvcc: true } : {}),
+            ...(locking === 'mvcc' && ssi ? { ssi: true } : {}),
             ...(escalation > 0 ? { escalateAt: escalation } : {}),
             ...(locking === 'row' && nextKey ? { nextKey: true } : {}),
           },
-    [locking, isolation, escalation, nextKey],
+    [locking, isolation, escalation, nextKey, ssi],
   );
   const result = useMemo(
     () => runSchedule(steps, database, undefined, lockingOptions),
@@ -671,8 +734,9 @@ export function ScheduleToolPage() {
     if (locking !== 'none' && isolation !== DEFAULT_ISOLATION) params.set('i', isolation);
     if (locking !== 'none' && escalation > 0) params.set('e', String(escalation));
     if (locking === 'row' && nextKey) params.set('g', '1');
+    if (locking === 'mvcc' && ssi) params.set('z', 'ssi');
     return params.toString();
-  }, [steps, locking, rows, isolation, escalation, nextKey]);
+  }, [steps, locking, rows, isolation, escalation, nextKey, ssi]);
   useAddressBarQuery(shareQuery, 0);
 
   function add(statement: string) {
@@ -827,6 +891,25 @@ export function ScheduleToolPage() {
             </div>
           </div>
         )}
+        {locking === 'mvcc' && (
+          <div className="flex flex-col gap-1 text-label text-ink-dim">
+            Serializable
+            <div className="flex gap-1" role="radiogroup" aria-label="How serializable is enforced">
+              {[false, true].map((on) => (
+                <button
+                  key={String(on)}
+                  type="button"
+                  role="radio"
+                  aria-checked={ssi === on}
+                  onClick={() => { setSsi(on); }}
+                  className={`${segBase} ${ssi === on ? segOn : segOff}`}
+                >
+                  {on ? 'SSI' : 'Read check'}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {locking === 'row' && (
           <div className="flex flex-col gap-1 text-label text-ink-dim">
             Gap locks
@@ -871,7 +954,9 @@ export function ScheduleToolPage() {
                   isolation === 'repeatable-read'
                     ? 'Repeatable read takes one snapshot per transaction: reads repeat and phantoms cannot appear, a write over a row changed since the snapshot fails (first committer wins), but write skew gets through.'
                     : isolation === 'serializable'
-                      ? 'Serializable also checks, at commit, that nothing the transaction read has changed since its snapshot, which stops write skew.'
+                      ? ssi
+                        ? 'Serializable runs PostgreSQL’s SSI: each read leaves a SIREAD mark, a concurrent write under a mark is an rw-dependency, and at commit a transaction with an rw edge in and one out — the far one committed first — is aborted. That stops write skew with fewer aborts than the read check.'
+                        : 'Serializable also checks, at commit, that nothing the transaction read has changed since its snapshot, which stops write skew. PostgreSQL’s own scheme, SSI, aborts less.'
                       : 'Read committed takes a fresh snapshot per statement, so a repeated read can change.'
                 }`
             : `${
@@ -920,6 +1005,7 @@ export function ScheduleToolPage() {
               setIsolation(p.isolation ?? DEFAULT_ISOLATION);
               setEscalation(p.escalation ?? 0);
               setNextKey(p.nextKey ?? false);
+              setSsi(p.ssi ?? false);
             }}
             className={btnSecondary}
           >
@@ -986,6 +1072,9 @@ export function ScheduleToolPage() {
           </p>
         )}
       </div>
+
+      {/* plan.md §28.5 Q2: what SSI kept track of. */}
+      {result.ssi !== null && isolation === 'serializable' && <SsiPanel ssi={result.ssi} />}
 
       {/* plan.md §27.5 T1: the same run as a precedence graph, beside the replay check. */}
       {result.steps.length > 0 && <PrecedencePanel result={result} start={database} />}

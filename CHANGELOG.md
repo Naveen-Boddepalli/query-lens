@@ -78,6 +78,17 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   so. [Histograms](/tools/histograms) gains a section with the three queries under each kind. Two steps close the
   histograms lesson, and a new challenge, *Two columns that move together*, starts on the kind that does not help.
 
+- **Serializable snapshot isolation** (plan.md §28.5 Q2), PostgreSQL's `SERIALIZABLE`, in the versions engine. Each
+  read of a serializable transaction leaves a SIREAD mark. A concurrent write under a mark records an
+  rw-antidependency, as it forms. At `COMMIT`, a transaction caught as the pivot of two consecutive rw edges, the far
+  one committed first, is aborted. The isolation matrix's PostgreSQL `SERIALIZABLE` cells now run on it, every
+  verdict unchanged, and the extra aborts the commit-time read check made (G1b, PMP, G-single, and OTV's third
+  transaction) are gone, as on PostgreSQL's page. [Transaction schedules](/tools/schedule) can run either scheme and
+  lists the marks and edges. The [concurrency compare](/tools/concurrency) gains a sixth row and a section of two
+  three-transaction schedules, one where SSI commits what the check refuses and one where it aborts a transaction no
+  cycle needed: its false positive. Over 600 fuzzed schedules SSI never aborts more than the check, and every run it
+  lets commit is serializable by the precedence graph. The check stays the default.
+
 ### Changed
 
 - **Dependency updates** (Dependabot #49, the dev group): `@axe-core/playwright` 4.13.0 → 4.14.0, `@playwright/test`

@@ -1,5 +1,5 @@
 /**
- * One schedule, every concurrency-control protocol (plan.md §25.4 D6). The five here are the ones the schedule runner
+ * One schedule, every concurrency-control protocol (plan.md §25.4 D6). The six here are the ones the schedule runner
  * implements, each set to the strongest level it offers, so that the comparison is of *how* they get their answer and
  * what that costs, not of how much they promise.
  *
@@ -16,7 +16,7 @@ import { serialCheck, transactionsOf } from './serialCheck.ts';
 import type { SerialCheck, TransactionOutcome } from './serialCheck.ts';
 import type { Row } from './types.ts';
 
-export type ProtocolId = 'two-phase' | 'timestamp' | 'optimistic' | 'snapshot' | 'serializable-snapshot';
+export type ProtocolId = 'two-phase' | 'timestamp' | 'optimistic' | 'snapshot' | 'serializable-snapshot' | 'ssi';
 
 export interface Protocol {
   id: ProtocolId;
@@ -72,9 +72,19 @@ export const PROTOCOLS: readonly Protocol[] = [
   {
     id: 'serializable-snapshot',
     label: 'Serializable snapshots',
-    rule: 'Snapshots, plus a check at COMMIT that nothing the transaction read has changed since its snapshot. A simpler check than PostgreSQL’s SSI: it refuses more than it must.',
+    rule: 'Snapshots, plus a check at COMMIT that nothing the transaction read has changed since its snapshot. A simpler check than PostgreSQL’s SSI, the next row: it refuses more than it must.',
     price: 'Some aborts at commit, for what is read as well as what is written.',
     locking: { granularity: 'row', isolation: 'serializable', mvcc: true },
+    order: 'commit',
+    claimsSerializable: true,
+  },
+  {
+    // plan.md §28.5 Q2.
+    id: 'ssi',
+    label: 'Serializable snapshot isolation',
+    rule: 'Snapshots, and PostgreSQL’s SSI: each read leaves a mark, a concurrent write under a mark is an rw-dependency, and a transaction caught between two of them, the far one committed first, is aborted.',
+    price: 'Fewer aborts than the check, but still some a serial order did not need.',
+    locking: { granularity: 'row', isolation: 'serializable', mvcc: true, ssi: true },
     order: 'commit',
     claimsSerializable: true,
   },

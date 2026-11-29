@@ -487,6 +487,10 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /challenges the new challenge's check. Each is set to measured + 3, rounded up. The prose that documents it —
  *    a `CREATE STATISTICS` section in the SQL reference, the Statistics limits rewritten — put /docs and its three
  *    essays, one shared chunk, at 196.0 kB of their 196: 196 → 199.
+ *  - 2026-11-30, serializable snapshot isolation (plan.md §28.5 Q2): `ssi.ts` runs inside the schedule runner, and
+ *    /tools/concurrency's new section asks the precedence graph whether its false positive was needed, which brings
+ *    `precedence.ts` into that chunk: 212.7 kB of its 209 → 216, measured + 3, rounded up. Every other route that
+ *    loads the runner stays under its budget.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 191, note: 'the landing page' },
@@ -517,7 +521,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/isolation', roots: [T('IsolationToolPage')], kb: 209, note: 'the Hermitage isolation matrix (both engines, computed)' },
   { route: '/tools/recovery', roots: [T('RecoveryToolPage')], kb: 132, note: 'crash recovery: checkpoints, a crash, and ARIES analysis, redo and undo' },
   { route: '/tools/wal', roots: [T('WalToolPage')], kb: 132, note: 'write-ahead log: a pool, a disk, a log and the rule between them' },
-  { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 209, note: 'one schedule under five concurrency-control protocols, each really run' },
+  { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 216, note: 'one schedule under six concurrency-control protocols, each really run' },
   { route: '/tools/schedule', roots: [T('ScheduleToolPage')], kb: 221, note: 'transaction schedules (the engine, a shared database, two sessions)' },
   { route: '/tools/grammar', roots: [T('GrammarToolPage')], kb: 117, note: 'the SQL grammar diagram' },
   { route: '/tools/hash-join', roots: [T('HashJoinToolPage')], kb: 129, note: 'Grace hash join' },

@@ -210,13 +210,14 @@ describe('serialCheck', () => {
 });
 
 describe('comparing protocols on one schedule', () => {
-  it('the five protocols are the ones the runner implements, each distinct', () => {
+  it('the six protocols are the ones the runner implements, each distinct', () => {
     expect(PROTOCOLS.map((p) => p.id)).toEqual([
       'two-phase',
       'timestamp',
       'optimistic',
       'snapshot',
       'serializable-snapshot',
+      'ssi',
     ]);
   });
 
@@ -247,7 +248,7 @@ describe('comparing protocols on one schedule', () => {
     expect(outcomes.snapshot.serializable).toBe(false);
     expect(outcomes.snapshot.aborted).toEqual([]);
     expect(outcomes.snapshot.committed).toBe(2);
-    for (const id of ['two-phase', 'timestamp', 'optimistic', 'serializable-snapshot'] as const) {
+    for (const id of ['two-phase', 'timestamp', 'optimistic', 'serializable-snapshot', 'ssi'] as const) {
       expect(outcomes[id].serializable).toBe(true);
       expect(outcomes[id].committed + outcomes[id].aborted.length).toBe(2);
       expect(outcomes[id].committed).toBeLessThan(2);

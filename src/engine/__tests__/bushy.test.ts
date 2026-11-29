@@ -155,7 +155,8 @@ describe('bushy plans run (plan.md §28.5 I4)', () => {
     expect(new Set(fills.map((e) => /pages? (\d+)/.exec(e.label)![1])).size).toBe(2);
   });
 
-  it('on the join-order demo runs (departments ⋈ projects) ⋈ (employees ⋈ timesheets), its I/O the price exactly', () => {
+  // 1.7 s alone; under the whole suite's load it has run past vitest's 5 s default.
+  it('on the join-order demo runs (departments ⋈ projects) ⋈ (employees ⋈ timesheets), its I/O the price exactly', { timeout: 15_000 }, () => {
     const sql =
       'SELECT * FROM departments JOIN projects ON departments.id = projects.deptId JOIN employees ON departments.id = employees.deptId JOIN timesheets ON employees.id = timesheets.employeeId';
     const db = createJoinOrderDemoDatabase();

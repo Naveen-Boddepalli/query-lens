@@ -258,7 +258,7 @@ const TOOLS: ToolItem[] = [
     difficulty: 'Advanced',
     metric: '5 protocols evaluated',
     description:
-      'One schedule under five protocols — 2PL, Timestamp Ordering, OCC, Snapshot Isolation, and Serializable Snapshots — comparing throughput and aborts.',
+      'One schedule under six protocols — 2PL, Timestamp Ordering, OCC, Snapshot Isolation, a serializable read check, and PostgreSQL’s SSI — comparing throughput and aborts.',
   },  {
     id: 'partitioning',
     title: 'Partitioning',

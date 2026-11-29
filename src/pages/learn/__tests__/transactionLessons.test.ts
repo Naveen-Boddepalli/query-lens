@@ -286,16 +286,16 @@ describe('lesson: locks, timestamps or optimism?', () => {
     expect([snapshot.committed, snapshot.waits, snapshot.aborted.length]).toEqual([2, 0, 0]);
     expect(snapshot.serializable).toBe(false);
     expect(snapshot.check.exhaustive).toBe(true);
-    for (const id of ['two-phase', 'timestamp', 'optimistic', 'serializable-snapshot'] as const) {
+    for (const id of ['two-phase', 'timestamp', 'optimistic', 'serializable-snapshot', 'ssi'] as const) {
       const o = outcome(s, id);
       expect(o.aborted, id).toHaveLength(1);
       expect(o.serializable, id).toBe(true);
     }
   });
 
-  it('a non-repeatable read: three of the five end A, snapshots commit both, and all five are serializable', () => {
+  it('a non-repeatable read: three of the six end A, snapshots and SSI commit both, and all six are serializable', () => {
     const s = SCENARIOS.protocolsNonRepeatable;
-    const ids: ProtocolId[] = ['two-phase', 'timestamp', 'optimistic', 'snapshot', 'serializable-snapshot'];
+    const ids: ProtocolId[] = ['two-phase', 'timestamp', 'optimistic', 'snapshot', 'serializable-snapshot', 'ssi'];
     const ended = ids.filter((id) => outcome(s, id).aborted.some((t) => t.session === 'A'));
     expect(ended.sort()).toEqual(['optimistic', 'serializable-snapshot', 'timestamp']);
     expect(outcome(s, 'snapshot').committed).toBe(2);
