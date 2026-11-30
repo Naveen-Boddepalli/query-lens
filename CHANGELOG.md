@@ -107,6 +107,12 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   test holds synchronous and semi-synchronous acknowledgement to losing no acknowledged write on any single failure.
   A lesson, *Replication: when is a write done?*, walks the failovers and the lagging follower, and a challenge,
   *Lose what was acknowledged*, asks for two lost acknowledged writes.
+- **Quorums** (plan.md §28.5 R2), a section of [Replication](/tools/replication#quorums): leaderless replication on
+  three to five replicas, a write acknowledged by W of them and a read answered by the newest of R. With R + W ≤ N and
+  a replica that was down, reads come back stale; with R + W > N they never do, which a property test holds over
+  1,500 random scripts. Read repair brings the lagging replica up to date, and a table runs every R and W on the same
+  script with its stale reads and the ticks a read and a write wait. No sloppy quorums or hinted handoff, as the page
+  says. The replication lesson gains a step.
 
 ### Changed
 

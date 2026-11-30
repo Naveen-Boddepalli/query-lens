@@ -462,6 +462,16 @@ index entries of the rows it touches.
   modelled**, and said so on the page: the manager's crash detector is perfect (a partition is not detected, only
   waited out) and the manager never fails; a waiting write waits for ever, with no semi-synchronous timeout that
   falls back to asynchronous; one key and one writer, so no conflict resolution; no consensus among the nodes.
+  Its **quorums** section (plan.md §28.5 R2) drops the leader: three to five replicas hold four keys, a write goes to
+  every replica and is acknowledged when **W** have it, and a read asks every replica and returns the newest of the
+  first **R** answers. One replica can be down from tick 40 to 80 and one slow; a table runs every R and W on the same
+  script, with its stale reads and the mean ticks a read and a write wait. A read is **stale** when it returns a
+  version older than one acknowledged before it began; a property test holds that **R + W > N** never reads stale,
+  over 1,500 random scripts of slow and down replicas, and that a bigger R or W never waits less. **Read repair**
+  sends the newest version a read saw to every replica that answered with an older one. **Not modelled**, and said so
+  on the page: hinted handoff (a write sent to a replica that is down is lost to it), sloppy quorums (a write needs W of
+  the key's own N, so with fewer up it is never acknowledged), anti-entropy, and concurrent writers — one client's
+  counter orders every version, so there are no vector clocks or siblings.
 
 ## Locks
 

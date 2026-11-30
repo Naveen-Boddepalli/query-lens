@@ -500,6 +500,8 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    challenge's checks a new row. Its card on the tools index and its Spotlight entry put / at 191.1 kB of its 191 and
  *    /tools/buffer-pool at 203.1 of its 203, both by 0.1: 191 → 195 and 203 → 207, measured + 3, rounded up. The
  *    lesson links a run without carrying the model — `replicationLinks.ts` imports none of it, as `raftLinks.ts` does.
+ *  - 2026-11-30, quorums (plan.md §28.5 R2): the section and `quorum.ts` put /tools/replication at 137.7 kB of its
+ *    138 — inside it, but by 0.3: 138 → 141, measured + 3, rounded up, as a new route's is.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 195, note: 'the landing page' },
@@ -536,7 +538,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/hash-join', roots: [T('HashJoinToolPage')], kb: 129, note: 'Grace hash join' },
   { route: '/tools/join-order', roots: [T('JoinOrderToolPage')], kb: 199, note: 'Selinger join-order search over the subset lattice' },
   { route: '/tools/raft', roots: [T('RaftToolPage')], kb: 135, note: 'Raft: election and replication over a scripted schedule, its safety properties checked (plan.md §27.5 X3)' },
-  { route: '/tools/replication', roots: [T('ReplicationToolPage')], kb: 138, note: 'Replication: a leader and followers, async, semi-sync and sync, failover and read anomalies (plan.md §28.5 R1)' },
+  { route: '/tools/replication', roots: [T('ReplicationToolPage')], kb: 141, note: 'Replication: a leader and followers, async, semi-sync and sync, failover and read anomalies, and leaderless quorums (plan.md §28.5 R1, R2)' },
   { route: '/tools/2pc', roots: [T('TwoPhaseCommitToolPage')], kb: 132, note: 'two-phase commit with presumed abort; crashes and lost messages scripted (plan.md §27.5 X2)' },
   { route: '/tools/partitioning', roots: [T('PartitioningToolPage')], kb: 136, note: 'partitioning by hash, range and consistent hashing; rows moved when a node joins or leaves (plan.md §27.5 X1)' },
   { route: '/tools/parallel', roots: [T('ParallelToolPage')], kb: 156, note: 'morsel-driven parallel execution and exchange operators, worker speeds scripted (plan.md §27.5 P1)' },

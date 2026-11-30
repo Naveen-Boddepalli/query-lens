@@ -2481,6 +2481,24 @@ test('the replication tool loses an acknowledged write to an asynchronous failov
   await expect(page.getByRole('table').filter({ hasText: 'writes x = 1' })).toBeVisible();
 });
 
+test('the replication tool’s quorums: R + W ≤ N reads stale, an overlapping quorum or read repair does not', async ({ page }) => {
+  await page.goto('/tools/replication#quorums');
+  const section = page.getByRole('region', { name: 'Quorums: no leader at all' });
+  await expect(page.getByRole('status', { name: 'Quorum verdict' })).toContainText('R + W = 2 ≤ N = 3');
+  await expect(section).toContainText('3 of 20');
+  await expect(section.getByRole('table', { name: 'Each read' })).toContainText('stale');
+
+  await section.getByRole('button', { name: /^R 2, W 2:/ }).click();
+  await expect(page.getByRole('status', { name: 'Quorum verdict' })).toContainText('R + W = 4 > N = 3');
+  await expect(section.getByRole('table', { name: 'Each read' })).not.toContainText('stale');
+  await expect.poll(() => page.url()).toContain('qr=2&qw=2');
+
+  await section.getByRole('button', { name: /^R 1, W 1:/ }).click();
+  await section.getByRole('switch', { name: /Read repair/ }).click();
+  await expect(section).toContainText('0 of 20');
+  await expect.poll(() => page.url()).toContain('qrr=1');
+});
+
 test('lose what was acknowledged: cut the asynchronous leader off, and two acknowledged writes go', async ({ page }) => {
   await page.goto('/challenges/lose-what-was-acknowledged');
   await page.getByRole('button', { name: 'Run & check' }).click();

@@ -301,8 +301,8 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
       {
         id: 'replication',
         title: 'Replication: when is a write done?',
-        minutes: 5,
-        summary: 'Asynchronous, semi-synchronous and synchronous: the acknowledged write a failover loses, and reads that go back in time.',
+        minutes: 6,
+        summary: 'Asynchronous, semi-synchronous and synchronous, the acknowledged write a failover loses, reads that go back in time — and quorums with no leader.',
       },
       {
         id: 'distributed-join',

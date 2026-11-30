@@ -27,6 +27,9 @@ import {
   replicationHref,
 } from '../../ui/replicationLinks.ts';
 import { replicationRun } from '../../ui/replicationRun.ts';
+import { quorumParams, readQuorumSettings } from '../../ui/quorumLinks.ts';
+import type { QuorumSettings } from '../../ui/quorumLinks.ts';
+import { QuorumSection } from './QuorumSection.tsx';
 import type { ReplicationSettings } from '../../ui/replicationLinks.ts';
 
 /**
@@ -37,10 +40,11 @@ import type { ReplicationSettings } from '../../ui/replicationLinks.ts';
  *
  * Laid out on the tool workbench (`src/ui/tool/`): the scenario, cluster, network, failure and client in the inspector;
  * what was acknowledged and lost in the readout; the run lane by lane on the stage with a table view; then lag, the
- * client's reads and each node's final log below.
+ * client's reads and each node's final log below, and the leaderless quorums section (§28.5 R2, `QuorumSection.tsx`).
  */
 
 const INITIAL = readReplicationSettings(typeof location === 'undefined' ? '' : location.search);
+const INITIAL_Q = readQuorumSettings(typeof location === 'undefined' ? '' : location.search);
 const L = REPLICATION_LINK_LIMITS;
 const BLURBS: Record<string, string> = {
   calm: 'Writes shipped to three followers, nothing going wrong.',
@@ -233,8 +237,10 @@ export function ReplicationToolPage() {
   const [s, setS] = useState<ReplicationSettings>(INITIAL);
   const [view, setView] = useState<'diagram' | 'table'>('diagram');
   const set = (over: Partial<ReplicationSettings>) => { setS((cur) => ({ ...cur, ...over })); };
+  const [q, setQ] = useState<QuorumSettings>(INITIAL_Q);
   const r = useMemo(() => replicationRun(s), [s]);
-  useAddressBarQuery(replicationHref(s).split('?')[1] ?? '');
+  const qp = quorumParams(q);
+  useAddressBarQuery(`${replicationHref(s).split('?')[1] ?? ''}${qp ? `&${qp}` : ''}`);
 
   const scenarioId = REPLICATION_SCENARIOS.find((sc) => replicationHref(sc.settings) === replicationHref(s))?.id ?? null;
   const nodes = Array.from({ length: s.followers + 1 }, (_, i) => i);
@@ -538,7 +544,7 @@ export function ReplicationToolPage() {
             ))}
           </div>
         </ToolSection>
-        <ToolSection title="What this model leaves out" description="Labelled, so the page does not claim more than it shows.">
+        <ToolSection title="What the leader-and-follower model leaves out" description="Labelled, so the page does not claim more than it shows.">
           <ul className="list-disc space-y-1 pl-5 text-label text-ink-dim">
             <li>The failover manager knows when a node has crashed — a perfect detector for crashes, not for partitions — and never fails itself.</li>
             <li>A write waiting on a follower waits for ever: no semi-synchronous timeout that falls back to asynchronous, as MySQL's does.</li>
@@ -546,6 +552,7 @@ export function ReplicationToolPage() {
             <li>Time is ticks: a message takes 1 to 3, and 6 more to or from the slow follower; the leader ships every 2.</li>
           </ul>
         </ToolSection>
+        <QuorumSection q={q} onChange={setQ} />
       </ToolShell>
     </div>
   );

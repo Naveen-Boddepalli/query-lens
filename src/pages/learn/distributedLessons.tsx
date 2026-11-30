@@ -249,6 +249,26 @@ export const DISTRIBUTED_STEPS: Record<string, LessonStep[]> = {
         </>
       ),
     },
+    {
+      heading: 'No leader: quorums',
+      body: (
+        <>
+          Drop the leader. Three replicas hold four keys; a write goes to all three and is done when <strong>W</strong> have
+          it, a read asks all three and takes the newest of the first <strong>R</strong> answers. With R = W = 1, and R2
+          down from tick 40 to 80, R2 misses the last write to every key — and <strong>3 of 20 reads</strong> are answered
+          first by R2, with a version older than one already acknowledged. With R = W = 2, R + W &gt; N: every read meets a
+          replica that has the write, and none is stale — but a read now waits 4.1 ticks instead of 2.9, a write 4.5
+          instead of 2.8.
+        </>
+      ),
+      link: to('quorumOne', 'Open the quorums'),
+      tryThis: (
+        <>
+          Keep R = W = 1 and turn on read repair: each read that hears R2&rsquo;s old version sends it the new one, and no read
+          is stale.
+        </>
+      ),
+    },
   ],
   'distributed-join': [
     {

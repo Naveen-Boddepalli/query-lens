@@ -6,7 +6,9 @@ import { readTpcSettings } from '../../../ui/tpcLinks.ts';
 import { tpcRun } from '../../../ui/tpcRun.ts';
 import { readRaftSettings } from '../../../ui/raftLinks.ts';
 import { readReplicationSettings } from '../../../ui/replicationLinks.ts';
-import { replicationRun } from '../../../ui/replicationRun.ts';
+import { quorumRun, replicationRun } from '../../../ui/replicationRun.ts';
+import { readQuorumSettings } from '../../../ui/quorumLinks.ts';
+import { quorumLatency } from '../../../engine/quorum.ts';
 import { ackLatencies, lostAcknowledged } from '../../../engine/replication.ts';
 import { raftRun } from '../../../ui/raftRun.ts';
 import { readJoinPartitionSettings } from '../../../ui/joinPartitionLinks.ts';
@@ -27,12 +29,13 @@ describe('the distributed lessons link the tools as they are', () => {
     expect(PARTITION_LINK_LIMITS).toEqual(PARTITION_LIMITS);
     for (const s of Object.values(DISTRIBUTED_SCENARIOS)) {
       const url = new URL(distributedHref(s), 'https://x');
-      expect(url.pathname).toBe(`/tools/${s.tool === 'partitioning-join' ? 'partitioning' : s.tool}`);
+      expect(url.pathname).toBe(`/tools/${s.tool === 'partitioning-join' ? 'partitioning' : s.tool === 'quorum' ? 'replication' : s.tool}`);
       const { tool: _tool, ...settings } = s;
       if (s.tool === 'partitioning') expect(readPartitionSettings(url.search)).toEqual(settings);
       else if (s.tool === '2pc') expect(readTpcSettings(url.search)).toEqual(settings);
       else if (s.tool === 'raft') expect(readRaftSettings(url.search)).toEqual(settings);
       else if (s.tool === 'replication') expect(readReplicationSettings(url.search)).toEqual(settings);
+      else if (s.tool === 'quorum') expect(readQuorumSettings(url.search)).toEqual(settings);
       else expect(readJoinPartitionSettings(url.search)).toEqual(settings);
     }
   });
@@ -159,6 +162,19 @@ describe('lesson: replication', () => {
     const sticky = replicationRun({ ...DISTRIBUTED_SCENARIOS.replStaleReads, routing: 'sticky' });
     expect(sticky.reads.flatMap((rd) => rd.anomalies)).not.toContain('monotonic');
     expect(sticky.reads.flatMap((rd) => rd.anomalies)).toContain('read-your-writes');
+  });
+});
+
+describe('lesson: replication, its quorums (plan.md §28.5 R2)', () => {
+  it('R = W = 1 with R2 down: 3 of 20 reads stale; R = W = 2: none, reads 4.1 ticks against 2.9, writes 4.5 against 2.8; read repair: none', () => {
+    const one = quorumRun(DISTRIBUTED_SCENARIOS.quorumOne);
+    expect(one.reads.filter((x) => x.stale)).toHaveLength(3);
+    expect(one.reads).toHaveLength(20);
+    const two = quorumRun({ ...DISTRIBUTED_SCENARIOS.quorumOne, r: 2, w: 2 });
+    expect(two.reads.filter((x) => x.stale)).toHaveLength(0);
+    const f = (x: number | null) => x!.toFixed(1);
+    expect([f(quorumLatency(two).read), f(quorumLatency(one).read), f(quorumLatency(two).write), f(quorumLatency(one).write)]).toEqual(['4.1', '2.9', '4.5', '2.8']);
+    expect(quorumRun({ ...DISTRIBUTED_SCENARIOS.quorumOne, readRepair: true }).reads.filter((x) => x.stale)).toHaveLength(0);
   });
 });
 
