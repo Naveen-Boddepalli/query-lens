@@ -4,12 +4,14 @@ import { joinPartitionHref } from '../../ui/joinPartitionLinks.ts';
 import type { JoinPartitionSettings } from '../../ui/joinPartitionLinks.ts';
 import { RAFT_SCENARIOS, raftHref } from '../../ui/raftLinks.ts';
 import type { RaftSettings } from '../../ui/raftLinks.ts';
+import { REPLICATION_SCENARIOS, replicationHref } from '../../ui/replicationLinks.ts';
+import type { ReplicationSettings } from '../../ui/replicationLinks.ts';
 import { TPC_SCENARIOS, tpcHref } from '../../ui/tpcLinks.ts';
 import type { TpcSettings } from '../../ui/tpcLinks.ts';
 
 /**
- * The tool settings the distributed-databases lessons link to (plan.md §27.5 X1–X4), named, so a step's link and the
- * test that checks the numbers it quotes read the same settings. `__tests__/distributedLessons.test.ts` runs each.
+ * The tool settings the distributed-databases lessons link to (plan.md §27.5 X1–X4, §28.5 R1), named, so a step's
+ * link and the test that checks the numbers it quotes read the same settings. `__tests__/distributedLessons.test.ts` runs each.
  */
 
 export interface PartitionScenario extends PartitionSettings {
@@ -24,14 +26,20 @@ export interface RaftScenario extends RaftSettings {
   tool: 'raft';
 }
 
+export interface ReplicationScenario extends ReplicationSettings {
+  tool: 'replication';
+}
+
 /** The partitioning page's join section (plan.md §27.5 X4). */
 export interface JoinPartitionScenario extends JoinPartitionSettings {
   tool: 'partitioning-join';
 }
 
-export type DistributedScenario = PartitionScenario | TpcScenario | RaftScenario | JoinPartitionScenario;
+export type DistributedScenario = PartitionScenario | TpcScenario | RaftScenario | ReplicationScenario | JoinPartitionScenario;
 
 const raft = (id: string): RaftScenario => ({ tool: 'raft', ...RAFT_SCENARIOS.find((s) => s.id === id)!.settings });
+
+const replication = (id: string): ReplicationScenario => ({ tool: 'replication', ...REPLICATION_SCENARIOS.find((s) => s.id === id)!.settings });
 
 const tpc = (id: string): TpcScenario => ({ tool: '2pc', ...TPC_SCENARIOS.find((s) => s.id === id)!.settings });
 
@@ -51,6 +59,10 @@ export const DISTRIBUTED_SCENARIOS = {
   raftLeaderCrash: raft('leader-crash'),
   raftMinority: raft('minority-leader'),
   raftLossy: raft('lossy'),
+  replAsyncFailover: replication('lost-write'),
+  replSemiSyncFailover: replication('semi-sync-failover'),
+  replLeaderCutOff: replication('split-brain'),
+  replStaleReads: replication('stale-reads'),
   joinColocated: { tool: 'partitioning-join', nodes: 4, orders: 'hash-id', payments: 'hash-orderId' },
   joinWrongColumn: { tool: 'partitioning-join', nodes: 4, orders: 'hash-id', payments: 'hash-id' },
   joinWrongColumnEight: { tool: 'partitioning-join', nodes: 8, orders: 'hash-id', payments: 'hash-id' },
@@ -62,6 +74,7 @@ export type DistributedScenarioName = keyof typeof DISTRIBUTED_SCENARIOS;
 export function distributedHref(scenario: DistributedScenario): string {
   if (scenario.tool === '2pc') return tpcHref(scenario);
   if (scenario.tool === 'raft') return raftHref(scenario);
+  if (scenario.tool === 'replication') return replicationHref(scenario);
   if (scenario.tool === 'partitioning-join') return joinPartitionHref(scenario);
   return partitionHref(scenario);
 }

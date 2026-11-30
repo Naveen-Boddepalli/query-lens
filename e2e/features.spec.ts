@@ -2456,6 +2456,42 @@ test('the Raft tool elects, replicates, and checks its four safety properties on
   await expect(page.getByRole('table').filter({ hasText: 'wins term 4' })).toBeVisible();
 });
 
+test('the replication tool loses an acknowledged write to an asynchronous failover, and not a synchronous one', async ({ page }) => {
+  await page.goto('/tools/replication');
+  await expect(page.getByRole('heading', { name: 'Replication', exact: true })).toBeVisible();
+  await expect(page.getByText(/^12 writes, acknowledged when the leader has it: 12 acknowledged\./)).toBeVisible();
+
+  await page.getByLabel('Scenario').selectOption({ label: 'Asynchronous failover' });
+  await expect(page.getByText(/Write x = 6 was acknowledged to the client and then lost/)).toBeVisible();
+  await expect(page.getByLabel('Readout')).toContainText('Lost after acknowledging1');
+  await expect.poll(() => page.url()).toContain('crash=0');
+
+  await page.getByLabel('Scenario').selectOption({ label: 'Synchronous failover' });
+  await expect(page.getByText(/No acknowledged write was lost/)).toBeVisible();
+  await expect(page.getByLabel('Readout')).toContainText('Lost after acknowledging0');
+
+  // Replication lag, as the client sees it: reads from any follower go back in time; routed by position, they do not.
+  await page.getByLabel('Scenario').selectOption({ label: 'Reads from a lagging follower' });
+  await expect(page.getByRole('table', { name: 'The client\'s reads' })).toContainText('older than its own write');
+  await page.getByLabel('Reads go to').selectOption({ label: 'a replica as far along as the client has been, else the leader' });
+  await expect(page.getByText(/Every read, routed to a replica as far along/)).toBeVisible();
+  await expect(page.getByLabel('Scenario').locator('option:checked')).toHaveText('Reads routed by position');
+
+  await page.getByRole('radio', { name: 'Table' }).click();
+  await expect(page.getByRole('table').filter({ hasText: 'writes x = 1' })).toBeVisible();
+});
+
+test('lose what was acknowledged: cut the asynchronous leader off, and two acknowledged writes go', async ({ page }) => {
+  await page.goto('/challenges/lose-what-was-acknowledged');
+  await page.getByRole('button', { name: 'Run & check' }).click();
+  await expect(page.getByText(/Not there yet/)).toBeVisible();
+  await page.getByLabel('What goes wrong').selectOption('leader-cut');
+  await page.getByLabel('From tick').fill('40');
+  await page.getByRole('button', { name: 'Run & check' }).click();
+  await expect(page.getByText('✓ Solved.')).toBeVisible();
+  await expect(page.getByRole('link', { name: /Open this run in its tool/ })).toHaveAttribute('href', /\/tools\/replication\?.*cut=0/);
+});
+
 test('lost in the minority: cut the leader off while it takes commands, and lose them — but nothing committed', async ({ page }) => {
   await page.goto('/challenges/lost-in-the-minority');
   await page.getByRole('button', { name: 'Run & check' }).click();

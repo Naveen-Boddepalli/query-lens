@@ -5,6 +5,9 @@ import { partitionRun, readPartitionSettings } from '../../../ui/partitionPreset
 import { readTpcSettings } from '../../../ui/tpcLinks.ts';
 import { tpcRun } from '../../../ui/tpcRun.ts';
 import { readRaftSettings } from '../../../ui/raftLinks.ts';
+import { readReplicationSettings } from '../../../ui/replicationLinks.ts';
+import { replicationRun } from '../../../ui/replicationRun.ts';
+import { ackLatencies, lostAcknowledged } from '../../../engine/replication.ts';
 import { raftRun } from '../../../ui/raftRun.ts';
 import { readJoinPartitionSettings } from '../../../ui/joinPartitionLinks.ts';
 import { joinPartitionRun } from '../../../ui/joinPartitionRun.ts';
@@ -18,7 +21,7 @@ const lesson = (id: string) => LESSONS.find((l) => l.id === id)!;
 
 describe('the distributed lessons link the tools as they are', () => {
   it('every step links a scenario, every scenario has a step, and each link reads back as itself', () => {
-    const used = new Set(['partitioning', 'two-phase-commit', 'raft', 'distributed-join'].flatMap((id) => lesson(id).steps.map((s) => s.link!.href)));
+    const used = new Set(['partitioning', 'two-phase-commit', 'raft', 'replication', 'distributed-join'].flatMap((id) => lesson(id).steps.map((s) => s.link!.href)));
     const hrefs = Object.values(DISTRIBUTED_SCENARIOS).map((s) => distributedHref(s));
     expect([...used].sort()).toEqual([...hrefs].sort());
     expect(PARTITION_LINK_LIMITS).toEqual(PARTITION_LIMITS);
@@ -29,6 +32,7 @@ describe('the distributed lessons link the tools as they are', () => {
       if (s.tool === 'partitioning') expect(readPartitionSettings(url.search)).toEqual(settings);
       else if (s.tool === '2pc') expect(readTpcSettings(url.search)).toEqual(settings);
       else if (s.tool === 'raft') expect(readRaftSettings(url.search)).toEqual(settings);
+      else if (s.tool === 'replication') expect(readReplicationSettings(url.search)).toEqual(settings);
       else expect(readJoinPartitionSettings(url.search)).toEqual(settings);
     }
   });
@@ -111,6 +115,50 @@ describe('lesson: raft', () => {
     const r = raftRun(DISTRIBUTED_SCENARIOS.raftLossy);
     expect(r.leaders.map((l) => [l.server, l.term])).toEqual([[2, 1], [3, 2]]);
     expect([electionSafety(r), logMatching(r), leaderCompleteness(r), stateMachineSafety(r)]).toEqual([true, true, true, true]);
+  });
+});
+
+describe('lesson: replication', () => {
+  const mean = (xs: number[]) => (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1);
+
+  it('asynchronous: x = 6 acknowledged at 41, the crash at 42, N1 promoted at 53 with five entries, x = 5 read at 55, x = 6 thrown away at 76', () => {
+    const r = replicationRun(DISTRIBUTED_SCENARIOS.replAsyncFailover);
+    const w6 = r.writes[5]!;
+    expect([w6.at, w6.ackedAt, w6.lost]).toEqual([41, 41, true]);
+    expect(r.events.map((e) => [e.t, e.kind])).toEqual([[42, 'crash'], [53, 'failover'], [75, 'recover'], [76, 'truncate']]);
+    expect(r.events[1]!.text).toMatch(/promotes N1, the most up-to-date \(5 entries\)/);
+    expect(r.reads.find((rd) => rd.at === 55)!.value).toBe(5);
+  });
+
+  it('semi-synchronous: x = 6 failed, nothing lost, 4.1 ticks to acknowledge; synchronous 5.3', () => {
+    const r = replicationRun(DISTRIBUTED_SCENARIOS.replSemiSyncFailover);
+    expect(r.writes[5]!.outcome).toBe('failed');
+    expect(lostAcknowledged(r)).toEqual([]);
+    expect(mean(ackLatencies(r))).toBe('4.1');
+    const sync = replicationRun({ ...DISTRIBUTED_SCENARIOS.replSemiSyncFailover, mode: 'sync' });
+    expect(lostAcknowledged(sync)).toEqual([]);
+    expect(mean(ackLatencies(sync))).toBe('5.3');
+  });
+
+  it('the leader cut off at 40: x = 6 and x = 7 acknowledged, N1 promoted at 50, both thrown away when it heals at 75', () => {
+    const r = replicationRun(DISTRIBUTED_SCENARIOS.replLeaderCutOff);
+    expect(lostAcknowledged(r).map((w) => w.id)).toEqual([6, 7]);
+    expect(r.events.map((e) => [e.t, e.kind])).toEqual([[40, 'cut-off'], [50, 'failover'], [75, 'reconnect'], [78, 'step-down'], [78, 'truncate']]);
+  });
+
+  it('a slow N2, reads from any follower: 9 of 12 go back; nothing at 13 from N3, x = 2 from N2 at 31 after x = 3; routed by position, none', () => {
+    const r = replicationRun(DISTRIBUTED_SCENARIOS.replStaleReads);
+    expect(r.reads.filter((rd) => rd.anomalies.length > 0)).toHaveLength(9);
+    expect(r.reads).toHaveLength(12);
+    const at = (t: number) => r.reads.find((rd) => rd.at === t)!;
+    expect([at(13).node, at(13).value, at(13).anomalies]).toEqual([3, 0, ['read-your-writes']]);
+    expect([at(25).value, at(31).node, at(31).value]).toEqual([3, 2, 2]);
+    expect(at(31).anomalies).toContain('monotonic');
+    const tracked = replicationRun({ ...DISTRIBUTED_SCENARIOS.replStaleReads, routing: 'tracked' });
+    expect(tracked.reads.flatMap((rd) => rd.anomalies)).toEqual([]);
+    const sticky = replicationRun({ ...DISTRIBUTED_SCENARIOS.replStaleReads, routing: 'sticky' });
+    expect(sticky.reads.flatMap((rd) => rd.anomalies)).not.toContain('monotonic');
+    expect(sticky.reads.flatMap((rd) => rd.anomalies)).toContain('read-your-writes');
   });
 });
 

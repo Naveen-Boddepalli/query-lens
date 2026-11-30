@@ -299,6 +299,12 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
         summary: 'Elect a leader, replicate a log, crash the leader, cut it off — and check the four promises on every run.',
       },
       {
+        id: 'replication',
+        title: 'Replication: when is a write done?',
+        minutes: 5,
+        summary: 'Asynchronous, semi-synchronous and synchronous: the acknowledged write a failover loses, and reads that go back in time.',
+      },
+      {
         id: 'distributed-join',
         title: 'Joining across nodes',
         minutes: 4,

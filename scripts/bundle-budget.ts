@@ -496,9 +496,13 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /tools/schedule also brings `hermitage.ts` in, for InnoDB's options at each level. Over by 0.1–2.7 kB, each set
  *    to measured + 3, rounded up: /playground 366 → 370, /learn/:id 228 → 232, /tools/btree 223 → 227,
  *    /tools/schedule 221 → 227, and the opt-in `ScriptChallengeView` 35 → 39.
+ *  - 2026-11-30, replication (plan.md §28.5 R1): /tools/replication is a new route, 134.2 kB → 138, and its
+ *    challenge's checks a new row. Its card on the tools index and its Spotlight entry put / at 191.1 kB of its 191 and
+ *    /tools/buffer-pool at 203.1 of its 203, both by 0.1: 191 → 195 and 203 → 207, measured + 3, rounded up. The
+ *    lesson links a run without carrying the model — `replicationLinks.ts` imports none of it, as `raftLinks.ts` does.
  */
 export const ROUTES: readonly RouteBudget[] = [
-  { route: '/', roots: [P('LandingPage')], kb: 191, note: 'the landing page' },
+  { route: '/', roots: [P('LandingPage')], kb: 195, note: 'the landing page' },
   { route: '/playground', roots: [P('PlaygroundPage')], kb: 370, note: 'the Playground: the editor, every stage panel, the engine — the heaviest route, and the one most people land on' },
   { route: '/stages', roots: ['src/ui/StagesLayout.tsx', P('StagesIndex')], kb: 194, note: 'the stage explainers, index' },
   { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 232, note: 'one stage explainer' },
@@ -516,7 +520,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/study', roots: [P('StudyPage')], kb: 122, note: 'the §9 study runner (unlisted); the instrument travels in the link, not the bundle (§25.4 A2)' },
   { route: '/assignments/new', roots: [P('AssignmentsNewPage')], kb: 195, note: 'assignment-link builder' },
   { route: '/tools', roots: [P('ToolsIndexPage')], kb: 119, note: 'the tools index' },
-  { route: '/tools/buffer-pool', roots: [T('BufferPoolToolPage')], kb: 203, note: 'buffer-pool sandbox' },
+  { route: '/tools/buffer-pool', roots: [T('BufferPoolToolPage')], kb: 207, note: 'buffer-pool sandbox' },
   { route: '/tools/parser', roots: [T('ParserToolPage')], kb: 222, note: 'tokenizer + parser sandbox' },
   { route: '/tools/btree', roots: [T('BTreeToolPage')], kb: 227, note: 'B+Tree sandbox' },
   { route: '/tools/page', roots: [T('PageToolPage')], kb: 199, note: 'slotted-page inspector' },
@@ -532,6 +536,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/hash-join', roots: [T('HashJoinToolPage')], kb: 129, note: 'Grace hash join' },
   { route: '/tools/join-order', roots: [T('JoinOrderToolPage')], kb: 199, note: 'Selinger join-order search over the subset lattice' },
   { route: '/tools/raft', roots: [T('RaftToolPage')], kb: 135, note: 'Raft: election and replication over a scripted schedule, its safety properties checked (plan.md §27.5 X3)' },
+  { route: '/tools/replication', roots: [T('ReplicationToolPage')], kb: 138, note: 'Replication: a leader and followers, async, semi-sync and sync, failover and read anomalies (plan.md §28.5 R1)' },
   { route: '/tools/2pc', roots: [T('TwoPhaseCommitToolPage')], kb: 132, note: 'two-phase commit with presumed abort; crashes and lost messages scripted (plan.md §27.5 X2)' },
   { route: '/tools/partitioning', roots: [T('PartitioningToolPage')], kb: 136, note: 'partitioning by hash, range and consistent hashing; rows moved when a node joins or leaves (plan.md §27.5 X1)' },
   { route: '/tools/parallel', roots: [T('ParallelToolPage')], kb: 156, note: 'morsel-driven parallel execution and exchange operators, worker speeds scripted (plan.md §27.5 P1)' },
@@ -560,6 +565,7 @@ const SETTINGS_TOOL_CHECKS: readonly (readonly [string, number, string])[] = [
   ['hash-join', 6, 'the Grace hash join driver'],
   ['join-order', 4, 'the join-order graph and the Selinger search'],
   ['raft', 8, 'the Raft model (plan.md §27.5 X3)'],
+  ['replication', 11, 'the replication model (plan.md §28.5 R1)'],
   ['two-phase-commit', 7, 'the two-phase commit model (plan.md §27.5 X2)'],
   ['partitioning', 6, 'the partitioning and distributed-join models, the transactions preset and the join tables (plan.md §27.5 X1, X4)'],
   ['parallel', 9, 'the morsel and exchange models and the transactions preset (plan.md §27.5 P1)'],

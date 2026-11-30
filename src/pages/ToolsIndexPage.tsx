@@ -292,6 +292,17 @@ const TOOLS: ToolItem[] = [
     description:
       'Leader election and log replication over a schedule you script — lost messages, a partition, a crash — with every server’s role and log drawn over time.',
   },
+  {
+    id: 'replication',
+    title: 'Replication',
+    href: '/tools/replication',
+    category: 'distributed',
+    topic: 'Distributed',
+    difficulty: 'Intermediate',
+    metric: 'Async, semi-sync, sync',
+    description:
+      'A leader ships its log to followers. Crash it under asynchronous acknowledgement and watch an acknowledged write vanish; read from a lagging follower and watch the client go back in time.',
+  },
 ];
 
 const CATEGORIES: { id: ToolCategory; label: string }[] = [

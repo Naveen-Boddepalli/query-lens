@@ -445,6 +445,23 @@ index entries of the rows it touches.
   and commands; a test pins a schedule that elects two leaders in one term if a recovering server forgets its vote,
   and the commit rule is tested on the paper's Figure 8 state. **Not modelled**, and said so on the page: membership
   changes, snapshots and log compaction, client sessions and retries, and read leases.
+- **[Replication](/tools/replication)** (plan.md §28.5 R1) runs one leader and two to four followers over a seeded,
+  scripted network: each message takes 1 to 3 ticks (6 more to or from a slow follower you choose), a drop rate loses
+  that share of them, and you script a crash (any node, from when to when, or for good) and a partition (one node cut
+  off, from when to when). The client writes `x` every 6 ticks to the node it is told leads; the leader ships its log
+  every 2 ticks, so a write waits for the next round, and the write is acknowledged **asynchronously** at once,
+  **semi-synchronously** once one follower has it, or **synchronously** once every follower that is up has it. A
+  failover manager promotes the follower with the longest log when no follower has heard from the leader for 10
+  ticks, raising the epoch; an old leader that returns, from a crash or a partition, steps down and throws away its
+  log past the new leader's. The page draws each node's lane, the shipments, crashes, cuts and failovers, and marks
+  each **acknowledged write that was lost**; it plots each follower's lag, and reads each write back from the replica
+  its routing picks — the leader, any follower, one pinned follower, or one as far along as the client has been —
+  marking a read older than the client's own write (**read-your-writes**) or older than a read before it
+  (**monotonic reads**). A property test holds that under synchronous and semi-synchronous acknowledgement no
+  acknowledged write is lost on any single failure, over 1,500 random scripts each; asynchronous does lose them. **Not
+  modelled**, and said so on the page: the manager's crash detector is perfect (a partition is not detected, only
+  waited out) and the manager never fails; a waiting write waits for ever, with no semi-synchronous timeout that
+  falls back to asynchronous; one key and one writer, so no conflict resolution; no consensus among the nodes.
 
 ## Locks
 

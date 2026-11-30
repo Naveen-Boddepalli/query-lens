@@ -3247,7 +3247,7 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
 
 | ID | Rel. | Item | Shape | Cost |
 |---|---|---|---|---|
-| **R1** | 4.3 | **`/tools/replication` — leader and followers** | One leader, two to four followers, a log shipped over a scripted message schedule (delays, drops, a partition, a crash — inputs, seeded, as X3). Synchronous, asynchronous and semi-synchronous acknowledgement; a failover that **loses an acknowledged write** under asynchronous replication, drawn; replication lag shown as the anomalies a client sees — read-your-writes and monotonic reads broken, then kept by routing. Property-tested: under synchronous acknowledgement no acknowledged write is lost on any single failure. A model beside the engine, by §28.3's Q10, because the engine is one node. | 2 wk |
+| **R1** | 4.3 | **`/tools/replication` — leader and followers** — **built, 2026-11-30** (`engine/replication.ts`, a model beside the engine; the leader ships every 2 ticks, so an asynchronous write acknowledged on an odd tick and caught by a crash on the next is lost — the *Asynchronous failover* scenario loses x = 6, *The leader is cut off* loses 6 and 7; a failover manager with a perfect crash detector, epochs, an old leader stepping down and truncating; four routings, `tracked` keeping both read guarantees; `replication.test.ts` holds sync and semi-sync to no lost acknowledged write on any single failure over 1,500 random scripts each; a lesson, `/learn/replication`, and a challenge, *Lose what was acknowledged*, by the release checklist's §2.4) | One leader, two to four followers, a log shipped over a scripted message schedule (delays, drops, a partition, a crash — inputs, seeded, as X3). Synchronous, asynchronous and semi-synchronous acknowledgement; a failover that **loses an acknowledged write** under asynchronous replication, drawn; replication lag shown as the anomalies a client sees — read-your-writes and monotonic reads broken, then kept by routing. Property-tested: under synchronous acknowledgement no acknowledged write is lost on any single failure. A model beside the engine, by §28.3's Q10, because the engine is one node. | 2 wk |
 | **R2** | 4.3 | **Quorums** | A section of R1: leaderless replication with N, R and W, a stale read when R + W ≤ N, read repair, and the latency each choice costs in ticks. No sloppy quorums or hinted handoff — labelled. | 1 wk |
 
 #### U. Release, honesty and reach
@@ -3321,8 +3321,9 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
   `EXISTS`" and non-recursive CTEs, each oracle-generated with a coverage threshold.
 
 **4.3 — Replication**
-- [ ] The *Distributed databases* row's missing column no longer says "Replication": an acknowledged write lost to
+- [x] The *Distributed databases* row's missing column no longer says "Replication": an acknowledged write lost to
   an asynchronous failover is shown, and synchronous replication's guarantee is property-tested.
+  *(2026-11-30, R1: `/tools/replication`, `replication.test.ts`; the row's missing column now starts "Quorums", R2's.)*
 
 ### 28.9 Decision log
 
@@ -3337,7 +3338,7 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
 | Subqueries in `FROM`, non-recursive `WITH` (Q3) | **Owner to decide** — reverses §27.10's decline "for 3.0" (owner, 2026-10-19) | 4.2 | — |
 | Correlated scalar subquery (Q4) | **Owner to decide** — §27.9's trigger has fired; the COUNT bug is the lesson | 4.2 | — |
 | `CREATE STATISTICS` (Q1) | **Built, 2026-11-29** — PostgreSQL's statement; a statistics object, not DDL, so §4's DDL line holds; `dependencies` and `ndistinct` on two columns, no `mcv` | now | — |
-| Replication (R1, R2) | **Proposed for 4.3** — one tool, quorums as its section | 4.3 | — |
+| Replication (R1, R2) | **R1 built, 2026-11-30** — one tool, quorums (R2) its next section; no semi-sync timeout and a perfect crash detector, labelled on the page | 4.3 | — |
 | Web Worker (C6's deferred half) | **Re-decided after I1** (U6) — I1 measured: the longest preset trace is 9,749 steps, 5% of the budget; a run past it takes ~1.4 s on the main thread before the cut | 4.4 | I1's measurement (in) |
 | `ColumnScan` in `EXPLAIN` | **Still declined** (2026-10-05) | — | A course asking for column storage in the engine, not the sandbox |
 | Latch contention in the Playground | **Declined for v4** — the Playground has one session; `/tools/latch-crabbing` covers it | — | Two Playground sessions |

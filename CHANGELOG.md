@@ -98,6 +98,15 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   too: X for `FOR UPDATE` on locks, and a first-committer conflict on PostgreSQL's versions when the row changed
   since the snapshot. The Playground, with one session, runs it as the plain `SELECT`. A fuzz test of 300 InnoDB
   schedules whose every read is a locking one finds no cycle, phantom or changed re-read.
+- **[Replication](/tools/replication)** (plan.md §28.5 R1), a new distributed tool: one leader and two to four
+  followers, the log shipped over a seeded network you script — lost messages, a slow follower, a crash, a node cut
+  off. Writes are acknowledged asynchronously, semi-synchronously or synchronously; a failover manager promotes the
+  follower furthest along, and an old leader that returns steps down and throws away what it never shipped. The
+  *Asynchronous failover* scenario draws the write the client was told was done, and lost; reads routed to a lagging
+  follower break read-your-writes and monotonic reads, and routing by the client's position keeps both. A property
+  test holds synchronous and semi-synchronous acknowledgement to losing no acknowledged write on any single failure.
+  A lesson, *Replication: when is a write done?*, walks the failovers and the lagging follower, and a challenge,
+  *Lose what was acknowledged*, asks for two lost acknowledged writes.
 
 ### Changed
 

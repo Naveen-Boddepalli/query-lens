@@ -31,6 +31,7 @@ export type SettingsTool =
   | 'partitioning'
   | 'two-phase-commit'
   | 'raft'
+  | 'replication'
   | 'page'
   | 'hash-index'
   | 'lsm'
@@ -545,6 +546,59 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
         A leader that accepted a command has stored it. It has written it to its own log; until a majority holds the
         entry, it is not committed, and a leader on the minority side of a partition will see it replaced. Raft never
         loses a committed entry — the client is only told a command is done once it is committed.
+      </>
+    ),
+  },
+  {
+    id: 'lose-what-was-acknowledged',
+    title: 'Lose what was acknowledged',
+    group: 'transactions',
+    tool: 'replication',
+    brief: (
+      <>
+        A leader, N0, and three followers; the client writes {code('x')} every six ticks from tick 11, and the leader ships
+        its log every two. Choose when a write is acknowledged and one thing that goes wrong, so that the cluster loses{' '}
+        <strong>at least two writes the client was told were done</strong>.
+      </>
+    ),
+    hint: (
+      <>
+        A crashed leader stops taking writes, so it can catch at most the one it has not shipped yet. Which failure leaves
+        the leader running — and sure it is still the leader — while the others pick a new one?
+      </>
+    ),
+    needs: 'two or more acknowledged writes that no node holds at the end',
+    controls: [
+      {
+        kind: 'select',
+        key: 'mode',
+        label: 'Acknowledge a write',
+        options: [
+          { value: 'async', label: 'asynchronously: when the leader has it' },
+          { value: 'semi-sync', label: 'semi-synchronously: when one follower has it too' },
+          { value: 'sync', label: 'synchronously: when every follower has it' },
+        ],
+      },
+      {
+        kind: 'select',
+        key: 'failure',
+        label: 'What goes wrong',
+        options: [
+          { value: 'leader-crash', label: 'the leader crashes' },
+          { value: 'leader-cut', label: 'the leader is cut off from the others' },
+          { value: 'follower-crash', label: 'follower N2 crashes' },
+          { value: 'follower-cut', label: 'follower N2 is cut off' },
+        ],
+      },
+      { kind: 'number', key: 'from', label: 'From tick', min: 1, max: 110 },
+      { kind: 'number', key: 'to', label: 'Until tick', min: 1, max: 110, note: 'at least one after the start' },
+    ],
+    starter: { mode: 'async', failure: 'leader-crash', from: '42', to: '75' },
+    misconception: (
+      <>
+        A write the database acknowledged is safe. Acknowledged asynchronously, it is only on the leader — and a leader cut
+        off from its followers does not know it has been replaced, so it goes on acknowledging writes no other node will
+        ever have. Waiting for a follower before saying yes is what makes the acknowledgement mean something.
       </>
     ),
   },
