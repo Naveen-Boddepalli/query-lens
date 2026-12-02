@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DATASETS, DATASET_IDS, runQuery } from '../../engine/index.ts';
+import { TRACE_BUDGET } from '../../engine/trace.ts';
 import { DATASET_CATALOGUE } from '../datasetCatalogue.ts';
 
 describe('dataset catalogue', () => {
@@ -54,5 +55,21 @@ describe('dataset catalogue', () => {
     const pointEvictions = runQuery(point!.sql, db).events.filter((e) => e.stage === 'buffer' && e.action === 'evict').length;
     const stormEvictions = runQuery(storm!.sql, db).events.filter((e) => e.stage === 'buffer' && e.action === 'evict').length;
     expect(stormEvictions).toBeGreaterThan(pointEvictions + 100);
+  });
+
+  it('every starter and preset trace stays under a tenth of the trace budget: the Web Worker’s trigger (plan.md §28.5 U6)', () => {
+    // U6 kept the engine on the main thread because the longest preset trace (transactions' Eviction storm, 4,343
+    // steps when decided) is 2% of the budget and its slowest interaction 46 ms. A preset that passes 20,000 steps
+    // is the trigger to decide again, so it fails here rather than being found as jank.
+    let longest = { steps: 0, sql: '' };
+    for (const id of DATASET_IDS) {
+      const entry = DATASET_CATALOGUE[id];
+      for (const sql of [entry.starterSql, ...entry.presets.map((p) => p.sql)]) {
+        const steps = runQuery(sql, DATASETS[id].make()).events.length;
+        if (steps > longest.steps) longest = { steps, sql };
+      }
+    }
+    expect(longest.steps * 10, longest.sql).toBeLessThan(TRACE_BUDGET);
+    expect(longest.steps).toBe(4343);
   });
 });

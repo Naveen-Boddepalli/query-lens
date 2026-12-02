@@ -116,6 +116,10 @@ Work toward **v4** (plan.md §28), on `version/v4`.
 
 ### Changed
 
+- **The engine stays on the main thread, measured** (plan.md §28.5 U6). The longest preset trace is 4,343 steps,
+  2% of the trace ceiling, and its slowest interaction on the production build holds the main thread 46 ms, under a
+  long task; a Web Worker would move only the run, under half of that. The [architecture](/docs/architecture) page
+  says so, and a test fails if any preset's trace passes 20,000 steps, the point to decide again.
 - **Dependency updates** (Dependabot #49, the dev group): `@axe-core/playwright` 4.13.0 → 4.14.0, `@playwright/test`
   1.64.0 → 1.65.1, `@tailwindcss/vite` and `tailwindcss` 4.3.3 → 4.3.5, `@vitejs/plugin-react` 6.1.2 → 6.3.0,
   `eslint` 10.12.0 → 10.15.0, `jsdom` 30.1.2 → 31.0.1, `typescript-eslint` 8.70.0 → 8.73.0, `vite` 8.3.4 → 8.3.8,

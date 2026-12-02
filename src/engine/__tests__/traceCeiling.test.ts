@@ -100,7 +100,8 @@ describe('a trace past its ceiling', () => {
   });
 
   it('is far above every preset’s own trace', () => {
-    // The largest preset trace (a full scan of `transactions`) measured 9,749 steps when the budget was set.
+    // A full scan of `transactions` — 9,749 steps when the budget was set, more than any preset (the longest, its
+    // Eviction storm, is 4,343: `datasetCatalogue.test.ts` holds every preset under a tenth of the budget).
     const biggest = runQuery('SELECT * FROM transactions', DATASETS.transactions.make(), DEFAULT_ENGINE_OPTIONS);
     expect(cutOf(biggest.events)).toBeUndefined();
     expect(biggest.events.length * 10).toBeLessThan(TRACE_BUDGET);

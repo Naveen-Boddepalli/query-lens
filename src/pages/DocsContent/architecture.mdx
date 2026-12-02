@@ -39,6 +39,14 @@ survives `structuredClone` (checked directly by a test on every query in the sui
 the engine worker-ready if a future version ever needs one, and is what lets a trace round-trip
 through a downloaded file.
 
+It does not need one yet, measured rather than assumed (plan.md §28.5 U6, 2026-12-02): the longest
+preset trace, `transactions`' *Eviction storm*, is 4,343 steps — 2% of the 200,000-step ceiling —
+and on the production build its slowest interaction, scrubbing straight to the last step with
+nothing cached, holds the main thread 46 ms, under the 50 ms a browser calls a long task. A run
+takes about a quarter of that and is the only part a worker would take away; folding the trace and
+rendering it stay on the main thread either way. A test fails if any preset's trace passes 20,000
+steps, which is when to decide again.
+
 ## The event model
 
 Events are **deltas, not snapshots**. `applyEvent` (`src/engine/viewState.ts`) folds one event into
