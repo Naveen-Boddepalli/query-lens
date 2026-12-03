@@ -1644,6 +1644,17 @@ test('one table under two names: a self-join, and its own NOT EXISTS (plan.md §
   await expect(page.getByText('11 rows returned').first()).toBeVisible();
 });
 
+test('a WITH query runs in the Playground behind its fence and merged, and the parser sandbox draws it (plan.md §28.5 Q3)', async ({ page }) => {
+  await page.goto('/playground?t=shop&x=0');
+  await page.getByRole('button', { name: 'WITH, materialized', exact: true }).click();
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByText('1 row returned').first()).toBeVisible();
+
+  await page.goto(`/tools/parser?src=${encodeURIComponent('WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3')}`);
+  await expect(page.getByRole('treeitem', { name: /^WITH/ })).toBeVisible();
+  await expect(page.getByRole('treeitem', { name: /^SELECT/ })).toHaveCount(2);
+});
+
 test('a link that names a dataset reopens on it, in the Playground and the inspector', async ({
   page,
 }) => {

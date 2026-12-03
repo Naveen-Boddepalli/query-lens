@@ -107,6 +107,7 @@ deliberate; **gap** means a known limit the roadmap intends to close.
 | `identifier-case` | design | Column names are case-sensitive, and the error lists the real ones | Identifiers ignore case |
 | `column-selected-twice` | design | `SELECT n, n` is refused — a result row is keyed by column name, so alias one (`n AS n2`) | Both columns come back, named alike |
 | `scalar-subquery-many-rows` | design | A subquery used as a value that returns two rows is an error, as in PostgreSQL | The first row it happens to return, silently |
+| `derived-table-name` | design | A subquery in `FROM` with no name is an error, as in PostgreSQL | Runs, the subquery unnamed |
 
 ## Run it yourself
 

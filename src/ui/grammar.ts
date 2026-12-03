@@ -70,11 +70,13 @@ export const GRAMMAR: GrammarRule[] = [
   {
     name: 'select',
     parts: [
+      // Named queries it reads as tables (plan.md §28.5 Q3) — not before a set operation.
+      opt(rule('with')),
       lit('SELECT'),
       opt(lit('DISTINCT')),
       rule('selectList'),
       lit('FROM'),
-      rule('tableRef'),
+      rule('fromItem'),
       // Zero or more, left-deep (plan.md §25.4 C3 slice b) — concatenated directly, with no separator token
       // between one JOIN clause and the next, unlike every other `repeat` here.
       repeat(opt(), rule('join')),
@@ -128,20 +130,51 @@ export const GRAMMAR: GrammarRule[] = [
         [
           opt(choice([lit('INNER')], [lit('LEFT'), opt(lit('OUTER'))], [lit('RIGHT'), opt(lit('OUTER'))], [lit('FULL'), opt(lit('OUTER'))])),
           lit('JOIN'),
-          rule('tableRef'),
+          rule('fromItem'),
           lit('ON'),
           rule('qualifiedColumn'),
           lit('='),
           rule('qualifiedColumn'),
         ],
-        [lit('CROSS'), lit('JOIN'), rule('tableRef')],
-        [lit(','), rule('tableRef')],
+        [lit('CROSS'), lit('JOIN'), rule('fromItem')],
+        [lit(','), rule('fromItem')],
       ),
     ],
   },
   // A table a SELECT reads, and the name the query gives it (plan.md §27.5 S7): `employees AS e`, or `employees e` —
   // so one table can be joined to itself, or read again in its own subquery. A write names its table plainly.
   { name: 'tableRef', parts: [rule('identifier'), opt(opt(lit('AS')), rule('identifier'))] },
+  // What a SELECT's own FROM and JOINs read: a table, or a subquery under a name it must be given (plan.md §28.5 Q3),
+  // its columns renamed by a list after it if wanted. Merged into the query when it is one table's rows filtered,
+  // otherwise run first.
+  {
+    name: 'fromItem',
+    parts: [choice([rule('tableRef')], [lit('('), rule('subquery'), lit(')'), opt(lit('AS')), rule('identifier'), opt(rule('columnList'))])],
+  },
+  // `WITH name AS (…)`, each query reading the ones before it (plan.md §28.5 Q3). MATERIALIZED runs it first; NOT
+  // MATERIALIZED merges it into every query that reads it. No RECURSIVE.
+  { name: 'with', parts: [lit('WITH'), rule('cte'), repeat(lit(','), rule('cte'))] },
+  {
+    name: 'cte',
+    parts: [
+      rule('identifier'),
+      opt(rule('columnList')),
+      lit('AS'),
+      opt(choice([lit('MATERIALIZED')], [lit('NOT'), lit('MATERIALIZED')])),
+      lit('('),
+      rule('subquery'),
+      lit(')'),
+    ],
+  },
+  // One SELECT in parentheses, read as a table: a subquery in FROM or a WITH query (plan.md §28.5 Q3).
+  {
+    name: 'subquery',
+    parts: [
+      rule('selectCore'),
+      opt(lit('ORDER'), lit('BY'), choice([rule('qualifiedColumn')], [rule('aggregateCall')]), opt(choice([lit('ASC')], [lit('DESC')]))),
+      opt(lit('LIMIT'), rule('number'), opt(lit('OFFSET'), rule('number'))),
+    ],
+  },
   {
     name: 'delete',
     parts: [lit('DELETE'), lit('FROM'), rule('identifier'), opt(lit('WHERE'), rule('expr')), opt(lit(';'))],

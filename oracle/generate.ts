@@ -10,8 +10,8 @@
 
 import fc from 'fast-check';
 import type { EngineOptions, IndexBuildOptions, JoinAlgorithm, ReplacementPolicyName, Row, SqlValue } from '../src/engine/types.ts';
-import { crossKeysOf, renderAgg, renderRef } from './model.ts';
-import type { AggItem, Arith, ArithOp, ColSpec, ColType, ExistsSub, ScalarSub, GroupOrderSpec, JoinStep, MemberSelect, Op, Pred, Query, ReadQuery, Ref, SubSelect, TableSpec, WriteQuery } from './model.ts';
+import { crossKeysOf, derivedColumns, renderAgg, renderRef } from './model.ts';
+import type { AggItem, Arith, ArithOp, ColSpec, ColType, DerivedInner, ExistsSub, ScalarSub, GroupOrderSpec, JoinStep, MemberSelect, Op, Pred, Query, ReadQuery, Ref, SubSelect, TableSpec, WriteQuery } from './model.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Tables                                                                      */
@@ -904,6 +904,73 @@ export function compoundArb(tables: readonly TableSpec[], pool: Pool): fc.Arbitr
 /* Write statements                                                            */
 /* -------------------------------------------------------------------------- */
 
+
+/**
+ * A subquery in `FROM` or a `WITH` query (plan.md §28.5 Q3), read by an outer query of one table — in both shapes the
+ * lesson turns on. `rows` (some of a table's columns or `*`, filtered) is merged into the outer query, so its `WHERE`
+ * and the outer one's reach the scan together, and an outer equality on an indexed column can take the index;
+ * written `MATERIALIZED` it runs first instead. `distinct` and `grouped` always run first. The outer `WHERE` ranges
+ * over the derived table's own columns, with literals drawn from the values they hold.
+ */
+export function derivedArb(t: TableSpec, u: TableSpec, pool: Pool, subs: readonly SubSource[] = []): fc.Arbitrary<Query> {
+  return fc
+    .record({
+      source: fc.oneof({ weight: 3, arbitrary: fc.constant(t) }, { weight: 1, arbitrary: fc.constant(u) }),
+      shape: fc.oneof(
+        { weight: 5, arbitrary: fc.constant<DerivedInner['shape']>('rows') },
+        { weight: 1, arbitrary: fc.constant<DerivedInner['shape']>('distinct') },
+        { weight: 2, arbitrary: fc.constant<DerivedInner['shape']>('grouped') },
+      ),
+      form: fc.constantFrom<Extract<Query, { kind: 'derived' }>['form']>('subquery', 'with', 'materialized'),
+    })
+    .chain(({ source, shape, form: written }) => {
+      const refs = refsOf(source, false);
+      const own: Pool = (ref) => pool({ name: ref.name, table: source.name });
+      // SQLite names no column of a subquery in FROM, and QueryLens takes no AS on an aggregate: grouped is a WITH query.
+      const form = shape === 'grouped' && written === 'subquery' ? 'with' : written;
+      const repeating = refs.filter((r) => r.name !== 'id' && r.name !== 'k');
+      const proj: fc.Arbitrary<Ref[] | '*'> =
+        shape === 'grouped'
+          ? fc.constantFrom(...repeating).map((r) => [r])
+          : shape === 'distinct'
+            ? uniqueRefs(repeating, 1, 2)
+            : fc.oneof({ weight: 1, arbitrary: fc.constant<Ref[] | '*'>('*') }, { weight: 2, arbitrary: uniqueRefs(refs, 1, 4) });
+      return fc.tuple(proj, whereArb(refs, own, 2, shape === 'rows' ? subs : [])).chain(([innerProj, innerWhere]) => {
+        const inner: DerivedInner = { table: source.name, shape, proj: innerProj, where: innerWhere };
+        const columns = derivedColumns(inner, [source]);
+        const by = shape === 'grouped' ? (innerProj as Ref[])[0] : null;
+        const outerPool: Pool = (ref) =>
+          by ? (ref.name === 'g' ? own(by) : [1, 2, 3]) : own({ name: ref.name });
+        // An equality on a column the table is indexed on, now and then: where an inlined query takes the index.
+        const indexed = columns.filter((c) => shape === 'rows' && (source.indexed.includes(c.name) || c.name === 'id'));
+        const key: fc.Arbitrary<Pred[]> =
+          indexed.length > 0
+            ? fc.oneof(
+                { weight: 1, arbitrary: fc.constant<Pred[]>([]) },
+                { weight: 1, arbitrary: fc.constantFrom(...indexed).chain((c) => literalFor(c, outerPool).map((lit): Pred[] => [{ k: 'cmp', ref: c, op: '=', lit }])) },
+              )
+            : fc.constant<Pred[]>([]);
+        return fc
+          .record({
+            proj: fc.oneof({ weight: 1, arbitrary: fc.constant<Ref[] | '*'>('*') }, { weight: 2, arbitrary: uniqueRefs(columns, 1, 3) }),
+            where: whereArb(columns, outerPool, 2),
+            key,
+            order: fc.option(fc.record({ ref: fc.constantFrom(...columns), dir: fc.constantFrom<'asc' | 'desc'>('asc', 'desc') }), { nil: undefined, freq: 2 }),
+            page: pageArb,
+          })
+          .map(({ proj, where, key, order, page }): Query => ({
+            kind: 'derived',
+            form,
+            inner,
+            proj,
+            where: [...key, ...where],
+            ...(order ? { order } : {}),
+            ...page,
+          }));
+      });
+    });
+}
+
 /**
  * `id` and `k` of an INSERT are assigned by `sessionArb` (a serial no existing row uses), so an INSERT keeps them
  * unique the way a key column would be — an index could hold duplicates now (plan.md §25.4 B3), but `id`/`k` are the
@@ -1051,7 +1118,7 @@ export const tablesArb: fc.Arbitrary<[TableSpec, TableSpec, TableSpec]> = tableT
   tableU(t).chain((u) => tableW(u).map((w): [TableSpec, TableSpec, TableSpec] => [t, u, w])),
 );
 
-export const sessionArb = (final: 'select' | 'aggregate' | 'join' | 'join-aggregate' | 'compound' | 'any' = 'any'): fc.Arbitrary<Session> =>
+export const sessionArb = (final: 'select' | 'aggregate' | 'join' | 'join-aggregate' | 'compound' | 'derived' | 'any' = 'any'): fc.Arbitrary<Session> =>
   tablesArb.chain(([t, u, w]) => {
     const pool = aliasAwarePool(poolOf([t, u, w]), t.name);
     // An `IN (subquery)` may read any of the three — `t` itself included, which is still uncorrelated.
@@ -1074,7 +1141,9 @@ export const sessionArb = (final: 'select' | 'aggregate' | 'join' | 'join-aggreg
               ? joinAggregateArb(t, u, w, pool, subs, exists)
               : final === 'compound'
                 ? compoundArb([t, u, w], pool)
-                : fc.oneof(
+                : final === 'derived'
+                  ? derivedArb(t, u, pool, subs)
+                  : fc.oneof(
                     { weight: 4, arbitrary: selectArb(t, pool, subs, exists) },
                     { weight: 4, arbitrary: aggregateArb(t, pool, subs, exists) },
                     { weight: 4, arbitrary: joinArb(t, u, w, pool, subs, exists) },

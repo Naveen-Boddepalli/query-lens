@@ -1017,6 +1017,47 @@ export const CHALLENGES: Challenge[] = [
     ),
   },
   {
+    // plan.md §28.5 Q3, on the `shop` preset: a WITH query merged into its query, or run first behind a fence.
+    id: 'through-the-fence',
+    title: 'Through the fence',
+    difficulty: 'Intermediate',
+    category: 'Query Planning',
+    requirements: ['Execute without error', 'Keep the WITH query big', 'Find order 3 through the index on orders.id'],
+    brief: (
+      <>
+        This <code className="font-mono">WITH</code> query is written <code className="font-mono">AS MATERIALIZED</code>,
+        so it runs first, into thirty rows, and <code className="font-mono">id = 3</code> filters them in a full scan.
+        Return the same row from <code className="font-mono">big</code> — but let the planner find it through the index on{' '}
+        <code className="font-mono">orders.id</code>.
+      </>
+    ),
+    hint: (
+      <>
+        A <code className="font-mono">WITH</code> query read once is merged into the query that reads it, unless{' '}
+        <code className="font-mono">MATERIALIZED</code> says to run it first. Merged, <code className="font-mono">id = 3</code>{' '}
+        reaches the scan of <code className="font-mono">orders</code> — and its index.
+      </>
+    ),
+    starter: 'WITH big AS MATERIALIZED (\n  SELECT * FROM orders WHERE qty > 1\n)\nSELECT *\nFROM big\nWHERE id = 3;',
+    dataset: 'shop',
+    // Order 3 alone, read from `big`, merged into the query and found through an index.
+    check: (r) => {
+      if (r.error || r.rows.length !== 1 || r.rows[0]!['id'] !== 3) return false;
+      const merged = r.events.some((e) => e.stage === 'parse' && e.label.startsWith('`big` is inlined'));
+      const indexed = r.events.some((e) => e.stage === 'execute' && e.op.startsWith('Index') && e.table === 'big');
+      return merged && indexed;
+    },
+    misconception: (
+      <>
+        A <code className="font-mono">WITH</code> query is only a name for a subquery, so it never changes the plan.
+        Written <code className="font-mono">MATERIALIZED</code> — and in PostgreSQL before version 12, always — it is a
+        fence: it runs first, on its own, and no condition outside it reaches inside, so the index goes unused. Merged
+        into the query, the planner sees <code className="font-mono">qty &gt; 1 AND id = 3</code> on one scan of{' '}
+        <code className="font-mono">orders</code>.
+      </>
+    ),
+  },
+  {
     id: 'and-before-or',
     title: 'Where the AND lands',
     difficulty: 'Intermediate',

@@ -51,6 +51,7 @@ describe('challenges', () => {
     'leave-no-one-out': 'SELECT customers.name, orders.id FROM customers FULL JOIN orders ON customers.id = orders.customerId;',
     'count-each-once': 'SELECT COUNT(DISTINCT customerId) FROM orders;',
     'above-average': 'SELECT name FROM products WHERE price > (SELECT AVG(price) FROM products);',
+    'through-the-fence': 'WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;',
     'who-referred-whom': 'SELECT c.name, r.name FROM customers c LEFT JOIN customers r ON c.referrer = r.id;',
     'not-paris-either': "SELECT * FROM customers WHERE city <> 'Paris' OR city IS NULL;",
     'keep-the-unmatched':
@@ -142,6 +143,11 @@ describe('challenges', () => {
       ['two-columns-together', 'CREATE STATISTICS d (ndistinct) ON office, department FROM employees;'],
       ['two-columns-together', 'CREATE STATISTICS d (dependencies) ON department, salary FROM employees;'],
       ['two-columns-together', "EXPLAIN ANALYZE SELECT * FROM employees WHERE department = 'engineering' AND office = 'building-1';"],
+      // Still behind the fence, without the WITH query, every row of it, or run first for another reason.
+      ['through-the-fence', 'WITH big AS MATERIALIZED (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;'],
+      ['through-the-fence', 'SELECT * FROM orders WHERE id = 3;'],
+      ['through-the-fence', 'WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big;'],
+      ['through-the-fence', 'WITH big AS (SELECT * FROM orders WHERE qty > 1 ORDER BY id LIMIT 40) SELECT * FROM big WHERE id = 3;'],
       ['above-average', 'SELECT name FROM products WHERE price > 84.625;'],
       ['above-average', 'SELECT name FROM products WHERE price > (SELECT MIN(price) FROM products);'],
       ['above-average', 'SELECT name FROM products;'],
@@ -225,6 +231,22 @@ describe('challenges', () => {
     }
     // The misconception's numbers: ten distinct rows, NULL among them; nine distinct values.
     expect(runOn(c, 'SELECT DISTINCT customerId FROM orders;').rows).toHaveLength(10);
+  });
+
+  it('through-the-fence accepts NOT MATERIALIZED, a subquery in FROM, and narrower lists; the starter is behind the fence (plan.md §28.5 Q3)', () => {
+    const c = challengeById('through-the-fence')!;
+    for (const sql of [
+      'WITH big AS NOT MATERIALIZED (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;',
+      'SELECT * FROM (SELECT * FROM orders WHERE qty > 1) AS big WHERE big.id = 3;',
+      'WITH big AS (SELECT id, qty FROM orders WHERE qty > 1) SELECT id FROM big WHERE id = 3;',
+    ]) {
+      const r = runOn(c, sql);
+      expect(r.error, sql).toBeUndefined();
+      expect(c.check(r, sql), sql).toBe(true);
+    }
+    const fenced = runOn(c, c.starter);
+    expect(fenced.rows).toEqual([{ id: 3, customerId: 1, productId: 7, qty: 3 }]);
+    expect(fenced.events.some((e) => e.stage === 'parse' && e.label.startsWith('`big` is materialized'))).toBe(true);
   });
 
   it('above-average accepts the subquery on either side, more columns, and an order; WHERE … AVG is refused (plan.md §27.5 S6)', () => {

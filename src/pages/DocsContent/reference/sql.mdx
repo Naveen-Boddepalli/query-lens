@@ -317,6 +317,35 @@ SELECT name FROM customers UNION ALL SELECT name FROM products ORDER BY name LIM
   hash set, then check each row of the left against it. Every table is laid out once, so two SELECTs over the same
   table read the same pages — the second often finds them already in the buffer pool.
 
+## Subqueries in FROM, and WITH
+
+A SELECT in parentheses can stand for a table in `FROM` or a `JOIN`, under a name it must be given; a `WITH` names one
+or more for the query below it (plan.md §28.5 Q3).
+
+```sql
+SELECT * FROM (SELECT * FROM orders WHERE qty > 1) AS big WHERE big.id = 3;
+WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;              -- merged: id = 3 takes the index
+WITH big AS MATERIALIZED (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3; -- run first: a full scan of 30 rows
+WITH n (cid, c) AS (SELECT customerId, COUNT(*) FROM orders GROUP BY customerId)
+SELECT customers.name, n.c FROM customers JOIN n ON customers.id = n.cid;
+```
+
+- **Merged, or run first.** One that is a table's rows, filtered — `*` or some of its columns, a `WHERE`, nothing else —
+  is **inlined**: merged into the query before planning, so its `WHERE` and the outer one's reach the scan together, and
+  an outer `id = 3` can take the index on `orders.id`. Anything else is **materialized**: run first, on its own, into a
+  temporary table with no index, which the outer `WHERE` filters afterwards — it cannot reach inside. The trace says
+  which, and why, before the plan.
+- **A `WITH` query is inlined when it is read once**, from this query's own `FROM` or a `JOIN` — PostgreSQL 12's rule.
+  Read twice, or from a subquery, it runs once for all of them. `AS MATERIALIZED` runs it first whatever it is;
+  `AS NOT MATERIALIZED` merges it into every reference that can take it. One nothing reads never runs.
+- **Never on the padded side of an outer join.** A filter there means "match only these" inside the subquery and "drop
+  the padded rows" outside it, so a subquery on the right of a `LEFT JOIN` is always run first.
+- **Column names.** A subquery's columns are its list's — `o.id` is just `id` — and a list after its name renames them in
+  order: `AS n (cid, c)`. That is how a `COUNT(*)` gets a name, since an aggregate takes no `AS`. `*` over a `JOIN`, or
+  two columns of one name, are refused.
+- **Each `WITH` query may read the ones before it.** No `RECURSIVE`, no `WITH` before a `UNION`, and no subquery in
+  `FROM` inside `IN`, `EXISTS` or a set operation.
+
 ## EXPLAIN
 
 ```sql
@@ -415,6 +444,8 @@ with a generic syntax error:
 | A subquery used as a value with two columns, or `*` | *A subquery used as a value must select exactly one column.* |
 | A subquery used as a value that returns two rows | *The subquery … returned 2 rows, but a subquery used as a value must return at most one.* — add an aggregate, a WHERE on a unique column, or `ORDER BY … LIMIT 1`. |
 | A subquery used as a value that reads the outer query's table | *There is no table called `customers` in this query.* — it runs once, on its own; for a per-row test, use `EXISTS`. |
+| A subquery in `FROM` with no name | *A subquery in FROM needs a name.* — `FROM (SELECT …) AS big`; PostgreSQL asks for one too (SQLite does not). |
+| `WITH RECURSIVE` | *`WITH RECURSIVE` is not supported.* — a WITH query here runs once, as a named subquery. |
 | `EXISTS` under `OR`, or in `HAVING`, `DELETE` or `UPDATE` | *EXISTS has to be one of the conditions WHERE joins with AND* — it runs as a semi-join, which keeps or drops whole rows. |
 | `BEGIN` / `COMMIT` / `ROLLBACK` | In the Playground with the write-ahead log on (*Durability*): one session, one transaction at a time — see [the limits](/docs/reference/limits#transactions). Without the log: *`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.* Two sessions sharing a table run in [Transaction schedules](/tools/schedule). |
 | `CREATE TABLE`, `CREATE INDEX` and every other `CREATE` | *The one CREATE QueryLens runs is CREATE STATISTICS name ON a, b FROM t. Edit the seed data to change a table.* |

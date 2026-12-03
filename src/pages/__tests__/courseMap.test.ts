@@ -115,6 +115,11 @@ const CLAIMS: Record<string, string[]> = {
     'SELECT c.name FROM customers c WHERE NOT EXISTS (SELECT * FROM orders o WHERE o.customerId = c.id)',
   ],
   'a scalar subquery used as a value': ['SELECT name FROM products WHERE price > (SELECT AVG(price) FROM products)'],
+  'a subquery in `FROM` and a `WITH` query': [
+    'SELECT * FROM (SELECT id FROM customers WHERE id > 3) AS c',
+    'WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3',
+    'WITH big AS MATERIALIZED (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3',
+  ],
   'table aliases and self-joins': ['SELECT a.name, b.name FROM customers a JOIN customers b ON a.city = b.city'],
   '`INSERT`/`UPDATE`/`DELETE`': [
     "INSERT INTO customers (id, name, city) VALUES (99, 'Zed', 'Oslo')",
@@ -130,9 +135,8 @@ const MISSING: Record<string, string[]> = {
     'SELECT c.name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) FROM customers c',
     'SELECT c.name FROM customers c WHERE c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)',
   ],
-  'subqueries in `FROM`': ['SELECT * FROM (SELECT id FROM customers) AS c'],
   'window functions': ['SELECT name, ROW_NUMBER() OVER (ORDER BY id) FROM customers'],
-  CTEs: ['WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big'],
+  'recursive CTEs': ['WITH RECURSIVE r AS (SELECT * FROM orders) SELECT * FROM r'],
   DDL: ['CREATE TABLE t (id INT)', 'DROP TABLE orders'],
 };
 

@@ -175,6 +175,36 @@ export interface TableRef {
   name: string;
   /** The stored table, when `name` is an alias for it (plan.md §27.5 S7). */
   source?: string;
+  /**
+   * A subquery in `FROM` (plan.md §28.5 Q3): `FROM (SELECT …) AS name`, read under `name`. `derived.ts` resolves it
+   * before anything else looks at the query — inlined into it, or run first into a table of its own — so nothing past
+   * that ever sees one.
+   */
+  derived?: DerivedTable;
+  span: Span;
+}
+
+/** What a subquery in `FROM` holds (plan.md §28.5 Q3): its SELECT, and the names its columns go by, if written. */
+export interface DerivedTable {
+  select: SelectStatement;
+  /** Its source text, whitespace collapsed, for the plan's narration. */
+  sql: string;
+  /** `AS name (a, b)`: the result's columns renamed, by position. */
+  columnNames?: string[];
+}
+
+/**
+ * One named query of a `WITH` (plan.md §28.5 Q3): `name [(a, b)] AS [[NOT] MATERIALIZED] (SELECT …)`. `materialized`
+ * is what was written — `true`, `false` for `NOT MATERIALIZED`, absent for neither — and `derived.ts` decides from it,
+ * and from how often and where the query names it, whether it is inlined or run first.
+ */
+export interface CommonTableExpression {
+  name: string;
+  select: SelectStatement;
+  columnNames?: string[];
+  materialized?: boolean;
+  /** The name as written, for the plan's narration and an error's highlight. */
+  nameSpan: Span;
   span: Span;
 }
 
@@ -273,6 +303,11 @@ export interface SelectStatement {
    * `SELECT`. Only on a plain query of one table: no `JOIN`, grouping, aggregate or `DISTINCT`.
    */
   lock?: LockingClause;
+  /**
+   * `WITH name AS (SELECT …), … SELECT …` (plan.md §28.5 Q3): the named queries this SELECT may read as tables, in the
+   * order written — each may read the ones before it. Not recursive. Resolved by `derived.ts` before planning.
+   */
+  with?: CommonTableExpression[];
   span: Span;
 }
 

@@ -244,6 +244,22 @@ concept explanation.
   table is refused at parse time, an unqualified one when the subquery's own table has no such column, and both
   errors point at `EXISTS`.
 
+## Subqueries in FROM, and WITH
+
+- **Resolved before anything else reads the query** (plan.md §28.5 Q3): each is either merged into it or run first. A
+  `WITH` query is merged when it is read once from the query's own `FROM` or a `JOIN` and not written
+  `AS MATERIALIZED`; a subquery in `FROM` whenever it can be. Either can be only when it is one table's rows filtered:
+  no `JOIN`, `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `EXISTS` or computed column, and no renamed column — even
+  `qty AS n`, which PostgreSQL would still merge.
+- **A merged one is gone before planning**: its table is read under the subquery's name, and its `WHERE` joins the
+  outer one. A subquery inside a subquery in `FROM` is not merged in turn: the outer one is run first.
+- **A materialized one is a table of its own**, made by a sub-run of the engine like an `IN` subquery's — its own
+  buffer pool, its disk reads not in the outer trace — and laid out as a heap with no index. plan.md had it go through
+  I4's Materialize node, which is a join's inner side read from a stored table's pages; a temporary table is what
+  PostgreSQL's CTE Scan reads, and the lesson is the same: no outer condition reaches inside.
+- **Not in a set operation, and not inside `IN`, `EXISTS` or another subquery used as a value's `FROM`**, though a
+  scalar subquery may have one. No `RECURSIVE`; no `WITH` before `INSERT`, `UPDATE`, `DELETE` or a `UNION`.
+
 ## UNION, INTERSECT, EXCEPT
 
 - **Combined left to right**, every SELECT returning as many columns as the first, matched by position (plan.md
@@ -821,9 +837,10 @@ The number is measured. The longest trace any preset, lesson or challenge makes 
 
 ## What's out of scope entirely
 
-Subqueries in three places only: `IN (SELECT …)` (uncorrelated, plan.md §25.4 C3), `[NOT] EXISTS` (plan.md §27.5
-S1 — correlated through one equality, as a semi- or anti-join), and a scalar subquery used as a value (S6,
-uncorrelated). No correlated subquery outside `EXISTS`, and none in `FROM`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is
+Subqueries in four places only: `IN (SELECT …)` (uncorrelated, plan.md §25.4 C3), `[NOT] EXISTS` (plan.md §27.5
+S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6,
+uncorrelated), and a subquery in `FROM` or a `WITH` query (§28.5 Q3, not recursive). No correlated subquery outside
+`EXISTS`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is
 keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join, no transactions in
 the Playground (they exist only in [Transaction schedules](/tools/schedule)), no real
 concurrency there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.

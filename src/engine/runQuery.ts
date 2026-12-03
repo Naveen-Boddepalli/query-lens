@@ -16,6 +16,7 @@ import {
   emitParseEvents,
   emitUpdateParseEvents,
   parseStatement,
+  toDisplayTree,
 } from './parser/index.ts';
 import type { CompoundStatement, InsertStatement, SelectStatement, Statement, TableRef } from './parser/index.ts';
 import { analyzeTable, statsToRows } from './stats.ts';
@@ -44,7 +45,7 @@ import { controlKindOf, isolationLevelOf } from './transactionControl.ts';
 import { buildIndexes, describeUniqueKey, findIndexSpec, indexNameOf, indexSpecsOf, pageCountFor } from './index/index.ts';
 import type { BPlusTree } from './index/index.ts';
 import type { Heap } from './storage/index.ts';
-import { baseTableOf, walkExpr } from './parser/index.ts';
+import { baseTableOf } from './parser/index.ts';
 import { execute } from './exec/index.ts';
 import type { ExecContext } from './exec/operators.ts';
 import { executeDelete } from './exec/delete.ts';
@@ -57,6 +58,9 @@ import { explainResult } from './explain.ts';
 import { resolveStatementSubqueries } from './subquery.ts';
 import { existsNodesIn, resolveExists } from './exists.ts';
 import { scopedDatabase, storedTable } from './scope.ts';
+import { referencedColumns } from './columnRefs.ts';
+import { hasDerived, resolveDerived } from './derived.ts';
+import type { DerivedNote } from './derived.ts';
 import { createTracer } from './trace.ts';
 import { DEFAULT_ENGINE_OPTIONS } from './types.ts';
 import type { Database, EngineOptions, QueryError, Row, RunResult, StepEventBody, Table } from './types.ts';
@@ -305,13 +309,37 @@ export function runQuery(
   }
   // UNION / INTERSECT / EXCEPT (plan.md §27.5 S3): several SELECTs, each run as one, combined above them.
   if (parsedAst.kind === 'compound') {
+    const derived = parsedAst.members.flatMap((m) => [m.from, ...(m.joins ?? []).map((j) => j.table)]).find((r) => r.derived);
+    if (derived) {
+      return {
+        events: drain(),
+        rows: [],
+        error: {
+          message: 'A subquery in FROM is not supported in a UNION, INTERSECT or EXCEPT yet.',
+          hint: 'Run each SELECT on its own, or name a stored table in each.',
+          from: derived.span.from,
+          to: derived.span.to,
+        },
+      };
+    }
     return runCompound(sql, parsedAst, db, options, { emit, drain, poolFor });
   }
   // CREATE STATISTICS (plan.md §28.5 Q1): a definition handed back to the caller, nothing to plan or run.
   if (parsedAst.kind === 'createStatistics') return runCreateStatistics(parsedAst, db, emit, drain);
+  // Subqueries in FROM and WITH queries (plan.md §28.5 Q3), before anything else reads the query: each is merged into
+  // it, or run first into a table of its own, which `db` holds from here on — for this query and its subqueries.
+  let derivedNotes: DerivedNote[] = [];
+  let unnested = parsedAst;
+  if (parsedAst.kind === 'select' && hasDerived(parsedAst)) {
+    const resolved = resolveDerived(parsedAst, sql, db, (s, d) => runQuery(s, d, options));
+    if (!resolved.ok) return { events: drain(), rows: [], error: resolved.error };
+    db = resolved.db;
+    derivedNotes = resolved.notes;
+    unnested = resolved.ast;
+  }
   // A SELECT's aliases (plan.md §27.5 S7) name copies of their tables in `scoped`; the real `db` stays for subqueries
   // and for laying out pages.
-  const scoped = parsedAst.kind === 'select' ? scopedDatabase(parsedAst, db) : db;
+  const scoped = unnested.kind === 'select' ? scopedDatabase(unnested, db) : db;
   // A chain of 2+ plain inner JOINs may cost less in a different order (plan.md §25.4 C5 slice 3) — resolved here,
   // before any table is looked up for real, so every later step (table/column validation, the heap, the plan
   // itself) already sees whichever order will actually run. Left exactly as written when it is not eligible (a
@@ -319,9 +347,9 @@ export function runQuery(
   // the ordinary "no table called X" error just below is exactly as useful either way. `writtenJoinOrder` is only
   // ever set alongside a real change, and is threaded through to `emitPlanEvents` so the trace can say so.
   const { ast, writtenOrder: writtenJoinOrder } =
-    parsedAst.kind === 'select'
-      ? applyCostOrder(parsedAst, scoped, options.rowsPerPage, options.joinOrderEstimate)
-      : { ast: parsedAst, writtenOrder: undefined };
+    unnested.kind === 'select'
+      ? applyCostOrder(unnested, scoped, options.rowsPerPage, options.joinOrderEstimate)
+      : { ast: unnested, writtenOrder: undefined };
   const tableRef = ast.kind === 'insert' ? ast.into : ast.kind === 'update' || ast.kind === 'analyze' ? ast.table : ast.from;
 
   const table = scoped.tables[tableRef.name];
@@ -520,6 +548,10 @@ export function runQuery(
   // Always the query exactly as typed — `ast` may already be the cost-reordered version by this point (plan.md
   // §25.4 C5 slice 3), but the parse stage narrates source text, never a planning decision; `parsedAst` never was.
   emitParseEvents(emit, parsedAst.kind === 'select' ? parsedAst : ast);
+  // What became of each subquery in FROM and WITH query (plan.md §28.5 Q3), said before the plan they shaped.
+  if (parsedAst.kind === 'select') {
+    for (const note of derivedNotes) emit(note.text, { stage: 'parse', ast: toDisplayTree(parsedAst), span: note.span });
+  }
   // Any `IN (subquery)` — in WHERE, HAVING or a computed column (plan.md §25.4 C3 slice c) — runs exactly once
   // here, before planning; the parse-stage narration above already showed the query exactly as written.
   const resolvedSubqueries = resolveStatementSubqueries(ast, sql, (s) => runQuery(s, db, options));
@@ -666,68 +698,6 @@ function whilePoolLasts(
     tracer.emit(`The query stops: ${error.message}`, { stage: 'result', rows: [] });
     return { events: tracer.drain(), rows: [], error };
   }
-}
-
-interface ColumnRef {
-  name: string;
-  /** Which table it names, for a qualified reference — only ever set once a query has a JOIN. */
-  table?: string;
-  span: { from: number; to: number };
-}
-
-function referencedColumns(ast: Exclude<Statement, { kind: 'explain' | 'compound' }>): ColumnRef[] {
-  const refs: ColumnRef[] = [];
-  const push = (ref: { name: string; table?: string; span: { from: number; to: number } }) =>
-    refs.push({ name: ref.name, ...(ref.table === undefined ? {} : { table: ref.table }), span: ref.span });
-
-  if (ast.kind === 'select' && ast.select.kind === 'columns') {
-    for (const item of ast.select.items) {
-      if (item.kind === 'column') push(item);
-      else if (item.kind === 'expression') walkExpr(item.expr, (e) => { if (e.kind === 'column') push(e); });
-      else if (item.arg.kind === 'column') push(item.arg);
-    }
-  }
-  if (ast.kind !== 'insert' && ast.kind !== 'analyze' && ast.kind !== 'createStatistics' && ast.where) {
-    walkExpr(ast.where, (e) => {
-      if (e.kind === 'column') push(e);
-    });
-    // An EXISTS subquery is a scope of its own (plan.md §27.5 S1), which `walkExpr` does not enter; its columns are
-    // all qualified, so each is checked against the table it names.
-    for (const node of existsNodesIn(ast.where)) {
-      if (!node.subquery.where) continue;
-      walkExpr(node.subquery.where, (e) => {
-        if (e.kind === 'column') push(e);
-      });
-    }
-  }
-  if (ast.kind === 'select') {
-    for (const join of ast.joins ?? []) {
-      if (join.on?.left.kind === 'column') push(join.on.left);
-      if (join.on?.right.kind === 'column') push(join.on.right);
-    }
-  }
-  if (ast.kind === 'select' && ast.groupBy) refs.push(...ast.groupBy.columns);
-  if (ast.kind === 'select' && ast.having) {
-    // A HAVING predicate names grouped columns and aggregate arguments — each must exist.
-    walkExpr(ast.having, (e) => {
-      if (e.kind === 'column') push(e);
-      else if (e.kind === 'aggregate' && e.arg.kind === 'column') push(e.arg);
-    });
-  }
-  // An aggregate key (`SUM(amount)`) is not a column; the column it reads is.
-  if (ast.kind === 'select' && ast.orderBy?.aggregate) {
-    if (ast.orderBy.aggregate.arg.kind === 'column') push(ast.orderBy.aggregate.arg);
-  } else if (ast.kind === 'select' && ast.orderBy) {
-    const { column, table, span } = ast.orderBy;
-    refs.push(table === undefined ? { name: column, span } : { name: column.slice(table.length + 1), table, span });
-  }
-  if (ast.kind === 'insert' && ast.columns) refs.push(...ast.columns.names);
-  if (ast.kind === 'update') {
-    refs.push(...ast.set.assignments.map((a) => ({ name: a.column, span: a.columnSpan })));
-    // A SET value can read columns (`SET n = n + 1`), and each must exist.
-    for (const a of ast.set.assignments) walkExpr(a.value, (e) => { if (e.kind === 'column') push(e); });
-  }
-  return refs;
 }
 
 /**

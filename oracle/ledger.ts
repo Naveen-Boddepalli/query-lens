@@ -183,4 +183,16 @@ export const LEDGER: Divergence[] = [
     columns: ['n'],
     expect: { querylens: { error: 'returned 2 rows' }, sqlite: { rows: [[1]] } },
   },
+  {
+    // plan.md §28.5 Q3: why every generated subquery in FROM is named.
+    id: 'derived-table-name',
+    title: 'A subquery in FROM with no name',
+    kind: 'design',
+    querylens: 'An error: the outer query needs a name to call its columns by, as PostgreSQL says.',
+    sqlite: 'Runs, the subquery unnamed.',
+    tables: t([{ name: 'n', type: 'int' }], [{ n: 1 }, { n: 2 }]),
+    steps: ['SELECT n FROM (SELECT n FROM t WHERE n > 1)'],
+    columns: ['n'],
+    expect: { querylens: { error: 'needs a name' }, sqlite: { rows: [[2]] } },
+  },
 ];

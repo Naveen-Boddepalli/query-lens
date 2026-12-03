@@ -86,6 +86,7 @@
 
 import type { QueryError, SqlValue } from '../types.ts';
 import type {
+  CommonTableExpression,
   AggregateArg,
   AggregateFn,
   AnalyzeStatement,
@@ -550,7 +551,15 @@ function parseOrderKey(
  * read. The alias becomes the name the query uses; the stored table goes in `source`. A write names one table, and
  * takes none.
  */
-function parseTableRef(c: Cursor, aliases = false): TableRef {
+function parseTableRef(c: Cursor, aliases = false, derived = false): TableRef {
+  if (c.peek().type === 'lparen' && isKeyword(c.peekAt(1), 'SELECT')) {
+    if (derived) return parseDerivedTable(c);
+    throw new ParseError(
+      'A subquery in FROM is not supported inside a subquery.',
+      c.peek(),
+      'A subquery in FROM goes in the outer query’s own FROM or JOIN (plan.md §28.5 Q3). Inside IN, EXISTS or a subquery used as a value, name a table.',
+    );
+  }
   const token = c.expectIdentifier('a table name');
   const span = { from: token.from, to: token.to };
   if (!aliases) return { name: token.value, span };
@@ -563,13 +572,93 @@ function parseTableRef(c: Cursor, aliases = false): TableRef {
   return { name: alias.value, source: token.value, span: { from: token.from, to: alias.to } };
 }
 
+/**
+ * Runs `body` with the outer clause's flags set aside — a subquery's own clauses are its own — and puts them back.
+ */
+function inOwnScope<T>(c: Cursor, body: () => T): T {
+  const outer = { allowAggregates: c.allowAggregates, allowExists: c.allowExists };
+  c.allowAggregates = false;
+  c.allowExists = false;
+  try {
+    return body();
+  } finally {
+    c.allowAggregates = outer.allowAggregates;
+    c.allowExists = outer.allowExists;
+  }
+}
+
+/** The `)` that closes a subquery in FROM or a WITH query (plan.md §28.5 Q3) — one SELECT, so no set operator before it. */
+function expectSubqueryClose(c: Cursor, what: string): Token {
+  const close = c.peek();
+  if (close.type === 'rparen') return c.next();
+  if (isSetOp(close)) {
+    throw new ParseError(
+      `\`${close.upper}\` is not supported inside ${what}.`,
+      close,
+      `${what[0]!.toUpperCase()}${what.slice(1)} is one SELECT here. Combine the results in the outer query instead.`,
+    );
+  }
+  c.guardScope(close);
+  throw new ParseError(`Expected \`)\` to close ${what}, found ${describe(close)}.`, close);
+}
+
+/** `(a, b, …)`: the names a derived table's or WITH query's columns go by (plan.md §28.5 Q3), each once. */
+function parseColumnNames(c: Cursor, owner: string): { names: string[]; to: number } {
+  c.next(); // '('
+  const names: string[] = [];
+  for (;;) {
+    const name = c.expectIdentifier(`a column name for \`${owner}\``);
+    if (names.includes(name.value)) {
+      throw new ParseError(`\`${owner}\` names the column \`${name.value}\` twice.`, name, 'Each column needs a name of its own.');
+    }
+    names.push(name.value);
+    if (c.peek().type !== 'comma') break;
+    c.next();
+  }
+  const close = c.peek();
+  if (close.type !== 'rparen') {
+    c.guardScope(close);
+    throw new ParseError(`Expected \`)\` after \`${owner}\`'s column names, found ${describe(close)}.`, close);
+  }
+  c.next();
+  return { names, to: close.to };
+}
+
+/**
+ * `(SELECT …) [AS] name [(a, b)]` in FROM or a JOIN (plan.md §28.5 Q3): a derived table, read under `name` as a table
+ * is. Its SELECT is parsed in a scope of its own and may be anything a SELECT is but a set operation; `derived.ts`
+ * decides, before planning, whether it is merged into the outer query or run first. The name is required, as
+ * PostgreSQL requires it: the outer query needs something to call its columns by.
+ */
+function parseDerivedTable(c: Cursor): TableRef {
+  const open = c.next(); // '('
+  const select = inOwnScope(c, () => parseSelectBody(c, 'scalar'));
+  const close = expectSubqueryClose(c, 'a subquery in FROM');
+  const as = isKeyword(c.peek(), 'AS') ? c.next() : undefined;
+  if (!as && (c.peek().type !== 'identifier' || c.peek().upper === 'FOR')) {
+    throw new ParseError(
+      'A subquery in FROM needs a name.',
+      { from: open.from, to: close.to },
+      'Name it after the `)`: `FROM (SELECT …) AS big` — the outer query reads its columns as `big.column`. PostgreSQL asks for one too.',
+    );
+  }
+  const alias = c.expectIdentifier('a name for the subquery after AS');
+  const list = c.peek().type === 'lparen' ? parseColumnNames(c, alias.value) : undefined;
+  const sql = c.sql.slice(select.span.from, select.span.to).replace(/\s+/g, ' ');
+  return {
+    name: alias.value,
+    derived: { select, sql, ...(list ? { columnNames: list.names } : {}) },
+    span: { from: open.from, to: list?.to ?? alias.to },
+  };
+}
+
 /** `[INNER | LEFT [OUTER]] JOIN identifier ON qualifiedColumn '=' qualifiedColumn`, if present (plan.md §25.4 C3). */
 function parseJoin(c: Cursor): JoinClause | undefined {
   const first = c.peek();
   // `FROM a, b` (plan.md §27.5 S4): a cross join, written as a textbook writes one — a WHERE then says how they match.
   if (first.type === 'comma') {
     c.next();
-    const table = parseTableRef(c, true);
+    const table = parseTableRef(c, true, true);
     return { table, joinType: 'cross', comma: true, span: { from: first.from, to: table.span.to } };
   }
   const word = isKeyword(first, 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'INNER') ? first.upper : null;
@@ -585,7 +674,7 @@ function parseJoin(c: Cursor): JoinClause | undefined {
     else if (word === 'CROSS') joinType = 'cross';
   }
   c.expectKeyword('JOIN', word !== null ? `after ${word}` : 'to begin a join');
-  const table = parseTableRef(c, true);
+  const table = parseTableRef(c, true, true);
   if (joinType === 'cross') {
     if (isKeyword(c.peek(), 'ON')) {
       throw new ParseError(
@@ -1558,7 +1647,7 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   const distinct = isKeyword(c.peek(), 'DISTINCT') ? (c.next(), true) : false;
   let select = parseSelectList(c);
   c.expectKeyword('FROM', 'after the column list');
-  const from = parseTableRef(c, true);
+  const from = parseTableRef(c, true, true);
   const joins: JoinClause[] = [];
   const known = new Set([from.name]);
   for (;;) {
@@ -1753,7 +1842,18 @@ function parseLimit(c: Cursor): LimitClause | undefined {
  * result, which is the first member's.
  */
 function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
+  const withClause = isContextual(c.peek(), 'WITH') ? parseWith(c) : undefined;
   const first = parseSelectBody(c, 'first');
+  if (withClause) {
+    if (isSetOp(c.peek())) {
+      throw new ParseError(
+        `WITH before a ${c.peek().upper} is not supported yet.`,
+        c.peek(),
+        'A WITH here names queries for one SELECT. For a set operation, put a subquery in each SELECT’s FROM instead.',
+      );
+    }
+    return { ...first, with: withClause.ctes, span: { from: withClause.from, to: first.span.to } };
+  }
   if (!isSetOp(c.peek())) return first;
 
   const members: SelectStatement[] = [first];
@@ -1853,6 +1953,67 @@ function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
     ...(limit ? { limit } : {}),
     span: { from: first.span.from, to: limit?.span.to ?? orderBy?.span.to ?? members.at(-1)!.span.to },
   };
+}
+
+const isContextual = (t: Token, upper: string): boolean => t.type === 'identifier' && t.upper === upper;
+
+/**
+ * `WITH name [(a, b)] AS [[NOT] MATERIALIZED] (SELECT …) [, …]` (plan.md §28.5 Q3), before a SELECT: named queries it
+ * reads as tables. Each may read the ones before it, never itself — `RECURSIVE` is refused.
+ */
+function parseWith(c: Cursor): { ctes: CommonTableExpression[]; from: number } {
+  const withToken = c.next();
+  if (isContextual(c.peek(), 'RECURSIVE')) {
+    throw new ParseError(
+      '`WITH RECURSIVE` is not supported.',
+      c.peek(),
+      'A WITH query here runs once, as a named subquery. A recursive one — which reads its own result until it stops growing, to walk a tree — is out of scope (plan.md §28.5 Q3).',
+    );
+  }
+  const ctes: CommonTableExpression[] = [];
+  for (;;) {
+    const name = c.expectIdentifier('a name for the WITH query');
+    if (ctes.some((x) => x.name === name.value)) {
+      throw new ParseError(`\`${name.value}\` is named twice in this WITH.`, name, 'Each WITH query needs a name of its own.');
+    }
+    const columnNames = c.peek().type === 'lparen' ? parseColumnNames(c, name.value).names : undefined;
+    c.expectKeyword('AS', `after \`${name.value}\``);
+    let materialized: boolean | undefined;
+    if (isKeyword(c.peek(), 'NOT') && isContextual(c.peekAt(1), 'MATERIALIZED')) {
+      c.next();
+      c.next();
+      materialized = false;
+    } else if (isContextual(c.peek(), 'MATERIALIZED')) {
+      c.next();
+      materialized = true;
+    }
+    const open = c.peek();
+    if (open.type !== 'lparen' || !isKeyword(c.peekAt(1), 'SELECT')) {
+      c.guardScope(open);
+      throw new ParseError(
+        `Expected \`(SELECT\` after AS, found ${describe(open.type === 'lparen' ? c.peekAt(1) : open)}.`,
+        open.type === 'lparen' ? c.peekAt(1) : open,
+        `A WITH query is a SELECT in parentheses: \`WITH ${name.value} AS (SELECT …) SELECT … FROM ${name.value}\`.`,
+      );
+    }
+    c.next();
+    const select = inOwnScope(c, () => parseSelectBody(c, 'scalar'));
+    const close = expectSubqueryClose(c, 'a WITH query');
+    ctes.push({
+      name: name.value,
+      select,
+      ...(columnNames ? { columnNames } : {}),
+      ...(materialized === undefined ? {} : { materialized }),
+      nameSpan: { from: name.from, to: name.to },
+      span: { from: name.from, to: close.to },
+    });
+    if (c.peek().type !== 'comma') break;
+    c.next();
+  }
+  if (isKeyword(c.peek(), 'INSERT', 'UPDATE', 'DELETE')) {
+    throw new ParseError(`WITH before ${c.peek().upper} is not supported.`, c.peek(), 'A WITH here names queries for a SELECT.');
+  }
+  return { ctes, from: withToken.from };
 }
 
 export type ParseOutcome = { ok: true; ast: SelectStatement } | { ok: false; error: QueryError };
@@ -2033,7 +2194,7 @@ export const MAX_HISTOGRAM_BUCKETS = 100;
  * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5) and `CREATE STATISTICS s (dependencies, ndistinct) ON …`
  * (plan.md §28.5 Q1) are where.
  */
-export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT']);
+export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT', 'MATERIALIZED', 'RECURSIVE']);
 
 function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
   const analyzeToken = c.expectKeyword('ANALYZE', 'to begin an analyze');

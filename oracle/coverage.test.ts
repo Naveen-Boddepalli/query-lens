@@ -422,3 +422,45 @@ describe('the generators reach what the oracle is meant to check', () => {
     expect(stats.writesChangingRows / stats.writes).toBeGreaterThan(0.5);
   });
 });
+
+describe('the derived-table generator reaches both shapes, in every form (plan.md §28.5 Q3)', () => {
+  const sessions = fc.sample(fc.tuple(sessionArb('derived'), optionsArb), { seed: COVERAGE_SEED, numRuns: 1000 });
+  const counts = new Map<string, number>();
+  const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const [{ tables, steps }, options] of sessions) {
+    let current: TableSpec[] = [...tables];
+    for (const q of steps) {
+      const result = runQuery(renderQuery(q), toDatabase(current), options);
+      if (isWrite(q)) {
+        current = applyWrite(current, q, result);
+        continue;
+      }
+      if (q.kind !== 'derived' || result.error) continue;
+      const how = result.events.some((e) => e.stage === 'parse' && e.label.startsWith('`d` is inlined')) ? 'inlined' : 'materialized';
+      bump(`all:${how}`);
+      if (result.rows.length === 0) continue;
+      bump(`rows:${q.form}:${how}`);
+      bump(`rows:${q.inner.shape}`);
+      if (how === 'inlined' && result.events.some((e) => e.stage === 'execute' && e.op.startsWith('Index') && e.table === 'd')) bump('rows:inlined:index');
+    }
+  }
+
+  it('inlines and materializes, each to rows, and an inlined query takes an index (plan.md §28.5 Q3)', () => {
+    // Measured with the fixed seed above, over 1,000 sessions (2026-12-03): 414 inlined and 586 materialized; to rows,
+    // 67 and 70 inlined as a subquery in FROM and a WITH query, 24 and 80 materialized by their shape, 96 written
+    // MATERIALIZED; 56 DISTINCT and 99 grouped; 21 inlined queries answered from an index on the derived table's name.
+    const floors = {
+      'all:inlined': 300,
+      'all:materialized': 400,
+      'rows:subquery:inlined': 35,
+      'rows:with:inlined': 35,
+      'rows:subquery:materialized': 12,
+      'rows:with:materialized': 40,
+      'rows:materialized:materialized': 50,
+      'rows:distinct': 25,
+      'rows:grouped': 50,
+      'rows:inlined:index': 10,
+    };
+    for (const [key, floor] of Object.entries(floors)) expect(counts.get(key) ?? 0, `derived tables, ${key}`).toBeGreaterThan(floor);
+  });
+});

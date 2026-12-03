@@ -113,6 +113,16 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   1,500 random scripts. Read repair brings the lagging replica up to date, and a table runs every R and W on the same
   script with its stale reads and the ticks a read and a write wait. No sloppy quorums or hinted handoff, as the page
   says. The replication lesson gains a step.
+- **Subqueries in `FROM`, and `WITH`** (plan.md §28.5 Q3). `FROM (SELECT …) AS big` and `WITH big AS (SELECT …)` read a
+  query as a table, in `FROM` or a `JOIN`, and a list after the name renames its columns: `WITH n (cid, c) AS (SELECT
+  customerId, COUNT(*) …)`. One that is a single table's rows, filtered, is merged into the query before planning, so
+  `WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3` finds order 3 through the index
+  on `orders.id`, in 4 disk reads. Anything else runs first into a temporary table with no index. So does a `WITH`
+  query read twice or from a subquery, and one written `AS MATERIALIZED`: the same query then scans 30 rows in 8
+  reads, because no outer condition reaches inside. `AS NOT MATERIALIZED` asks for the merge. The trace says which
+  happened and why, before the plan. No `RECURSIVE`, and none in a `UNION`. The SQLite oracle generates both shapes,
+  as a subquery and as a `WITH` query, with and without `MATERIALIZED`. A new challenge,
+  [Through the fence](/challenges/through-the-fence), and two `shop` chips show the difference.
 
 ### Changed
 
