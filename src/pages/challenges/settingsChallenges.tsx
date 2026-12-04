@@ -31,6 +31,7 @@ export type SettingsTool =
   | 'partitioning'
   | 'two-phase-commit'
   | 'raft'
+  | 'replication'
   | 'page'
   | 'hash-index'
   | 'lsm'
@@ -89,6 +90,7 @@ const RULES = [
   { value: 'product-to-join', label: 'product-to-join' },
   { value: 'join-predicate-pushdown', label: 'join-predicate-pushdown' },
   { value: 'join-algorithm-selection', label: 'join-algorithm-selection' },
+  { value: 'bushy-join', label: 'bushy-join' },
   { value: 'index-selection', label: 'index-selection' },
   { value: 'range-index-selection', label: 'range-index-selection' },
   { value: 'index-only-scan', label: 'index-only-scan' },
@@ -548,6 +550,59 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
     ),
   },
   {
+    id: 'lose-what-was-acknowledged',
+    title: 'Lose what was acknowledged',
+    group: 'transactions',
+    tool: 'replication',
+    brief: (
+      <>
+        A leader, N0, and three followers; the client writes {code('x')} every six ticks from tick 11, and the leader ships
+        its log every two. Choose when a write is acknowledged and one thing that goes wrong, so that the cluster loses{' '}
+        <strong>at least two writes the client was told were done</strong>.
+      </>
+    ),
+    hint: (
+      <>
+        A crashed leader stops taking writes, so it can catch at most the one it has not shipped yet. Which failure leaves
+        the leader running — and sure it is still the leader — while the others pick a new one?
+      </>
+    ),
+    needs: 'two or more acknowledged writes that no node holds at the end',
+    controls: [
+      {
+        kind: 'select',
+        key: 'mode',
+        label: 'Acknowledge a write',
+        options: [
+          { value: 'async', label: 'asynchronously: when the leader has it' },
+          { value: 'semi-sync', label: 'semi-synchronously: when one follower has it too' },
+          { value: 'sync', label: 'synchronously: when every follower has it' },
+        ],
+      },
+      {
+        kind: 'select',
+        key: 'failure',
+        label: 'What goes wrong',
+        options: [
+          { value: 'leader-crash', label: 'the leader crashes' },
+          { value: 'leader-cut', label: 'the leader is cut off from the others' },
+          { value: 'follower-crash', label: 'follower N2 crashes' },
+          { value: 'follower-cut', label: 'follower N2 is cut off' },
+        ],
+      },
+      { kind: 'number', key: 'from', label: 'From tick', min: 1, max: 110 },
+      { kind: 'number', key: 'to', label: 'Until tick', min: 1, max: 110, note: 'at least one after the start' },
+    ],
+    starter: { mode: 'async', failure: 'leader-crash', from: '42', to: '75' },
+    misconception: (
+      <>
+        A write the database acknowledged is safe. Acknowledged asynchronously, it is only on the leader — and a leader cut
+        off from its followers does not know it has been replaced, so it goes on acknowledging writes no other node will
+        ever have. Waiting for a follower before saying yes is what makes the acknowledgement mean something.
+      </>
+    ),
+  },
+  {
     id: 'tightest-page',
     title: 'Find the smallest page that holds the rows',
     group: 'storage',
@@ -945,7 +1000,7 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
     tool: 'planner',
     brief: (
       <>
-        The planner has eight rewrite rules, all on. For {code('SELECT name, email FROM users WHERE id = 5 AND age > 30')}{' '}
+        The planner has nine rewrite rules, all on. For {code('SELECT name, email FROM users WHERE id = 5 AND age > 30')}{' '}
         the result is an {code('IndexScan')}. Switch rules off until <strong>at most two remain</strong> and the plan is
         still an {code('IndexScan')}.
       </>
@@ -960,7 +1015,7 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
     controls: [{ kind: 'checks', key: 'rules', label: 'Rules that are on', options: RULES }],
     starter: {
       rules:
-        'constant-folding,predicate-pushdown,product-to-join,join-predicate-pushdown,join-algorithm-selection,index-selection,range-index-selection,index-only-scan',
+        'constant-folding,predicate-pushdown,product-to-join,join-predicate-pushdown,join-algorithm-selection,bushy-join,index-selection,range-index-selection,index-only-scan',
     },
     misconception: (
       <>

@@ -10,6 +10,7 @@ import { DEMO_INITIAL_KEYS, demoScripts, LATCH_LIMITS, planLatchCrabbing } from 
 import { demoWrites as lsmWrites, LSM_LIMITS, planLsm } from '../../../ui/lsm.ts';
 import { PARALLEL_LIMITS } from '../../../engine/parallel.ts';
 import { PARTITION_LIMITS } from '../../../engine/partitioning.ts';
+import { REPLICATION_LINK_LIMITS } from '../../../ui/replicationLinks.ts';
 import { TPC_LINK_LIMITS } from '../../../ui/tpcLinks.ts';
 import { HISTOGRAM_LIMITS } from '../../../ui/histogramColumns.ts';
 import { layOutPage } from '../../../ui/slottedPage.ts';
@@ -83,15 +84,17 @@ describe('settings challenges', () => {
         'partitioning',
         'planner',
         'raft',
+        'replication',
         'sort',
         'two-phase-commit',
         'vector-index',
       ].sort(),
     );
-    expect(SETTINGS_CHALLENGES.length).toBe(25);
+    expect(SETTINGS_CHALLENGES.length).toBe(26);
     expect(SETTINGS_CHALLENGES.filter((c) => c.group === 'transactions').map((c) => c.id)).toEqual([
       'commit-after-the-wait',
       'lost-in-the-minority',
+      'lose-what-was-acknowledged',
       'same-level-different-promise',
     ]);
   });
@@ -160,6 +163,7 @@ describe('settings challenges', () => {
       'efficiency-floor': { workers: [PARALLEL_LIMITS.minWorkers, PARALLEL_LIMITS.maxWorkers] },
       'grow-without-churn': { virtual: [PARTITION_LIMITS.minVirtual, PARTITION_LIMITS.maxVirtual] },
       'commit-after-the-wait': { recover: [0, TPC_LINK_LIMITS.maxRecover] },
+      'lose-what-was-acknowledged': { from: [1, REPLICATION_LINK_LIMITS.maxTick], to: [1, REPLICATION_LINK_LIMITS.maxTick] },
     };
     for (const c of SETTINGS_CHALLENGES) {
       const want = ranges[c.id] ?? {};
@@ -225,6 +229,8 @@ describe('settings challenges', () => {
     ['commit-after-the-wait', { crash: 'after-first-commit', recover: 12 }],
     ['lost-in-the-minority', { side: '12', window: 'middle' }],
     ['lost-in-the-minority', { side: '345', window: 'middle' }],
+    ['lose-what-was-acknowledged', { mode: 'async', failure: 'leader-cut', from: 40, to: 75 }],
+    ['lose-what-was-acknowledged', { mode: 'async', failure: 'leader-cut', from: 20, to: 60 }],
     ['join-in-place', { orders: 'hash-id', payments: 'hash-orderId' }],
     ['join-in-place', { orders: 'consistent-id', payments: 'consistent-orderId' }],
     ['tightest-page', { page: 0, bytes: 202 }],
@@ -291,6 +297,11 @@ describe('settings challenges', () => {
       ['grow-without-churn', 'hash: 2,399 rows move', {}],
       ['commit-after-the-wait', 'a crash before the decision: presumed abort', {}],
       ['lost-in-the-minority', 'a follower cut off: the leader keeps its majority', {}],
+      ['lose-what-was-acknowledged', 'a crashed leader loses only the write it had not shipped', {}],
+      ['lose-what-was-acknowledged', 'the leader cut off, but waiting for a follower', { mode: 'semi-sync', failure: 'leader-cut', from: 40, to: 75 }],
+      ['lose-what-was-acknowledged', 'the leader cut off, waiting for every follower', { mode: 'sync', failure: 'leader-cut', from: 40, to: 75 }],
+      ['lose-what-was-acknowledged', 'a follower cut off: no failover', { failure: 'follower-cut', from: 40, to: 75 }],
+      ['lose-what-was-acknowledged', 'cut off too briefly for a failover', { failure: 'leader-cut', from: 40, to: 48 }],
       ['join-in-place', 'payments by their own id', {}],
       ['join-in-place', 'ranges on both: they never line up', { orders: 'range-id', payments: 'range-orderId' }],
       ['join-in-place', 'the right key, different schemes', { orders: 'hash-id', payments: 'consistent-orderId' }],

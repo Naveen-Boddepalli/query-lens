@@ -12,6 +12,7 @@ import {
 } from '../../engine/index.ts';
 import type { ASTNode, Database, DatasetId, EngineOptions, RunResult, StepEvent } from '../../engine/index.ts';
 import { sandboxHref } from '../learn/sandboxScenarios.ts';
+import { estimateOf, PAIR_QUERIES } from '../../ui/pairStatistics.ts';
 
 /**
  * plan.md §22.4/§23.1: goal-shaped puzzles with a client-side check. Each
@@ -168,6 +169,11 @@ const personOf = (row: Record<string, unknown>): string | null => {
 };
 
 /** The longest source the Parser sandbox takes from its link. */
+/** How many orders each `shop` customer placed (plan.md §28.5 Q4's challenge) — three placed none. */
+const ORDERS_PLACED: Readonly<Record<string, number>> = {
+  alice: 7, bruno: 5, carmen: 5, dmitri: 0, esme: 4, farid: 4, greta: 4, hugo: 3, ines: 0, jonas: 3, keiko: 3, lars: 0,
+};
+
 const PARSER_SOURCE_LIMIT = 2000;
 
 /** A small table with a NULL in it, for the NULL-semantics challenges. */
@@ -1016,6 +1022,91 @@ export const CHALLENGES: Challenge[] = [
     ),
   },
   {
+    // plan.md §28.5 Q3, on the `shop` preset: a WITH query merged into its query, or run first behind a fence.
+    id: 'through-the-fence',
+    title: 'Through the fence',
+    difficulty: 'Intermediate',
+    category: 'Query Planning',
+    requirements: ['Execute without error', 'Keep the WITH query big', 'Find order 3 through the index on orders.id'],
+    brief: (
+      <>
+        This <code className="font-mono">WITH</code> query is written <code className="font-mono">AS MATERIALIZED</code>,
+        so it runs first, into thirty rows, and <code className="font-mono">id = 3</code> filters them in a full scan.
+        Return the same row from <code className="font-mono">big</code> — but let the planner find it through the index on{' '}
+        <code className="font-mono">orders.id</code>.
+      </>
+    ),
+    hint: (
+      <>
+        A <code className="font-mono">WITH</code> query read once is merged into the query that reads it, unless{' '}
+        <code className="font-mono">MATERIALIZED</code> says to run it first. Merged, <code className="font-mono">id = 3</code>{' '}
+        reaches the scan of <code className="font-mono">orders</code> — and its index.
+      </>
+    ),
+    starter: 'WITH big AS MATERIALIZED (\n  SELECT * FROM orders WHERE qty > 1\n)\nSELECT *\nFROM big\nWHERE id = 3;',
+    dataset: 'shop',
+    // Order 3 alone, read from `big`, merged into the query and found through an index.
+    check: (r) => {
+      if (r.error || r.rows.length !== 1 || r.rows[0]!['id'] !== 3) return false;
+      const merged = r.events.some((e) => e.stage === 'parse' && e.label.startsWith('`big` is inlined'));
+      const indexed = r.events.some((e) => e.stage === 'execute' && e.op.startsWith('Index') && e.table === 'big');
+      return merged && indexed;
+    },
+    misconception: (
+      <>
+        A <code className="font-mono">WITH</code> query is only a name for a subquery, so it never changes the plan.
+        Written <code className="font-mono">MATERIALIZED</code> — and in PostgreSQL before version 12, always — it is a
+        fence: it runs first, on its own, and no condition outside it reaches inside, so the index goes unused. Merged
+        into the query, the planner sees <code className="font-mono">qty &gt; 1 AND id = 3</code> on one scan of{' '}
+        <code className="font-mono">orders</code>.
+      </>
+    ),
+  },
+  {
+    // plan.md §28.5 Q4, on the `shop` preset: a count over no rows is 0 — what decorrelating a COUNT has to keep.
+    id: 'zero-not-one',
+    title: 'Zero, not one',
+    difficulty: 'Intermediate',
+    category: 'Query Planning',
+    requirements: ['Execute without error', 'Every customer, twelve rows', 'Count 0 orders for dmitri, ines and lars'],
+    brief: (
+      <>
+        Each customer and how many orders they placed. The starter joins every customer to their orders and counts —
+        and says dmitri, ines and lars placed one each, when they placed none. Return all twelve customers, with{' '}
+        <strong>0</strong> for those three.
+      </>
+    ),
+    hint: (
+      <>
+        A subquery can count one customer&rsquo;s orders and read the customer from the outer query —{' '}
+        <code className="font-mono">(SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)</code> — and over no rows a
+        COUNT is 0. Or keep the join and count a column of <code className="font-mono">orders</code>, which the padded
+        row has as NULL.
+      </>
+    ),
+    starter: 'SELECT c.name, COUNT(*)\nFROM customers c\nLEFT JOIN orders o ON o.customerId = c.id\nGROUP BY c.name;',
+    dataset: 'shop',
+    // Twelve rows, each a customer's name beside the number of orders they placed.
+    check: (r) => {
+      if (r.error || r.rows.length !== 12) return false;
+      return r.rows.every((row) => {
+        const vals = Object.values(row);
+        const name = vals.find((v) => typeof v === 'string');
+        const count = vals.find((v) => typeof v === 'number');
+        return typeof name === 'string' && ORDERS_PLACED[name] === count;
+      });
+    },
+    misconception: (
+      <>
+        <code className="font-mono">COUNT(*)</code> over a <code className="font-mono">LEFT JOIN</code> counts each
+        customer&rsquo;s orders. It counts rows, and a customer with no orders still has one: the row the join pads with
+        NULL. A planner that unnests <code className="font-mono">(SELECT COUNT(*) …)</code> into a join meets the same
+        trap from the other side — a customer with no group comes out NULL instead of 0, the COUNT bug — and has to fill
+        the 0 back in.
+      </>
+    ),
+  },
+  {
     id: 'and-before-or',
     title: 'Where the AND lands',
     difficulty: 'Intermediate',
@@ -1101,6 +1192,55 @@ export const CHALLENGES: Challenge[] = [
         The grammar diagram is what the parser can <em>read</em>, not what the query <em>means</em>. A query can be
         perfectly well-formed and still be refused — a column that is not grouped has no one value per group — and the
         message says which rule said no.
+      </>
+    ),
+  },
+  {
+    // plan.md §28.5 Q1: extended statistics.
+    id: 'two-columns-together',
+    title: 'Two columns that move together',
+    difficulty: 'Intermediate',
+    category: 'Query Planning',
+    requirements: [
+      'Write a CREATE STATISTICS statement on employees',
+      'Bring the planner’s estimate for department AND office within 1.5× of the real count',
+    ],
+    brief: (
+      <>
+        On <code className="font-mono">employees</code>, every department sits in one office, so{' '}
+        <code className="font-mono">department = &apos;engineering&apos; AND office = &apos;building-1&apos;</code> finds
+        10 rows. The planner multiplies 1/25 by 1/25 and expects none: 11.0×. Write the{' '}
+        <code className="font-mono">CREATE STATISTICS</code> that tells it the two columns move together, so that the
+        same <code className="font-mono">EXPLAIN ANALYZE</code> afterwards is within <strong>1.5×</strong>.
+      </>
+    ),
+    hint: (
+      <>
+        A statistics object has kinds. <code className="font-mono">ndistinct</code> counts the distinct pairs, which a{' '}
+        <code className="font-mono">GROUP BY</code> of both needs; an <code className="font-mono">AND</code> of two
+        equalities needs to know how far one column fixes the other — the{' '}
+        <code className="font-mono">dependencies</code> kind. Leave the kinds out and you get both.
+      </>
+    ),
+    starter: 'CREATE STATISTICS dept_office (ndistinct) ON department, office FROM employees;',
+    dataset: 'employees',
+    check: (r) => {
+      if (r.error || !r.statistics) return false;
+      const db = DATASETS.employees.make();
+      const table = db.tables[r.statistics.table];
+      if (!table) return false;
+      table.statistics = [r.statistics.definition];
+      const query = PAIR_QUERIES.find((q) => q.id === 'and')!;
+      const actual = runQuery(query.sql, db).rows.length;
+      return estimateOf(query.sql, db, actual).qError <= 1.5;
+    },
+    misconception: (
+      <>
+        &ldquo;Statistics on both columns&rdquo; is not one thing. The pair&rsquo;s distinct count fixes the estimate of
+        how many groups there are and leaves an <code className="font-mono">AND</code> of the two exactly where it was;
+        the functional dependency does the opposite. PostgreSQL builds what the kinds name and nothing else, and so does
+        QueryLens. Even the dependency only knows the columns go together, not which values do: it still expects ten
+        rows for an office the department never uses.
       </>
     ),
   },

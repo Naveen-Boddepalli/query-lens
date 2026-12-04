@@ -19,7 +19,10 @@ import { columnsOfIndex, indexNameOf, indexSpecsOf, isClusteringIndex, joinIndex
 import { mapChildren, walkExpr } from '../parser/index.ts';
 import { arithmetic, negate } from '../value.ts';
 import type { CompareOp, Expr } from '../parser/index.ts';
-import { conjoin, conjuncts, equalityOn, exprToSql, formatRangeBounds, lookupText, rangeOn } from './plan.ts';
+import { childOf, conjoin, conjuncts, equalityOn, exprToSql, formatRangeBounds, joinsIn, lookupText, rangeOn } from './plan.ts';
+import { isLeftDeep, searchJoinShapes, treeText } from './joinShapes.ts';
+import type { JoinTree } from './joinShapes.ts';
+import type { JoinOrderEdge, JoinOrderNode } from './joinOrder.ts';
 import type { Plan, RangeBound } from './plan.ts';
 import { boundedRangeSelectivity, ndistinct, rootEstimate } from './cost.ts';
 
@@ -659,6 +662,100 @@ const joinAlgorithmSelection: Rule = (input, table, rowsPerPage, otherTables) =>
   };
 };
 
+type JoinNode = Extract<Plan, { op: 'Join' }>;
+
+/** `plan` with the join chain beneath its `Project` (and any `Sort`, aggregate or `Filter`) replaced by `f`'s answer. */
+function replaceJoinChain(plan: Plan, f: (chain: JoinNode) => Plan | null): Plan | null {
+  if (plan.op === 'Join') return f(plan);
+  const child = childOf(plan);
+  if (!child) return null;
+  const next = replaceJoinChain(child, f);
+  return next === null ? null : ({ ...plan, child: next } as Plan);
+}
+
+/**
+ * A bushy join tree for a left-deep chain (plan.md §28.5 I4), when T4's bushy search (`joinShapes.ts`) prices one
+ * cheaper than every left-deep plan of the same tables. Only a chain of plain inner nested-loop joins over stored
+ * tables, three or more — exactly the plans that search prices: nested loops, each table's whole heap, System R's
+ * one size per set of tables. Under any other algorithm the chain stays as it is.
+ *
+ * The search's tree is built as it was priced: a join whose inner side is a single table rescans that table, as
+ * every left-deep join does; one whose inner side is a join reads it through a `Materialize`, computed once and
+ * written to pages of its own. The search is asked for connected plans only, so each join's `ON` is the one predicate
+ * of the chain that crosses it — the graph is a spanning tree, and a split into two connected parts has exactly one.
+ * The runner-up named is the cheapest left-deep plan with no cross product, the best the chain could run as it is.
+ */
+const bushyJoin: Rule = (input, table, rowsPerPage, otherTables) => {
+  const tableNamed = (name: string): Table => (name === table.name ? table : otherTables[name]!);
+  let rewrite: { plan: Plan; changed: Plan[]; label: string; whyNot: WhyNot } | null = null;
+
+  const root = replaceJoinChain(input, (chain) => {
+    const joins = joinsIn(chain);
+    if (joins.length < 2) return null;
+    if (!joins.every((j) => j.joinType === undefined && j.algorithm === 'nested-loop' && j.right.op === 'SeqScan')) return null;
+    let first: Plan = chain;
+    while (first.op === 'Join') first = first.left;
+    if (first.op !== 'SeqScan') return null;
+
+    const leaves = new Map<string, Plan>([[first.table, first], ...joins.map((j) => [j.rightTable, j.right] as [string, Plan])]);
+    const names = [...leaves.keys()];
+    const nodes: JoinOrderNode[] = names.map((name) => {
+      const rows = tableNamed(name).rows.length;
+      return { name, rows, pages: Math.max(1, Math.ceil(rows / rowsPerPage)) };
+    });
+    const edges: JoinOrderEdge[] = joins.map((j) => ({
+      a: j.leftTable,
+      aColumn: j.leftColumn,
+      aNdistinct: ndistinct(tableNamed(j.leftTable), j.leftColumn),
+      b: j.rightTable,
+      bColumn: j.rightColumn,
+      bNdistinct: ndistinct(tableNamed(j.rightTable), j.rightColumn),
+    }));
+    // Only plans the engine can run: each join on one of the chain's predicates, never a cross product.
+    const search = searchJoinShapes(nodes, edges, rowsPerPage, { connectedOnly: true });
+    const best = search.bushy.get(search.fullMask)!;
+    const leftDeep = search.leftDeep.get(search.fullMask)!;
+    if (isLeftDeep(best.tree) || best.pages >= leftDeep.pages) return null;
+
+    const changed: Plan[] = [];
+    const build = (tree: JoinTree): { plan: Plan; tables: Set<string> } | null => {
+      if (tree.kind === 'scan') return { plan: leaves.get(tree.table)!, tables: new Set([tree.table]) };
+      const outer = build(tree.outer);
+      const inner = build(tree.inner);
+      if (!outer || !inner) return null;
+      const crossing = edges.filter((e) => (outer.tables.has(e.a) && inner.tables.has(e.b)) || (outer.tables.has(e.b) && inner.tables.has(e.a)));
+      if (crossing.length !== 1) return null;
+      const e = crossing[0]!;
+      const [l, r] = outer.tables.has(e.a) ? [{ t: e.a, c: e.aColumn }, { t: e.b, c: e.bColumn }] : [{ t: e.b, c: e.bColumn }, { t: e.a, c: e.aColumn }];
+      const right: Plan = tree.inner.kind === 'scan' ? inner.plan : { op: 'Materialize', child: inner.plan };
+      if (right !== inner.plan) changed.push(right);
+      const plan: Plan = { op: 'Join', algorithm: 'nested-loop', left: outer.plan, right, leftTable: l.t, rightTable: r.t, leftColumn: l.c, rightColumn: r.c };
+      changed.push(plan);
+      return { plan, tables: new Set([...outer.tables, ...inner.tables]) };
+    };
+    const built = build(best.tree);
+    if (!built) return null;
+
+    const materialized = changed.filter((p) => p.op === 'Materialize').length;
+    rewrite = {
+      plan: built.plan,
+      changed,
+      label: `The cheapest plan for these ${String(names.length)} tables is bushy: \`${treeText(best.tree)}\`, an estimated ${String(best.pages)} pages against the best left-deep plan’s ${String(leftDeep.pages)} (\`${treeText(leftDeep.tree)}\`). ${
+        materialized === 1 ? 'One join’s inner side is itself a join, so it' : `${String(materialized)} joins’ inner sides are themselves joins, so each`
+      } runs once through a Materialize, its rows written to pages of their own and rescanned from there instead of joined again. Priced as the bushy search prices it: nested loops, one size per set of tables (/tools/join-order).`,
+      whyNot: {
+        chosen: { label: `bushy: ${treeText(best.tree)}`, estPages: best.pages },
+        runnerUp: { label: `left-deep: ${treeText(leftDeep.tree)}`, estPages: leftDeep.pages },
+      },
+    };
+    return built.plan;
+  });
+
+  if (!root || !rewrite) return null;
+  const { changed, label, whyNot } = rewrite as { plan: Plan; changed: Plan[]; label: string; whyNot: WhyNot };
+  return { rule: 'bushy-join', label, plan: root, changed: new Set(changed), whyNot };
+};
+
 /**
  * One index the predicate can enter by equality, and how far: `matched` is the run of the index's *leading* columns
  * that each have an equality conjunct — the leftmost prefix — and `fraction` how much of the table that run selects.
@@ -1090,6 +1187,7 @@ const RULES: { name: string; apply: Rule }[] = [
   { name: 'product-to-join', apply: productToJoin },
   { name: 'join-predicate-pushdown', apply: joinPredicatePushdown },
   { name: 'join-algorithm-selection', apply: joinAlgorithmSelection },
+  { name: 'bushy-join', apply: bushyJoin },
   { name: 'index-selection', apply: indexSelection },
   { name: 'range-index-selection', apply: rangeIndexSelection },
   { name: 'index-only-scan', apply: indexOnlyScan },

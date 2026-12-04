@@ -174,23 +174,15 @@ function finish(fn: AggregateFn, p: Partial, rows: number, column: string | null
   return fn === 'MIN' ? p.min : p.max;
 }
 
-/**
- * Runs `sql` — a scan, a filter and an aggregate — over `db`'s table with *N* workers, and returns the timeline and
- * the merged answer. An error names what the parallel run cannot take.
- */
-export function runParallel(sql: string, db: Database, options: ParallelOptions): ParallelResult | ParallelError {
-  const shape = shapeOf(sql, db);
-  if (typeof shape === 'string') return { ok: false, error: shape };
+/** Clamps a worker count and returns each worker's speed, as every parallel run reads them. */
+export function workersOf(options: Pick<ParallelOptions, 'workers' | 'speeds'>): { n: number; speed: (w: number) => number } {
   const n = Math.max(PARALLEL_LIMITS.minWorkers, Math.min(PARALLEL_LIMITS.maxWorkers, Math.floor(options.workers)));
   const speed = (w: number) => Math.max(PARALLEL_LIMITS.minSpeed, Math.min(PARALLEL_LIMITS.maxSpeed, Math.floor(options.speeds[w] ?? 1)));
-  const heap = buildHeap(db.tables[shape.table]!, options.rowsPerPage);
-  const pages = heap.pages.length;
-  const passing = heap.pages.map((page) => page.rows.filter((row) => passes(shape.where, row)));
-  const pageWork = passing.map((rows) => 1 + rows.length);
-  const homeSize = Math.max(1, Math.ceil(pages / n));
-  const homeOf = (page: number) => Math.min(n - 1, Math.floor(page / homeSize));
+  return { n, speed };
+}
 
-  // The morsels: N equal ranges for a static dispatch, runs of `morselPages` pages otherwise.
+/** The morsels: N equal ranges for a static dispatch, runs of `morselPages` pages otherwise; `pageWork` prices each page. */
+export function cutMorsels(pages: number, options: Pick<ParallelOptions, 'dispatch' | 'morselPages'>, homeSize: number, pageWork: (page: number) => number): Morsel[] {
   const ranges: [number, number][] = [];
   if (options.dispatch === 'static') {
     for (let first = 0; first < pages; first += homeSize) ranges.push([first, Math.min(pages, first + homeSize) - 1]);
@@ -198,17 +190,31 @@ export function runParallel(sql: string, db: Database, options: ParallelOptions)
     const size = Math.max(PARALLEL_LIMITS.minMorselPages, Math.min(PARALLEL_LIMITS.maxMorselPages, Math.floor(options.morselPages)));
     for (let first = 0; first < pages; first += size) ranges.push([first, Math.min(pages, first + size) - 1]);
   }
-  const morsels: Morsel[] = ranges.map(([firstPage, lastPage], id) => {
+  return ranges.map(([firstPage, lastPage], id) => {
     let work = 0;
-    for (let p = firstPage; p <= lastPage; p++) work += pageWork[p]!;
+    for (let p = firstPage; p <= lastPage; p++) work += pageWork(p);
     return { id, firstPage, lastPage, work };
   });
+}
 
+/**
+ * The dispatcher (plan.md §27.5 P1), shared by every morsel-driven run: hands `morsels` to `n` workers under
+ * `dispatch`, the worker free soonest going next, and returns when each ran what. `passing[p]` is page `p`'s rows that
+ * pass the filter; a page whose home is another worker costs a second tick.
+ */
+export function scheduleMorsels(
+  morsels: readonly Morsel[],
+  passing: readonly (readonly Row[])[],
+  n: number,
+  dispatch: Dispatch,
+  speed: (w: number) => number,
+  homeOf: (page: number) => number,
+): { runs: MorselRun[]; busy: number[]; free: number[]; steals: number } {
   // Who may take what: one queue for a shared dispatch; for the other two, a queue per worker of the morsels that
   // start in its home range.
   const queues: number[][] = Array.from({ length: n }, () => []);
   const shared: number[] = [];
-  if (options.dispatch === 'shared') shared.push(...morsels.map((m) => m.id));
+  if (dispatch === 'shared') shared.push(...morsels.map((m) => m.id));
   else morsels.forEach((m) => queues[homeOf(m.firstPage)]!.push(m.id));
 
   const free = Array.from({ length: n }, () => 0);
@@ -224,10 +230,10 @@ export function runParallel(sql: string, db: Database, options: ParallelOptions)
     let id: number | undefined;
     let cost = 1;
     let stolenFrom: number | undefined;
-    if (options.dispatch === 'shared') id = shared.shift();
+    if (dispatch === 'shared') id = shared.shift();
     else {
       id = queues[w]!.shift();
-      if (id === undefined && options.dispatch === 'stealing') {
+      if (id === undefined && dispatch === 'stealing') {
         let victim = -1;
         for (let k = 0; k < n; k++) if (queues[k]!.length > 0 && (victim < 0 || queues[k]!.length > queues[victim]!.length)) victim = k;
         if (victim >= 0) {
@@ -238,7 +244,7 @@ export function runParallel(sql: string, db: Database, options: ParallelOptions)
         }
       }
       // A static dispatch hands each worker its range at the start: there is nothing to take.
-      if (options.dispatch === 'static') cost = 0;
+      if (dispatch === 'static') cost = 0;
     }
     if (id === undefined) {
       done[w] = true;
@@ -258,6 +264,26 @@ export function runParallel(sql: string, db: Database, options: ParallelOptions)
     busy[w]! += end - taken;
     free[w] = end;
   }
+  return { runs, busy, free, steals };
+}
+
+/**
+ * Runs `sql` — a scan, a filter and an aggregate — over `db`'s table with *N* workers, and returns the timeline and
+ * the merged answer. An error names what the parallel run cannot take.
+ */
+export function runParallel(sql: string, db: Database, options: ParallelOptions): ParallelResult | ParallelError {
+  const shape = shapeOf(sql, db);
+  if (typeof shape === 'string') return { ok: false, error: shape };
+  const { n, speed } = workersOf(options);
+  const heap = buildHeap(db.tables[shape.table]!, options.rowsPerPage);
+  const pages = heap.pages.length;
+  const passing = heap.pages.map((page) => page.rows.filter((row) => passes(shape.where, row)));
+  const pageWork = passing.map((rows) => 1 + rows.length);
+  const homeSize = Math.max(1, Math.ceil(pages / n));
+  const homeOf = (page: number) => Math.min(n - 1, Math.floor(page / homeSize));
+
+  const morsels = cutMorsels(pages, options, homeSize, (p) => pageWork[p]!);
+  const { runs, busy, free, steals } = scheduleMorsels(morsels, passing, n, options.dispatch, speed, homeOf);
 
   // Each worker's partial result, from the pages it ran.
   const aggregates = shape.outputs.filter((o): o is Extract<Shape['outputs'][number], { kind: 'aggregate' }> => o.kind === 'aggregate');

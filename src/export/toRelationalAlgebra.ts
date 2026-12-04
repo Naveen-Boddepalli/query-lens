@@ -32,13 +32,21 @@ const isScanSelection = (ra: RaInfo): boolean => ra.symbol === 'σ' && ra.rel !=
 const BINARY: ReadonlySet<RaInfo['symbol']> = new Set(['⋈', '⟕', '⟖', '⟗', '×', '⋉', '▷', '∪', '∩', '−']);
 const isJoin = (ra: RaInfo | undefined): boolean => ra !== undefined && BINARY.has(ra.symbol);
 
+/**
+ * The node the algebra sees: a physical node with no meaning of its own — a `Materialize` (plan.md §28.5 I4), which
+ * only keeps its child's rows — is read straight through to that child.
+ */
+const through = (node: PlanNode): PlanNode => (node.ra === undefined && node.children?.length === 1 ? through(node.children[0]!) : node);
+const joinedSide = (n: PlanNode): boolean => isJoin(through(n).ra);
+
 /** `σ_{p}` — the operator and its subscript, without its argument. */
 function head(ra: RaInfo): string {
   return ra.sub === undefined ? ra.symbol : `${ra.symbol}_{${ra.sub}}`;
 }
 
 /** The whole expression on one line. */
-function inline(node: PlanNode): string {
+function inline(shown: PlanNode): string {
+  const node = through(shown);
   const ra = node.ra;
   if (!ra) return node.label;
   if (ra.symbol === 'rel') return relation(ra);
@@ -46,7 +54,7 @@ function inline(node: PlanNode): string {
 
   const [first, second] = node.children ?? [];
   if (isJoin(ra) && first && second) {
-    const side = (n: PlanNode): string => (isJoin(n.ra) ? `(${inline(n)})` : inline(n));
+    const side = (n: PlanNode): string => (joinedSide(n) ? `(${inline(n)})` : inline(n));
     return `${side(first)} ${head(ra)} ${side(second)}`;
   }
   if (!first) return head(ra);
@@ -56,7 +64,8 @@ function inline(node: PlanNode): string {
 }
 
 /** Break an expression across lines once it is wider than `width`, one operator per level. */
-function pretty(node: PlanNode, indent: string, width: number): string {
+function pretty(shown: PlanNode, indent: string, width: number): string {
+  const node = through(shown);
   const flat = inline(node);
   if (indent.length + flat.length <= width) return flat;
 
@@ -133,7 +142,8 @@ const latexRel = (name: string): string => `\\text{${latexText(name)}}`;
 const latexRelation = (ra: RaInfo): string =>
   ra.source === undefined ? latexRel(ra.rel ?? '') : `\\rho_{${latexRel(ra.rel ?? '')}}\\left(${latexRel(ra.source)}\\right)`;
 
-function latexInline(node: PlanNode): string {
+function latexInline(shown: PlanNode): string {
+  const node = through(shown);
   const ra = node.ra;
   if (!ra) return `\\text{${latexText(node.label)}}`;
   if (ra.symbol === 'rel') return latexRelation(ra);
@@ -141,7 +151,7 @@ function latexInline(node: PlanNode): string {
 
   const [first, second] = node.children ?? [];
   if (isJoin(ra) && first && second) {
-    const side = (n: PlanNode): string => (isJoin(n.ra) ? `(${latexInline(n)})` : latexInline(n));
+    const side = (n: PlanNode): string => (joinedSide(n) ? `(${latexInline(n)})` : latexInline(n));
     return `${side(first)} ${latexHead(ra)} ${side(second)}`;
   }
   if (!first) return latexHead(ra);

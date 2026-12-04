@@ -31,8 +31,9 @@ export function StepList({ steps }: { steps: ScheduleStepResult[] }) {
               <p className="mt-1 text-label text-ink-dim">{step.rows.length} rows, including {step.rows.slice(0, 2).map((r) => JSON.stringify(r)).join(' ')}</p>
             )}
             <ul className="mt-1 space-y-0.5 text-label text-ink-dim">
-              {step.notes.map((n) => (
-                <li key={n}>{n}</li>
+              {step.notes.map((n, i) => (
+                // By position: two notes of one step can read the same.
+                <li key={i}>{n}</li>
               ))}
             </ul>
           </li>

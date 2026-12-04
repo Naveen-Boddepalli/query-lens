@@ -83,10 +83,12 @@ describe('parsing (plan.md §27.5 S6)', () => {
     }
   });
 
-  it('a qualified reference to the outer query is told it is correlated, and what to use instead', () => {
-    const out = parseStatement('SELECT name FROM customers WHERE id = (SELECT customerId FROM orders WHERE customerId = customers.id)');
+  it('a qualified reference to the outer query makes it correlated (plan.md §28.5 Q4) — except where it cannot be', () => {
+    expect(parseStatement('SELECT name FROM customers WHERE id = (SELECT customerId FROM orders WHERE customerId = customers.id)').ok).toBe(true);
+    // A subquery that joins qualifies every column with its own tables, so a correlated reference there is refused.
+    const out = parseStatement('SELECT name FROM customers WHERE id = (SELECT o.customerId FROM orders o JOIN products p ON p.id = o.productId WHERE o.customerId = customers.id)');
     expect(!out.ok && out.error.message).toBe('There is no table called `customers` in this query.');
-    expect(!out.ok && out.error.hint).toMatch(/no correlated scalar subqueries; for a per-row test against another table, use EXISTS/);
+    expect(!out.ok && out.error.hint).toMatch(/may read the outer query’s columns in its own WHERE, when it reads one table/);
   });
 });
 
@@ -134,7 +136,7 @@ describe('results (plan.md §27.5 S6)', () => {
   it('an unqualified column the subquery’s table lacks gets the correlation hint', () => {
     const { error } = run("SELECT name FROM customers WHERE id = (SELECT COUNT(*) FROM orders WHERE customerId = city)");
     expect(error?.message).toBe('The subquery used as a value failed: `orders` has no column called `city`.');
-    expect(error?.hint).toMatch(/cannot read the outer query’s columns/);
+    expect(error?.hint).toMatch(/name it with its table .* and the subquery is correlated/);
   });
 
   it('nests: inside another scalar subquery, and inside an IN subquery', () => {

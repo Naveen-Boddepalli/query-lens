@@ -111,6 +111,11 @@ export const DATASET_CATALOGUE: Record<DatasetId, DatasetCatalogueEntry> = {
       { label: 'COUNT(DISTINCT)', sql: 'SELECT COUNT(DISTINCT customerId), COUNT(customerId), COUNT(*)\nFROM orders;' },
       // plan.md §27.5 S6: a subquery as a value, run once before planning.
       { label: 'Above average', sql: 'SELECT name, price\nFROM products\nWHERE price > (SELECT AVG(price) FROM products);' },
+      // plan.md §28.5 Q3: one WITH query, merged into the query so `id = 3` takes the index — then run first, so it cannot.
+      { label: 'WITH, inlined', sql: 'WITH big AS (\n  SELECT * FROM orders WHERE qty > 1\n)\nSELECT *\nFROM big\nWHERE id = 3;' },
+      { label: 'WITH, materialized', sql: 'WITH big AS MATERIALIZED (\n  SELECT * FROM orders WHERE qty > 1\n)\nSELECT *\nFROM big\nWHERE id = 3;' },
+      // plan.md §28.5 Q4: a subquery that reads the outer row, run again for each customer — 0 for the three with none.
+      { label: 'Correlated count', sql: 'SELECT name,\n  (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) AS placed\nFROM customers c;' },
       {
         label: 'Orders per customer',
         sql: 'SELECT customers.name, COUNT(orders.id)\nFROM customers\nLEFT JOIN orders ON customers.id = orders.customerId\nGROUP BY customers.name\nORDER BY COUNT(orders.id) DESC;',

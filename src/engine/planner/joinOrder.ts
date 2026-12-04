@@ -38,6 +38,16 @@
 import type { JoinClause, SelectStatement, TableRef } from '../parser/index.ts';
 import type { Table } from '../types.ts';
 import { ndistinct } from './cost.ts';
+import { subsetRowEstimates } from './joinShapes.ts';
+
+/**
+ * How the search sizes a join (plan.md §28.5 I4). `step` — the default — estimates each join from the table it adds,
+ * as `cost.ts` does, so the same tables may get different sizes in different orders. `subset` gives every set of
+ * tables System R's one size, `joinShapes.ts`'s: the bushy search's, so the two searches then agree on every size.
+ * Measured before it was offered: on the `shop` preset's three-table join it changes the chosen order at the default
+ * page size, so it is an option, never the default.
+ */
+export type JoinOrderEstimate = 'step' | 'subset';
 
 export interface JoinOrderNode {
   name: string;
@@ -100,9 +110,14 @@ const popcount = (mask: number): number => {
  * singleton subset. Capped implicitly by `2^nodes.length` states — teaching-sized graphs only (plan.md's own
  * datasets never approach the twenty-ish tables where this would start to matter).
  */
-export function runJoinOrderDP(nodes: readonly JoinOrderNode[], edges: readonly JoinOrderEdge[]): JoinOrderResult {
+export function runJoinOrderDP(
+  nodes: readonly JoinOrderNode[],
+  edges: readonly JoinOrderEdge[],
+  estimate: JoinOrderEstimate = 'step',
+): JoinOrderResult {
   const n = nodes.length;
   if (n === 0) throw new Error('unreachable: runJoinOrderDP needs at least one table');
+  const subsetRows = estimate === 'subset' ? subsetRowEstimates(nodes, edges) : null;
   const nodeNames = nodes.map((t) => t.name);
   const indexOf = new Map(nodeNames.map((name, i) => [name, i]));
 
@@ -147,7 +162,7 @@ export function runJoinOrderDP(nodes: readonly JoinOrderNode[], edges: readonly 
           const rows = clampRows((prev.rows * t.rows) / Math.max(1, tDistinct));
           if (!viaEdge || rows < viaEdge.rows) viaEdge = { rows };
         }
-        const rows = viaEdge ? viaEdge.rows : clampRows(prev.rows * t.rows);
+        const rows = subsetRows ? subsetRows.get(mask)! : viaEdge ? viaEdge.rows : clampRows(prev.rows * t.rows);
         const pages = prev.pages + prev.rows * t.pages;
         candidates.push({ addedTable: t.name, viaEdge: viaEdge !== null, rows, pages });
       }
@@ -179,8 +194,12 @@ export function costOfOrder(
   nodes: readonly JoinOrderNode[],
   edges: readonly JoinOrderEdge[],
   order: readonly string[],
+  estimate: JoinOrderEstimate = 'step',
 ): { rows: number; pages: number } {
   const byName = new Map(nodes.map((t) => [t.name, t]));
+  const subsetRows = estimate === 'subset' ? subsetRowEstimates(nodes, edges) : null;
+  const bitOf = new Map(nodes.map((t, i) => [t.name, 1 << i]));
+  let mask = bitOf.get(order[0]!) ?? 0;
   const edgeFor = new Map<string, JoinOrderEdge>();
   for (const e of edges) {
     edgeFor.set(`${e.a}-${e.b}`, e);
@@ -202,7 +221,8 @@ export function costOfOrder(
       if (bestRows === null || candidateRows < bestRows) bestRows = candidateRows;
     }
     pages = pages + rows * t.pages;
-    rows = bestRows ?? clampRows(rows * t.rows);
+    mask |= bitOf.get(t.name) ?? 0;
+    rows = subsetRows ? subsetRows.get(mask)! : (bestRows ?? clampRows(rows * t.rows));
     soFar.push(t.name);
   }
   return { rows, pages };
@@ -320,10 +340,11 @@ export function reorderJoinsIfCheaper(
   ast: SelectStatement,
   tables: Record<string, Table>,
   rowsPerPage: number,
+  estimate: JoinOrderEstimate = 'step',
 ): { from: TableRef; joins: JoinClause[] } | null {
   if (!isReorderableChain(ast)) return null;
   const { nodes, edges } = joinGraphFromAst(ast, tables, rowsPerPage);
-  const winner = runJoinOrderDP(nodes, edges).winner;
+  const winner = runJoinOrderDP(nodes, edges, estimate).winner;
   const written = writtenOrderFromAst(ast);
   if (winner.tables.join('\u0000') === written.join('\u0000')) return null;
   return rebuildJoinsForOrder(ast, edges, winner.tables);

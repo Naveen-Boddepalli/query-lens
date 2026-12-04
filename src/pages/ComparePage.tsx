@@ -43,6 +43,7 @@ import {
   segmentedTrack,
 } from '../ui/primitives.ts';
 import { ScrollRegion } from '../ui/ScrollRegion.tsx';
+import { SubqueryCompare } from '../ui/SubqueryCompare.tsx';
 
 /**
  * plan.md §13's comparison view, in four modes:
@@ -71,6 +72,8 @@ import { ScrollRegion } from '../ui/ScrollRegion.tsx';
  *    but pays for it by sorting both first, and the index join probes the
  *    right table's own B+Tree once per left row — which wins only when the
  *    left side is small and the right side big.
+ *  - **correlated subquery: apply vs. unnest** (§28.5 Q4, `ui/SubqueryCompare.tsx`): the subquery run again per outer
+ *    row, against a LEFT JOIN onto its table grouped once — and the naive rewrite's COUNT bug, 0 turned into NULL.
  *  - **B+Tree vs. LSM tree** (§25.4 F1, closing slice): the exact same write
  *    sequence (`/tools/lsm`'s own `demoWrites`) fed to the real engine B+Tree
  *    (`engine/index/btree.ts`, the same code `/tools/btree` drives) and to
@@ -88,8 +91,8 @@ import { ScrollRegion } from '../ui/ScrollRegion.tsx';
  *    measured cost (with the filter) is usually lower.
  */
 
-type Mode = 'policies' | 'index' | 'build' | 'aggregate' | 'join' | 'lsm' | 'vectorize' | 'parallel';
-const MODES: readonly Mode[] = ['policies', 'index', 'build', 'aggregate', 'join', 'lsm', 'vectorize', 'parallel'];
+type Mode = 'policies' | 'index' | 'build' | 'aggregate' | 'join' | 'subquery' | 'lsm' | 'vectorize' | 'parallel';
+const MODES: readonly Mode[] = ['policies', 'index', 'build', 'aggregate', 'join', 'subquery', 'lsm', 'vectorize', 'parallel'];
 
 /** The serial-against-parallel mode (plan.md §27.5 P3) carries the morsel model: fetched only when it is chosen. */
 const ParallelCompare = lazy(() => import('../ui/ParallelCompare.tsx').then((m) => ({ default: m.ParallelCompare })));
@@ -1616,6 +1619,7 @@ const MODE_TABS: readonly { id: Mode; label: string; sublabel: string }[] = [
   { id: 'build', label: 'Index Build', sublabel: 'Index build' },
   { id: 'aggregate', label: 'Aggregation', sublabel: 'Hash aggregate vs. sort aggregate' },
   { id: 'join', label: 'Join Algorithms', sublabel: 'JOIN algorithms' },
+  { id: 'subquery', label: 'Decorrelation', sublabel: 'Apply vs. unnest' },
   { id: 'lsm', label: 'B+Tree vs LSM', sublabel: 'B+Tree vs. LSM tree' },
   { id: 'vectorize', label: 'Vectorization', sublabel: 'Tuple-at-a-time vs. batched' },
   { id: 'parallel', label: 'Parallel Execution', sublabel: 'Serial vs. parallel' },
@@ -1658,6 +1662,8 @@ export function ComparePage() {
         <AggregateCompare />
       ) : mode === 'join' ? (
         <JoinCompare />
+      ) : mode === 'subquery' ? (
+        <SubqueryCompare />
       ) : mode === 'lsm' ? (
         <LsmCompare />
       ) : mode === 'parallel' ? (

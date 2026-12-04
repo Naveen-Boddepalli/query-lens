@@ -60,7 +60,7 @@ export function sortTempPageCount(rowCount: number, rowsPerPage: number, memPage
  * a second rule (negating "NULLs last" gives "NULLs first", Postgres's
  * default there too).
  */
-function compareAsc(a: SqlValue, b: SqlValue): number {
+export function compareAsc(a: SqlValue, b: SqlValue): number {
   if (a === null && b === null) return 0;
   if (a === null) return 1;
   if (b === null) return -1;

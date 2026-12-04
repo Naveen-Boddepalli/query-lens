@@ -10,6 +10,8 @@ import type { ASTNode, Span } from '../types.ts';
 import type { Emit } from '../trace.ts';
 import type {
   AnalyzeStatement,
+  CommonTableExpression,
+  CreateStatisticsStatement,
   CompoundStatement,
   DeleteStatement,
   Expr,
@@ -18,6 +20,7 @@ import type {
   InsertStatement,
   InsertValues,
   LimitClause,
+  LockingClause,
   OrderByClause,
   SelectItem,
   SelectList,
@@ -84,6 +87,26 @@ function groupByNode(groupBy: GroupByClause): ASTNode {
 }
 
 function fromNode(from: TableRef): ASTNode {
+  // A subquery in FROM (plan.md §28.5 Q3): its own SELECT's tree, under the name the query reads it by.
+  if (from.derived) {
+    return {
+      id: 'from',
+      kind: 'From',
+      label: 'FROM',
+      detail: `a subquery, as ${from.name}`,
+      span: from.span,
+      children: [
+        {
+          id: 'from.sub',
+          kind: 'Subquery',
+          label: 'Subquery',
+          detail: `as ${from.name}${from.derived.columnNames ? ` (${from.derived.columnNames.join(', ')})` : ''}`,
+          span: from.span,
+          children: [withIdPrefix(toDisplayTree(from.derived.select), 'from.sub')],
+        },
+      ],
+    };
+  }
   return {
     id: 'from',
     kind: 'From',
@@ -91,6 +114,32 @@ function fromNode(from: TableRef): ASTNode {
     detail: tableRefSql(from),
     span: from.span,
     children: [{ id: 'from.table', kind: 'Table', label: tableRefSql(from), span: from.span }],
+  };
+}
+
+const MATERIALIZED_WORDS = { true: 'AS MATERIALIZED', false: 'AS NOT MATERIALIZED' } as const;
+
+/** `WITH` (plan.md §28.5 Q3): each named query's tree, under its name. */
+function withNode(ctes: readonly CommonTableExpression[]): ASTNode {
+  return {
+    id: 'with',
+    kind: 'With',
+    label: 'WITH',
+    detail: ctes.map((c) => c.name).join(', '),
+    span: { from: ctes[0]!.span.from, to: ctes.at(-1)!.span.to },
+    children: ctes.map((c, i) => {
+      const detail = [c.columnNames ? `(${c.columnNames.join(', ')})` : '', c.materialized === undefined ? '' : MATERIALIZED_WORDS[`${c.materialized}`]]
+        .filter((x) => x !== '')
+        .join(' ');
+      return {
+        id: `with.${String(i)}`,
+        kind: 'Subquery',
+        label: c.name,
+        ...(detail ? { detail } : {}),
+        span: c.span,
+        children: [withIdPrefix(toDisplayTree(c.select), `with.${String(i)}`)],
+      };
+    }),
   };
 }
 
@@ -245,6 +294,10 @@ function limitNode(limit: LimitClause): ASTNode {
   };
 }
 
+function lockNode(lock: LockingClause): ASTNode {
+  return { id: 'lock', kind: 'Locking', label: `FOR ${lock.mode.toUpperCase()}`, span: lock.span };
+}
+
 function intoNode(into: TableRef): ASTNode {
   return {
     id: 'into',
@@ -316,6 +369,7 @@ const ROOT_KIND = {
   INSERT: 'InsertStatement',
   UPDATE: 'UpdateStatement',
   ANALYZE: 'AnalyzeStatement',
+  'CREATE STATISTICS': 'CreateStatisticsStatement',
 } as const;
 
 function root(
@@ -328,12 +382,13 @@ function root(
 
 /** The complete display tree for a parsed statement. */
 export function toDisplayTree(ast: SelectStatement): ASTNode {
-  const children = [selectListNode(ast.select, ast.distinct), fromNode(ast.from)];
+  const children = [...(ast.with ? [withNode(ast.with)] : []), selectListNode(ast.select, ast.distinct), fromNode(ast.from)];
   if (ast.where) children.push(whereNode(ast.where));
   if (ast.groupBy) children.push(groupByNode(ast.groupBy));
   if (ast.having) children.push(havingNode(ast.having));
   if (ast.orderBy) children.push(orderByNode(ast.orderBy));
   if (ast.limit) children.push(limitNode(ast.limit));
+  if (ast.lock) children.push(lockNode(ast.lock));
   return root(children, ast.span);
 }
 
@@ -407,6 +462,15 @@ export function emitCompoundParseEvents(emit: Emit, ast: CompoundStatement): voi
 export function emitParseEvents(emit: Emit, ast: SelectStatement): void {
   const children: ASTNode[] = [];
 
+  if (ast.with) {
+    children.push(withNode(ast.with));
+    const names = ast.with.map((c) => `\`${c.name}\``).join(', ');
+    emit(
+      `Read the WITH clause: ${ast.with.length === 1 ? `a named query, ${names}` : `${String(ast.with.length)} named queries, ${names}`} — each a SELECT the query below can read as a table, and each may read the ones before it.`,
+      { stage: 'parse', ast: root([...children], ast.span), span: children[0]!.span! },
+    );
+  }
+
   const selectList = selectListNode(ast.select, ast.distinct);
   children.push(selectList);
   emit(
@@ -417,7 +481,7 @@ export function emitParseEvents(emit: Emit, ast: SelectStatement): void {
   );
 
   children.push(fromNode(ast.from));
-  emit(`Read the FROM clause: the query reads the \`${ast.from.name}\` table.`, {
+  emit(ast.from.derived ? `Read the FROM clause: the query reads a subquery, under the name \`${ast.from.name}\`.` : `Read the FROM clause: the query reads the \`${ast.from.name}\` table.`, {
     stage: 'parse',
     ast: root([...children], ast.span),
     span: ast.from.span,
@@ -466,6 +530,14 @@ export function emitParseEvents(emit: Emit, ast: SelectStatement): void {
         ? `Read the LIMIT clause: cap the result at ${ast.limit.value}.`
         : `Read the LIMIT clause: skip the first ${ast.limit.offset} rows, then cap the result at ${ast.limit.value}.`,
       { stage: 'parse', ast: root([...children], ast.span), span: ast.limit.span },
+    );
+  }
+
+  if (ast.lock) {
+    children.push(lockNode(ast.lock));
+    emit(
+      `Read FOR ${ast.lock.mode.toUpperCase()}: a locking read, which takes ${ast.lock.mode === 'update' ? 'an exclusive' : 'a shared'} lock on each row it reads. With no other session running there is no one to lock out, so here it reads as a plain SELECT.`,
+      { stage: 'parse', ast: root([...children], ast.span), span: ast.lock.span },
     );
   }
 
@@ -580,6 +652,33 @@ export function emitUpdateParseEvents(emit: Emit, ast: UpdateStatement): void {
   const tree = root([...children], ast.span, 'UPDATE');
   emit(
     `Parsing is done: ${countNodes(tree)} AST nodes and no data touched. The planner turns the WHERE clause into a plan next — the SET clause has nothing to plan, it only takes effect once a row is found.`,
+    { stage: 'parse', ast: tree, span: ast.span },
+  );
+}
+
+/** The display tree for `CREATE STATISTICS` (plan.md §28.5 Q1): its name and kinds, its two columns, its table. */
+export function createStatisticsDisplayTree(ast: CreateStatisticsStatement): ASTNode {
+  const statistics: ASTNode = { id: 'statistics', kind: 'Statistics', label: ast.name, detail: ast.kinds.join(', '), span: ast.span };
+  const columns: ASTNode = {
+    id: 'columns',
+    kind: 'Columns',
+    label: 'ON',
+    detail: ast.columns.map((c) => c.name).join(', '),
+    span: { from: ast.columns[0].span.from, to: ast.columns[1].span.to },
+    children: ast.columns.map((c, i) => ({ id: `columns.c${String(i)}`, kind: 'Column', label: c.name, span: c.span })),
+  };
+  return root([statistics, columns, updateTableNode(ast.table)], ast.span, 'CREATE STATISTICS');
+}
+
+/** The parse stage for `CREATE STATISTICS`: one step for the columns, one for the whole. Nothing to plan follows. */
+export function emitCreateStatisticsParseEvents(emit: Emit, ast: CreateStatisticsStatement): void {
+  const tree = createStatisticsDisplayTree(ast);
+  emit(
+    `Read the columns: \`${ast.name}\` is about \`${ast.columns[0].name}\` and \`${ast.columns[1].name}\` of \`${ast.table.name}\` together — ${ast.kinds.join(' and ')}.`,
+    { stage: 'parse', ast: tree, span: { from: ast.columns[0].span.from, to: ast.table.span.to } },
+  );
+  emit(
+    `Parsing is done: ${String(countNodes(tree))} AST nodes and no data touched. CREATE STATISTICS defines what to learn about the two columns; there is nothing to plan.`,
     { stage: 'parse', ast: tree, span: ast.span },
   );
 }

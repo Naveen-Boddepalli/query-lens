@@ -6,12 +6,16 @@ import {
   createSeedDatabase,
   DEFAULT_ENGINE_OPTIONS,
   estimatePlan,
+  hasDerived,
   OPTIMIZER_RULES,
   optimize,
   parse,
   resolveExists,
   resolveStatementSubqueries,
   renamesOf,
+  resolveDerived,
+  hasCorrelated,
+  resolveCorrelated,
   runQuery,
   scopedDatabase,
   toPlanDisplay,
@@ -155,8 +159,16 @@ export function PlannerToolPage() {
     // Every subquery runs first, as in the Playground's pipeline, so the two never draw a different plan for one
     // query: an `IN (subquery)` becomes its list, a scalar one its value (plan.md §27.5 S6), and an EXISTS a semi- or
     // anti-join, or a fact found once (S1).
-    const run = (s: string) => runQuery(s, db, DEFAULT_ENGINE_OPTIONS);
-    const subqueries = resolveStatementSubqueries(parsed.ast, sql, run);
+    // A subquery in FROM or a WITH query (plan.md §28.5 Q3) first: merged into the query, or run into a table of its own.
+    const derived = hasDerived(parsed.ast)
+      ? resolveDerived(parsed.ast, sql, db, (s, d) => runQuery(s, d, DEFAULT_ENGINE_OPTIONS))
+      : { ok: true as const, ast: parsed.ast, db };
+    if (!derived.ok) return null;
+    const run = (s: string) => runQuery(s, derived.db, DEFAULT_ENGINE_OPTIONS);
+    // A correlated scalar subquery (plan.md §28.5 Q4) becomes a clause the plan answers per row: an Apply.
+    const correlated = hasCorrelated(derived.ast) ? resolveCorrelated(derived.ast) : { ok: true as const, value: derived.ast };
+    if (!correlated.ok) return null;
+    const subqueries = resolveStatementSubqueries(correlated.value, sql, run);
     if (!subqueries.ok) return null;
     const resolved = resolveExists(subqueries.value, run);
     if (!resolved.ok) return null;
@@ -165,7 +177,7 @@ export function PlannerToolPage() {
     // actually against — `users` by default, but `authors`/`posts` once a
     // typed query names one of those instead (plan.md §22.2's JOIN) — each by the
     // name the query gives it, an alias included (plan.md §27.5 S7).
-    const scoped = scopedDatabase(parsed.ast, db);
+    const scoped = scopedDatabase(correlated.value, derived.db);
     const fromTable = scoped.tables[ast.from.name] ?? table;
     const canonical = buildPlan(ast);
     const rpp = DEFAULT_ENGINE_OPTIONS.rowsPerPage;

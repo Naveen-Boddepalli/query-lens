@@ -84,7 +84,18 @@ export type Expr =
    * it has no children here. It runs exactly once, before planning (`resolveStatementSubqueries`), and becomes the
    * literal it returned — NULL for no row, an error for more than one. `sql` is its source text, for printing.
    */
-  | { kind: 'scalar'; select: SelectStatement; sql: string; span: Span };
+  | {
+      kind: 'scalar';
+      select: SelectStatement;
+      sql: string;
+      span: Span;
+      /**
+       * Set by `correlated.ts` on a *correlated* one (plan.md §28.5 Q4) — one whose `WHERE` names the outer query's
+       * table: the row key an `Apply` or `GroupJoin` stores its value under, for each outer row, which is where this
+       * node reads it from. Absent on an uncorrelated one, which runs once before planning (S6).
+       */
+      applied?: string;
+    };
 
 /**
  * The subquery inside `EXISTS (…)` (plan.md §27.5 S1): `SELECT * | value | column FROM table [WHERE expr]`. What it
@@ -116,6 +127,29 @@ export interface SemiJoinClause {
   residual?: Expr;
   /** The `EXISTS` (or `NOT EXISTS`) as written, for the plan's narration. */
   source: Expr;
+}
+
+/**
+ * A correlated scalar subquery, as planning sees it (plan.md §28.5 Q4) — derived by `resolveCorrelated`, never written
+ * by the parser. `(SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)`: the subquery reads one table, `table`,
+ * and correlates through one equality between its own `innerColumn` and the outer `outerTable`.`outerColumn`; the rest
+ * of its `WHERE`, `innerFilter`, names only its own table (unqualified). It returns, per outer row, an aggregate over
+ * its matching rows — or the one column of its one matching row, where two are an error. `key` is the row key its value
+ * is stored under, which the scalar node reads (`applied`).
+ */
+export interface ApplyClause {
+  key: string;
+  table: TableRef;
+  innerColumn: string;
+  outerTable: string;
+  outerColumn: string;
+  innerFilter?: Expr;
+  value: { fn: AggregateFn; arg: AggregateArg } | { fn: null; column: string };
+  /** The subquery's text, whitespace collapsed, as written — for the plan's narration. */
+  sql: string;
+  /** Every column it names, each with the table it is on — what `runQuery.ts` checks against the tables. */
+  columns: { name: string; table: string; span: Span }[];
+  span: Span;
 }
 
 /**
@@ -175,6 +209,36 @@ export interface TableRef {
   name: string;
   /** The stored table, when `name` is an alias for it (plan.md §27.5 S7). */
   source?: string;
+  /**
+   * A subquery in `FROM` (plan.md §28.5 Q3): `FROM (SELECT …) AS name`, read under `name`. `derived.ts` resolves it
+   * before anything else looks at the query — inlined into it, or run first into a table of its own — so nothing past
+   * that ever sees one.
+   */
+  derived?: DerivedTable;
+  span: Span;
+}
+
+/** What a subquery in `FROM` holds (plan.md §28.5 Q3): its SELECT, and the names its columns go by, if written. */
+export interface DerivedTable {
+  select: SelectStatement;
+  /** Its source text, whitespace collapsed, for the plan's narration. */
+  sql: string;
+  /** `AS name (a, b)`: the result's columns renamed, by position. */
+  columnNames?: string[];
+}
+
+/**
+ * One named query of a `WITH` (plan.md §28.5 Q3): `name [(a, b)] AS [[NOT] MATERIALIZED] (SELECT …)`. `materialized`
+ * is what was written — `true`, `false` for `NOT MATERIALIZED`, absent for neither — and `derived.ts` decides from it,
+ * and from how often and where the query names it, whether it is inlined or run first.
+ */
+export interface CommonTableExpression {
+  name: string;
+  select: SelectStatement;
+  columnNames?: string[];
+  materialized?: boolean;
+  /** The name as written, for the plan's narration and an error's highlight. */
+  nameSpan: Span;
   span: Span;
 }
 
@@ -266,6 +330,31 @@ export interface SelectStatement {
    * after parsing, never by the parser, with those conjuncts removed from `where`. Planned after every `JOIN`.
    */
   semiJoins?: SemiJoinClause[];
+  /**
+   * Each correlated scalar subquery the SELECT list and `WHERE` held, in source order (plan.md §28.5 Q4) — set by
+   * `resolveCorrelated` after parsing, never by the parser. Planned after the `WHERE` conjuncts that read none of them,
+   * and before `applyFilter`, the ones that do.
+   */
+  applies?: ApplyClause[];
+  /** The `WHERE` conjuncts that read a correlated subquery's value (plan.md §28.5 Q4), moved out of `where`. */
+  applyFilter?: Expr;
+  /**
+   * `FOR UPDATE` or `FOR SHARE` (plan.md §28.5 Q5): a *locking read*. In a schedule it locks what it reads — X or S,
+   * and under InnoDB's next-key locking the gaps too — and under versions it reads the latest committed rows rather
+   * than its snapshot. With one session, as in the Playground, there is no one to lock out, and it reads as a plain
+   * `SELECT`. Only on a plain query of one table: no `JOIN`, grouping, aggregate or `DISTINCT`.
+   */
+  lock?: LockingClause;
+  /**
+   * `WITH name AS (SELECT …), … SELECT …` (plan.md §28.5 Q3): the named queries this SELECT may read as tables, in the
+   * order written — each may read the ones before it. Not recursive. Resolved by `derived.ts` before planning.
+   */
+  with?: CommonTableExpression[];
+  span: Span;
+}
+
+export interface LockingClause {
+  mode: 'update' | 'share';
   span: Span;
 }
 
@@ -411,6 +500,20 @@ export interface AnalyzeStatement {
   span: Span;
 }
 
+/**
+ * `CREATE STATISTICS name [(dependencies, ndistinct)] ON a, b FROM table` (plan.md §28.5 Q1), PostgreSQL's spelling: an
+ * extended statistics object over two of the table's columns. A statistics statement, as `ANALYZE` is — it defines
+ * what to compute, and changes no row and no table's shape. Without kinds, both.
+ */
+export interface CreateStatisticsStatement {
+  kind: 'createStatistics';
+  name: string;
+  kinds: ('dependencies' | 'ndistinct')[];
+  columns: [{ name: string; span: Span }, { name: string; span: Span }];
+  table: TableRef;
+  span: Span;
+}
+
 /** Every statement form `parseStatement` can produce. `parse` stays SELECT-only. */
 export type Statement =
   | SelectStatement
@@ -419,7 +522,8 @@ export type Statement =
   | InsertStatement
   | UpdateStatement
   | ExplainStatement
-  | AnalyzeStatement;
+  | AnalyzeStatement
+  | CreateStatisticsStatement;
 
 /**
  * The direct sub-expressions of a node, in source order. An `exists` has none here: its subquery is a different
@@ -478,6 +582,20 @@ export function mapChildren(expr: Expr, f: (child: Expr) => Expr): Expr {
 export function walkExpr(expr: Expr, visit: (e: Expr) => void): void {
   visit(expr);
   for (const child of childrenOf(expr)) walkExpr(child, visit);
+}
+
+/**
+ * The columns a scalar subquery's `WHERE` reads from the query around it (plan.md §28.5 Q4) — every qualified one, since
+ * the parser drops the qualifier from a one-table query's own columns. None when it joins: then every column is
+ * qualified with one of its own tables, and the parser refuses any other.
+ */
+export function outerReferencesOf(select: SelectStatement): Extract<Expr, { kind: 'column' }>[] {
+  const refs: Extract<Expr, { kind: 'column' }>[] = [];
+  if ((select.joins?.length ?? 0) > 0 || !select.where) return refs;
+  walkExpr(select.where, (e) => {
+    if (e.kind === 'column' && e.table !== undefined) refs.push(e);
+  });
+  return refs;
 }
 
 /** Every column name referenced anywhere in a predicate. */

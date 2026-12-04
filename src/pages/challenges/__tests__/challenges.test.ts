@@ -51,6 +51,8 @@ describe('challenges', () => {
     'leave-no-one-out': 'SELECT customers.name, orders.id FROM customers FULL JOIN orders ON customers.id = orders.customerId;',
     'count-each-once': 'SELECT COUNT(DISTINCT customerId) FROM orders;',
     'above-average': 'SELECT name FROM products WHERE price > (SELECT AVG(price) FROM products);',
+    'through-the-fence': 'WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;',
+    'zero-not-one': 'SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) AS orders_placed FROM customers c;',
     'who-referred-whom': 'SELECT c.name, r.name FROM customers c LEFT JOIN customers r ON c.referrer = r.id;',
     'not-paris-either': "SELECT * FROM customers WHERE city <> 'Paris' OR city IS NULL;",
     'keep-the-unmatched':
@@ -58,6 +60,7 @@ describe('challenges', () => {
     'and-before-or': 'SELECT * FROM users WHERE (id = 1 OR id = 3 OR id = 4) AND age > 30;',
     'every-clause':
       'SELECT DISTINCT age, COUNT(*) FROM users WHERE age > 20 GROUP BY age HAVING COUNT(*) >= 1 ORDER BY age LIMIT 5 OFFSET 1;',
+    'two-columns-together': 'CREATE STATISTICS dept_office ON department, office FROM employees;',
   };
 
   it('has a solution wired for every challenge', () => {
@@ -137,6 +140,17 @@ describe('challenges', () => {
       ['count-each-once', 'SELECT COUNT(DISTINCT customerId), COUNT(*) FROM orders;'],
       ['count-each-once', 'SELECT COUNT(*) FROM customers WHERE EXISTS (SELECT * FROM orders WHERE orders.customerId = customers.id);'],
       // The average typed in, a different statistic, every product, or the wrong side of it.
+      // The wrong kind, the wrong pair, or no statistics at all.
+      ['two-columns-together', 'CREATE STATISTICS d (ndistinct) ON office, department FROM employees;'],
+      ['two-columns-together', 'CREATE STATISTICS d (dependencies) ON department, salary FROM employees;'],
+      ['two-columns-together', "EXPLAIN ANALYZE SELECT * FROM employees WHERE department = 'engineering' AND office = 'building-1';"],
+      // Still behind the fence, without the WITH query, every row of it, or run first for another reason.
+      ['through-the-fence', 'WITH big AS MATERIALIZED (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;'],
+      ['through-the-fence', 'SELECT * FROM orders WHERE id = 3;'],
+      ['through-the-fence', 'WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big;'],
+      ['through-the-fence', 'WITH big AS (SELECT * FROM orders WHERE qty > 1 ORDER BY id LIMIT 40) SELECT * FROM big WHERE id = 3;'],
+      ['zero-not-one', 'SELECT c.name, COUNT(*) FROM customers c LEFT JOIN orders o ON o.customerId = c.id GROUP BY c.name;'],
+      ['zero-not-one', 'SELECT c.name, COUNT(o.id) FROM customers c JOIN orders o ON o.customerId = c.id GROUP BY c.name;'],
       ['above-average', 'SELECT name FROM products WHERE price > 84.625;'],
       ['above-average', 'SELECT name FROM products WHERE price > (SELECT MIN(price) FROM products);'],
       ['above-average', 'SELECT name FROM products;'],
@@ -220,6 +234,48 @@ describe('challenges', () => {
     }
     // The misconception's numbers: ten distinct rows, NULL among them; nine distinct values.
     expect(runOn(c, 'SELECT DISTINCT customerId FROM orders;').rows).toHaveLength(10);
+  });
+
+  it('through-the-fence accepts NOT MATERIALIZED, a subquery in FROM, and narrower lists; the starter is behind the fence (plan.md §28.5 Q3)', () => {
+    const c = challengeById('through-the-fence')!;
+    for (const sql of [
+      'WITH big AS NOT MATERIALIZED (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;',
+      'SELECT * FROM (SELECT * FROM orders WHERE qty > 1) AS big WHERE big.id = 3;',
+      'WITH big AS (SELECT id, qty FROM orders WHERE qty > 1) SELECT id FROM big WHERE id = 3;',
+    ]) {
+      const r = runOn(c, sql);
+      expect(r.error, sql).toBeUndefined();
+      expect(c.check(r, sql), sql).toBe(true);
+    }
+    const fenced = runOn(c, c.starter);
+    expect(fenced.rows).toEqual([{ id: 3, customerId: 1, productId: 7, qty: 3 }]);
+    expect(fenced.events.some((e) => e.stage === 'parse' && e.label.startsWith('`big` is materialized'))).toBe(true);
+  });
+
+  it('zero-not-one accepts a correlated subquery either way it runs, and COUNT of a column over the join; the starter counts the padded row (plan.md §28.5 Q4)', () => {
+    const c = challengeById('zero-not-one')!;
+    for (const [sql, options] of [
+      ['SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) AS n FROM customers c;', challengeOptions(c)],
+      ['SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) FROM customers c;', { ...challengeOptions(c), subqueryStrategy: 'unnest' as const }],
+      ['SELECT c.name, COUNT(o.id) FROM customers c LEFT JOIN orders o ON o.customerId = c.id GROUP BY c.name;', challengeOptions(c)],
+      ['SELECT (SELECT COUNT(o.qty) FROM orders o WHERE o.customerId = c.id), name FROM customers c ORDER BY name DESC;', challengeOptions(c)],
+    ] as const) {
+      const r = runQuery(sql, challengeDatabase(c), options);
+      expect(r.error, sql).toBeUndefined();
+      expect(c.check(r, sql), sql).toBe(true);
+    }
+    // The starter: one order each for the three who placed none.
+    const starter = runOn(c, c.starter);
+    expect(starter.rows.filter((r) => r['COUNT(*)'] === 1).map((r) => r['c.name'])).toEqual(['dmitri', 'ines', 'lars']);
+    expect(c.check(starter, c.starter)).toBe(false);
+    // Near misses: the naive rewrite's NULL, an INNER JOIN that drops them, and a count of the wrong thing.
+    for (const sql of [
+      'SELECT c.name, COUNT(o.id) FROM customers c JOIN orders o ON o.customerId = c.id GROUP BY c.name;',
+      'SELECT c.name, COUNT(c.id) FROM customers c LEFT JOIN orders o ON o.customerId = c.id GROUP BY c.name;',
+      'SELECT name, (SELECT SUM(o.qty) FROM orders o WHERE o.customerId = c.id) FROM customers c;',
+    ]) expect(c.check(runOn(c, sql), sql), sql).toBe(false);
+    const naive = runQuery('SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) FROM customers c;', challengeDatabase(c), { ...challengeOptions(c), subqueryStrategy: 'naive-unnest' });
+    expect(c.check(naive, '')).toBe(false);
   });
 
   it('above-average accepts the subquery on either side, more columns, and an order; WHERE … AVG is refused (plan.md §27.5 S6)', () => {

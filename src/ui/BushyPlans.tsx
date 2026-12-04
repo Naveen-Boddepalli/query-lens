@@ -78,8 +78,8 @@ export function BushyPlans({ nodes, edges, rowsPerPage }: { nodes: readonly Join
         Every plan above is <em>left-deep</em>: it adds one table at a time, so the inner side of every join is a stored
         table. A <em>bushy</em> plan may also join two results, and then its inner side is computed once, written out, and
         read once for every outer row. The search is the same walk up the subset lattice, but for each subset it tries
-        every way to split it in two, not only which one table goes last. The engine runs left-deep chains only, so these
-        are plans priced, never run.
+        every way to split it in two, not only which one table goes last. When every join is a nested loop, the engine runs
+        the cheapest of these: see below.
       </p>
 
       <ul className="flex flex-col gap-1 text-label text-ink-dim">

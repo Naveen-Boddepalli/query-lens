@@ -95,6 +95,11 @@ server.registerTool(
       const table = DATASET_DB[dataset].tables[result.analyze.table];
       if (table) table.stats = result.analyze.stats;
     }
+    // `CREATE STATISTICS` (plan.md §28.5 Q1) hands back a definition to keep on the table, for later calls to read.
+    if (result.statistics) {
+      const table = DATASET_DB[dataset].tables[result.statistics.table];
+      if (table) table.statistics = [...(table.statistics ?? []), result.statistics.definition];
+    }
     return { content: [{ type: 'text', text: JSON.stringify(summarize(result), null, 2) }] };
   },
 );

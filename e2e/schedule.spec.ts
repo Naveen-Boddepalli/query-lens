@@ -113,6 +113,22 @@ test('first committer wins, and write skew needs serializable to be stopped', as
   await expect(end.getByRole('row').nth(2).getByRole('cell').nth(2)).toHaveText('100');
 });
 
+test('SERIALIZABLE on SSI: SIREAD marks, two rw edges, and the second commit refused (plan.md §28.5 Q2)', async ({ page }) => {
+  await page.goto('/tools/schedule');
+  await page.getByRole('button', { name: 'Two rw edges' }).click();
+  await expect(page.getByRole('radio', { name: 'SSI' })).toBeChecked();
+  await expect.poll(() => page.url()).toContain('z=ssi');
+  const panel = page.getByRole('region', { name: 'SIREAD marks and rw-antidependencies' });
+  await expect(panel).toContainText('T1 (A) marks accounts where id <= 2');
+  await expect(panel.getByRole('status')).toContainText('Step 5: T2 →rw T1');
+  await expect(panel.getByRole('status')).toContainText('Step 6: T1 →rw T2');
+  await expect(page.getByText(/read\/write dependencies among transactions — T2 and T1 each read what the other wrote/)).toBeVisible();
+  // The read check refuses the same commit, for a different reason.
+  await page.getByRole('radio', { name: 'Read check' }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByText(/Could not serialize access: a row this transaction read has been changed/)).toBeVisible();
+});
+
 test('dead versions pile up and VACUUM reclaims them', async ({ page }) => {
   await page.goto('/tools/schedule');
   await page.getByRole('button', { name: 'Dead tuples' }).click();
@@ -193,4 +209,21 @@ test('the gap-lock example: a range locks its own gaps, a row outside it is free
   await expect(leaves.getByText('the gap below id = 19: A holds S')).toBeAttached();
   await expect(leaves.getByText('the gap below id = 18: A holds S')).toHaveCount(0);
   await expect(page.getByText('B is promoted from waiting to holding an exclusive lock on the gap above the last key in accounts.id.')).toBeVisible();
+});
+
+test('InnoDB’s versions: a plain read is a snapshot, a FOR UPDATE a current read under next-key locks (plan.md §28.5 Q5)', async ({ page }) => {
+  await page.goto('/tools/schedule');
+  await page.getByRole('button', { name: 'Locking read', exact: true }).click();
+  await expect(page.getByRole('radiogroup', { name: 'Whose versions' }).getByRole('radio', { name: 'InnoDB' })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('radiogroup', { name: 'How serializable is enforced' })).toHaveCount(0);
+  await expect(page.getByText(/InnoDB’s repeatable read: a plain read sees one snapshot per transaction/)).toBeVisible();
+  await expect(page.getByText(/A's FOR UPDATE is a current read: it reads what is committed now/)).toBeVisible();
+  await expect(page.getByText(/A also locks 3 gaps in accounts\.id/)).toBeVisible();
+  await expect(page.getByText('B requests an exclusive lock on the gap above the last key in accounts.id, held by A — it must wait.')).toBeVisible();
+  await expect.poll(() => page.url()).toContain('f=innodb');
+
+  // PostgreSQL's versions: the locking read is refused, the row having changed since A's snapshot.
+  await page.getByRole('radiogroup', { name: 'Whose versions' }).getByRole('radio', { name: 'PostgreSQL' }).click();
+  await expect(page.getByText(/Could not serialize access due to a concurrent update: a row this FOR UPDATE read/)).toBeVisible();
+  await expect.poll(() => page.url()).not.toContain('f=innodb');
 });
