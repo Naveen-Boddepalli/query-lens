@@ -148,6 +148,9 @@ Work toward **v4** (plan.md §28), on `version/v4`.
 
 ### Fixed
 
+- **A slow regular expression in the engine's number check** (CodeQL, PR #50). Deciding whether text is a number used
+  `\d+\.?\d*`, which can split a run of digits many ways: a long run of zeros ending in a letter took 27 seconds to
+  reject. The new pattern matches the same strings in linear time (1 ms on that input), and a test pins both.
 - **Four docs claims the code had outgrown** (plan.md §28.5 U2). The course map listed outer joins, join order and
   clustered tables as missing, and its *Biggest holes* said everything from transactions onward was absent; it now
   says what is built and names the gaps that remain (mechanisms modelled beside the engine, replication, the SQL a
