@@ -1,7 +1,7 @@
 # Project Plan: QueryLens — Interactive Database Internals Visualizer
 
-**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · **v4 in progress** — §28, on `version/v4`
-**Last Updated**: 2026-11-30
+**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28
+**Last Updated**: 2026-12-04
 
 ## Executive Summary
 QueryLens is a 100% client-side, interactive database internals visualizer built for educational purposes. It executes real SQL queries inside the browser (zero server), rendering step-by-step visualizations of parsing, query planning, B+Tree index traversal, buffer pool eviction, locking, and execution. Designed specifically for students and educators, QueryLens focuses on pedagogical clarity over enterprise performance.
@@ -3335,6 +3335,7 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
 | Item | Verdict | Earliest | Trigger to revisit |
 |---|---|---|---|
 | **The v4 plan (§28)** | **Decided, 2026-11-26 (owner)** — "start v4 with 4.0"; on `version/v4` (cut from `main` after 3.0.0), one item per commit, as v3 was | now | — |
+| **Release `4.0.0`** | **Cut, 2026-12-04 (owner)** — every buildable §28 item in one version (4.0–4.3 and U6 were built before any was cut), merged to `main` through PR #50 with the Dependabot bumps of #35, #40 and #46; U3 and U4 stay open and do not hold the release | now | — |
 | Cut 3.0.0 before v4 builds (U1) | **Done, 2026-11-26** — tag `v3.0.0` on `9214558` | now | — |
 | Trace ceiling (I1) | **Built, 2026-11-26** — 200,000 steps, twenty times the longest preset trace (9,749) | now | — |
 | WAL on the engine's pool; Playground transactions (I2, I3) | **Built** — I2 2026-11-26, opt-in from the *Durability* dialog, the four-page model kept as its differential oracle; I3 2026-11-28, `BEGIN`/`COMMIT`/`ROLLBACK` on that log, SQLite its oracle | after I1 | — |

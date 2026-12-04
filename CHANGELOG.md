@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Work toward **v4** (plan.md §28), on `version/v4`.
+## [4.0.0] - 2026-12-04
+
+Every buildable item of the **v4** plan (plan.md §28) — its releases 4.0–4.3 and U6 of 4.4, built on `version/v4`
+before any was cut, so they share one version. U3 (the §9 verdict, 2026-12-31) and U4 (the domain, the launch post,
+the npm organisation, the manual screen-reader pass) are the owner's and do not hold the release.
 
 ### Added
 
@@ -145,6 +149,9 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   1.64.0 → 1.65.1, `@tailwindcss/vite` and `tailwindcss` 4.3.3 → 4.3.5, `@vitejs/plugin-react` 6.1.2 → 6.3.0,
   `eslint` 10.12.0 → 10.15.0, `jsdom` 30.1.2 → 31.0.1, `typescript-eslint` 8.70.0 → 8.73.0, `vite` 8.3.4 → 8.3.8,
   `vitest` 5.0.1 → 5.1.1, and smaller bumps.
+- **Dependency updates** (Dependabot #35, #40, #46, merged on `main`): `@codemirror/autocomplete` 6.20.3 → 6.20.4,
+  `@codemirror/view` 6.43.14 → 6.43.15, `react-router-dom` 7.18.4 → 7.18.5, and the MCP server's `zod` 4.5.4 →
+  4.6.6.
 
 ### Fixed
 
@@ -2119,7 +2126,8 @@ the plan for what comes next is §25. (The tag marks the deployed commit; this v
 - Tested CSP security headers
 - 326 unit tests, 14 end-to-end tests
 
-[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v4.0.0...HEAD
+[4.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v4.0.0
 [3.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v3.0.0
 [2.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v2.0.0
 [2.0.0-rc.3]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v2.0.0-rc.3
