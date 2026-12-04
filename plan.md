@@ -3304,9 +3304,12 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
   does it in the browser.)*
 - [x] A query whose cheapest plan is bushy runs bushy, its answer SQLite's, its materialized inner counted.
   *(2026-11-29, I4. `oracle/bushy.test.ts`; the course map's* Query execution models *row lost its missing item.)*
-- [ ] The course map's *Logging and recovery*, *Query execution models* and *Parallel execution* rows lose their
+- [x] The course map's *Logging and recovery*, *Query execution models* and *Parallel execution* rows lose their
   engine-side missing items. *(2026-11-29: Query execution models (I4) and Parallel execution (I5) done — the latter
-  now lists only real threads, which no item builds. Logging and recovery still lists unlogged index pages.)*
+  now lists only real threads, which no item builds. Amended 2026-12-04, owner's call: Logging and recovery keeps
+  "index pages are not logged but rebuilt from the heap" — not a gap in the log but the engine's design, since
+  `runQuery` builds every index from the heap for each statement, so there is no index page that outlives one to log.
+  Logging them needs persistent indexes first; see §28.9.)*
 
 **4.2 — Exact where it can be checked**
 - [x] `employees`' correlated estimate's q-error is under 1.5× with extended statistics, beside the 11.0× without.
@@ -3343,6 +3346,7 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
 | Replication (R1, R2) | **Built, 2026-11-30** — one tool, quorums its section; no semi-sync timeout, a perfect crash detector, no sloppy quorums or hinted handoff, each labelled on the page | 4.3 | — |
 | Web Worker (C6's deferred half) | **Kept deferred, 2026-12-02** (U6) — the longest preset trace is 4,343 steps (2% of the budget), its slowest interaction 46 ms on the production build; a Worker would move only the run, under half of that. A Custom schema past the ceiling still freezes the tab ~1.4 s before the cut — bounded, and the visitor's own query | — | A preset past 20,000 steps (`datasetCatalogue.test.ts` fails), an interaction past 100 ms measured on the production build, or a reported freeze on a preset |
 | `ColumnScan` in `EXPLAIN` | **Still declined** (2026-10-05) | — | A course asking for column storage in the engine, not the sandbox |
+| Persistent, logged index pages | **Declined for v4, 2026-12-04 (owner)** — the engine rebuilds each index from the heap per statement, so the heap is the whole durable state and recovery rebuilds indexes rather than recovering them; persisting trees across statements would move pinned page counts (§28.6 rule 10) and is an engine-depth item of its own, not a 4.1 leftover | — | A lesson or course that needs ARIES on index pages (a split redone, a key's insert undone) in the engine rather than on `/tools/recovery` |
 | Latch contention in the Playground | **Declined for v4** — the Playground has one session; `/tools/latch-crabbing` covers it | — | Two Playground sessions |
 | Raft membership changes and snapshots, 3PC, Paxos | **Declined for v4** — one consensus protocol, honestly labelled (§27.10) | — | A course adoption that asks |
 | Window functions, recursive CTEs, DDL | **Still declined** (§4, §25.10, §27.10) | — | A course adoption that asks for them |
