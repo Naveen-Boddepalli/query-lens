@@ -66,6 +66,17 @@ describe('value arithmetic', () => {
     expect(arithmetic('+', 'abc', 1)).toBeNull();
     expect(arithmetic('+', true, 1)).toBe(2);
   });
+
+  it('reads every numeric form, and a long run of digits that is not a number in linear time', () => {
+    for (const [text, n] of [['5.', 5], ['.5', 0.5], ['-3.25', -3.25], ['+7', 7], ['2.5E-1', 0.25], ['007', 7], ['\t1\n', 1]] as const) {
+      expect(toNumber(text), text).toBe(n);
+    }
+    for (const text of ['.', '1..2', '1.2.3', 'e5', '1e', '- 1', '1 2']) expect(toNumber(text), text).toBeNull();
+    // `'0' + '00' × n + 'x'` was quadratic under the old pattern (CodeQL's polynomial ReDoS): seconds at this length.
+    const started = performance.now();
+    expect(toNumber(`0${'00'.repeat(50_000)}x`)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(100);
+  });
 });
 
 function where(sql: string) {
