@@ -2005,6 +2005,119 @@ function materialize(plan: Extract<Plan, { op: 'Materialize' }>, ctx: ExecContex
   };
 }
 
+/**
+ * A correlated subquery used as a value found more than one row for one outer row (plan.md §28.5 Q4) — an error, as an
+ * uncorrelated one's is (S6). Caught by `runQuery.ts`, which reports it and stops the query.
+ */
+export class SubqueryRows extends Error {
+  readonly sql: string;
+  readonly rows: number;
+  readonly outer: string;
+  constructor(sql: string, rows: number, outer: string) {
+    super(`The subquery returned ${String(rows)} rows for ${outer}`);
+    this.sql = sql;
+    this.rows = rows;
+    this.outer = outer;
+  }
+}
+
+const sqlText = (v: SqlValue): string => (v === null ? 'NULL' : typeof v === 'string' ? `'${v}'` : String(v));
+
+/**
+ * A correlated scalar subquery, either way (plan.md §28.5 Q4). Each outer row comes out once, with the subquery's
+ * answer for it stored under `plan.key`.
+ *
+ * - `Apply` opens `inner` — a scan of the subquery's table — again for every outer row and reads it whole: the
+ *   subquery run once per row, as written, each time through the one buffer pool.
+ * - `GroupJoin` runs `inner` — that scan grouped by the correlation column — once, keeps the groups in memory, and looks
+ *   each outer row's group up: a LEFT JOIN onto the grouped table. A row with no group gets the subquery's answer over
+ *   no rows (0 for a COUNT), unless `countBug` leaves the NULL a LEFT JOIN pads with.
+ */
+function subqueryJoin(plan: Extract<Plan, { op: 'Apply' }> | Extract<Plan, { op: 'GroupJoin' }>, ctx: ExecContext): Operator {
+  const partner = ctx.joinPartners?.[plan.innerTable];
+  if (!partner) throw new Error("unreachable: a subquery's table is one of ExecContext.joinPartners");
+  const outer = buildOperator(plan.child, ctx);
+  const inner = buildOperator(plan.inner, { ...ctx, table: partner.table, heap: partner.heap, trees: partner.trees });
+  const produced = counter(ctx, plan.op, plan.innerTable);
+  const what = plan.aggregate ? plan.aggregate.key : plan.column!;
+  const none: SqlValue = plan.aggregate?.fn === 'COUNT' ? 0 : null;
+  const filtered = plan.inner.op === 'SeqScan' ? plan.inner.filter !== undefined : plan.inner.op === 'HashAggregate' && plan.inner.child.op === 'SeqScan' && plan.inner.child.filter !== undefined;
+  let groups: Map<string, SqlValue> | null = null;
+
+  /** The subquery's answer for the outer row whose key is `key`, read off `inner` from scratch, and how it went. */
+  function runFor(key: SqlValue, keyText: string): { value: SqlValue; text: string } {
+    inner.open();
+    const matches: Row[] = [];
+    let read = 0;
+    for (let r = inner.next(); r; r = inner.next()) {
+      read += 1;
+      if (compare('=', r[plan.innerColumn] ?? null, key) === true) matches.push(r);
+    }
+    inner.close();
+    if (!plan.aggregate && matches.length > 1) throw new SubqueryRows(plan.sql, matches.length, keyText);
+    const value = plan.aggregate ? computeAggregate(plan.aggregate, matches) : (matches[0]?.[plan.column!] ?? null);
+    const rows = `${String(read)} row${read === 1 ? '' : 's'} of ${plan.innerTable}${filtered ? ' that pass its own condition' : ''}`;
+    return {
+      value,
+      text: `Apply runs the subquery again for the row with ${keyText}: it reads ${rows}, ${String(matches.length)} of them match${matches.length === 1 ? 'es' : ''}, so ${what} is ${sqlText(value)}.`,
+    };
+  }
+
+  /** The same answer looked up in the groups `inner` made once — or the answer over no rows, when there is no group. */
+  function lookUp(key: SqlValue, keyText: string): { value: SqlValue; text: string } {
+    if (groups === null) {
+      groups = new Map();
+      inner.open();
+      for (let r = inner.next(); r; r = inner.next()) {
+        const k = r[plan.innerColumn] ?? null;
+        if (k !== null) groups.set(equalityKeyOf(k), r[what] ?? null);
+      }
+      inner.close();
+      ctx.emit(
+        `GroupJoin has grouped ${plan.innerTable} by ${plan.innerColumn} once: ${String(groups.size)} group${groups.size === 1 ? '' : 's'}, held in memory. Each ${plan.outerTable} row now looks its group up instead of reading ${plan.innerTable} again.`,
+        { stage: 'execute', op: 'GroupJoin', rowsProduced: 0, table: plan.innerTable },
+      );
+    }
+    const k = key === null ? null : equalityKeyOf(key);
+    if (k !== null && groups.has(k)) {
+      const value = groups.get(k) ?? null;
+      return { value, text: `GroupJoin finds the group for the row with ${keyText}: ${what} is ${sqlText(value)}.` };
+    }
+    if (plan.op === 'GroupJoin' && plan.countBug && plan.aggregate?.fn === 'COUNT') {
+      return {
+        value: null,
+        text: `GroupJoin finds no group for the row with ${keyText}, so the LEFT JOIN pads it with NULL — ${what} comes out NULL, where the subquery itself says 0: the COUNT bug.`,
+      };
+    }
+    return {
+      value: none,
+      text: `GroupJoin finds no group for the row with ${keyText}: no row of ${plan.innerTable} matches it, so ${what} is ${sqlText(none)}${
+        plan.aggregate?.fn === 'COUNT' ? ' — the zero a missing group means, filled in where a LEFT JOIN would have put NULL' : ''
+      }.`,
+    };
+  }
+
+  return {
+    name: plan.op,
+    open() {
+      outer.open();
+      groups = null;
+    },
+    next() {
+      const row = outer.next();
+      if (!row) return null;
+      const key = leftJoinValue(row, plan.outerTable, plan.outerColumn);
+      const keyText = `${plan.outerTable}.${plan.outerColumn} = ${sqlText(key)}`;
+      const { value, text } = plan.op === 'Apply' ? runFor(key, keyText) : lookUp(key, keyText);
+      produced(text);
+      return { ...row, [plan.key]: value };
+    },
+    close() {
+      outer.close();
+    },
+  };
+}
+
 /** Dispatches a `Join` node to its own algorithm's operator. */
 function buildJoinOperator(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   switch (plan.algorithm) {
@@ -2057,5 +2170,8 @@ export function buildOperator(plan: Plan, ctx: ExecContext): Operator {
       return limit(plan.count, plan.offset ?? 0, buildOperator(plan.child, ctx), ctx);
     case 'Materialize':
       return materialize(plan, ctx);
+    case 'Apply':
+    case 'GroupJoin':
+      return subqueryJoin(plan, ctx);
   }
 }

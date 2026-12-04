@@ -284,9 +284,21 @@ UPDATE items SET qty = qty + 1, price = -price WHERE id = 5;
   plan holds its answer as a constant — so an index can serve `customerId = (SELECT id FROM customers WHERE name =
   'alice')`, and the plan's narration says what the subquery returned. No row is `NULL`; **more than one row is an
   error** that says how many (PostgreSQL's rule — SQLite quietly uses the first row, see
-  [`scalar-subquery-many-rows`](/docs/reference/answers)). It is **uncorrelated**: it cannot read the outer query's
-  columns, and the error says so and points at `EXISTS`. A computed column is named by its text as written,
+  [`scalar-subquery-many-rows`](/docs/reference/answers)). A computed column is named by its text as written,
   subquery and all.
+- **A correlated subquery as a value** (plan.md §28.5 Q4): in a SELECT's column list or its `WHERE`, the subquery may
+  read the outer row in its own `WHERE` — `SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)
+  FROM customers c`. Then it has an answer for each row, and runs one of two ways. By default as an **apply**, the
+  subquery again for every outer row, as PostgreSQL's SubPlan does; or, with the engine's `subqueryStrategy` set to
+  `unnest`, as a **LEFT JOIN onto its table grouped once** by the correlated column — one pass, then a lookup per row.
+  A customer with no orders has no group: the join pads it with NULL, where the subquery's `COUNT` says 0, and the
+  engine fills the 0 back in. Without that fix it is **the COUNT bug** (Kim, 1982; Ganski and Wong, 1987);
+  [Compare](/compare?mode=subquery) runs the naive rewrite too, and marks the rows it gets wrong. The shape is one
+  table, tied to the outer query by one equality (`inner = outer`), with any other conditions on its own table,
+  returning an aggregate or a column. A column always runs as an apply — a join would repeat the outer row for each
+  match — and two rows for one outer row are still an error, either way. Under an alias, the subquery's own table
+  name is the outer query's: in `(SELECT COUNT(*) FROM orders AS o2 WHERE o2.customerId = orders.customerId)`,
+  `orders` is the outer row.
 - **Not yet:** arithmetic on an aggregate (`COUNT(*) + 1`), a computed column beside `GROUP BY`, and
   arithmetic in `ORDER BY` or `GROUP BY`.
 
@@ -443,7 +455,10 @@ with a generic syntax error:
 | A subquery without its parentheses, e.g. `x = SELECT …` | *A subquery needs parentheses.* — write it as a value, `x = (SELECT MAX(y) FROM t)`, or use `IN (SELECT …)` or `EXISTS (SELECT …)`. |
 | A subquery used as a value with two columns, or `*` | *A subquery used as a value must select exactly one column.* |
 | A subquery used as a value that returns two rows | *The subquery … returned 2 rows, but a subquery used as a value must return at most one.* — add an aggregate, a WHERE on a unique column, or `ORDER BY … LIMIT 1`. |
-| A subquery used as a value that reads the outer query's table | *There is no table called `customers` in this query.* — it runs once, on its own; for a per-row test, use `EXISTS`. |
+| A subquery used as a value that names a table neither it nor the outer query has | *There is no table called `x` in this subquery or the query around it.* |
+| A correlated subquery used as a value outside a SELECT's list and `WHERE` | *A subquery that reads the outer query’s `customers` is not supported in HAVING.* (or an UPDATE, a DELETE) — there it runs once, before the statement. |
+| A correlated subquery used as a value that joins, groups, sorts, computes its value, or is tied to the outer query by anything but one equality | Refused, saying which — the shape both an apply and the unnested join run is one table, one `inner = outer` equality, and an aggregate or a column. |
+| A correlated subquery used as a value in a query that groups, or in a `UNION` | Refused: the value is joined in before grouping, and each member of a compound would need its own. |
 | A subquery in `FROM` with no name | *A subquery in FROM needs a name.* — `FROM (SELECT …) AS big`; PostgreSQL asks for one too (SQLite does not). |
 | `WITH RECURSIVE` | *`WITH RECURSIVE` is not supported.* — a WITH query here runs once, as a named subquery. |
 | `EXISTS` under `OR`, or in `HAVING`, `DELETE` or `UPDATE` | *EXISTS has to be one of the conditions WHERE joins with AND* — it runs as a semi-join, which keeps or drops whole rows. |

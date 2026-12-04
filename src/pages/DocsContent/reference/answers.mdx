@@ -37,10 +37,11 @@ it ships to your browser.
 tables (few distinct values, many `NULL`s, keys that overlap between two tables) and statements over them —
 `SELECT` with `WHERE`, `ORDER BY` and `LIMIT`; aggregates and `GROUP BY`; inner, `LEFT`, `RIGHT`, `FULL` and
 `CROSS` joins (and `FROM a, b`), chained across three tables; `IN (subquery)`, some of them empty on purpose, and
-`[NOT] EXISTS`; `UNION`, `INTERSECT` and `EXCEPT`; `INSERT`, `UPDATE`, `DELETE` followed by a read of what they
+`[NOT] EXISTS`; scalar subqueries, correlated ones run both as an apply and unnested into a grouped join;
+subqueries in `FROM` and `WITH`; `UNION`, `INTERSECT` and `EXCEPT`; `INSERT`, `UPDATE`, `DELETE` followed by a read of what they
 left behind. Each statement runs in QueryLens and in SQLite, and the
 answers must match — as a *multiset* unless an `ORDER BY` says otherwise, with a tolerance on floating point.
-Buffer size, page size, replacement policy, join algorithm and aggregate strategy are drawn at random too, so
+Buffer size, page size, replacement policy, join algorithm, aggregate strategy and how a correlated subquery runs are drawn at random too, so
 every physical strategy is checked, not only the default.
 
 **2. Metamorphic: the engine against itself.** Some things must hold whatever the answer is. Changing the

@@ -113,7 +113,7 @@ import type {
   UpdateAssignment,
   UpdateStatement,
 } from './ast.ts';
-import { aggregateKeyOf, baseTableOf, columnKey, mapChildren, selectItemKey, walkExpr } from './ast.ts';
+import { aggregateKeyOf, baseTableOf, columnKey, mapChildren, outerReferencesOf, selectItemKey, walkExpr } from './ast.ts';
 import { exprToSql, sqlString } from './print.ts';
 import { arithmetic, negate } from '../value.ts';
 import { TokenizeError, tokenize } from './tokenizer.ts';
@@ -161,6 +161,12 @@ interface Cursor {
   allowExists: boolean;
   /** True while an `EXISTS` subquery's `WHERE` is being parsed: no subquery may sit inside it. */
   inSubquery: boolean;
+  /**
+   * True from the start of a scalar subquery's body until its SELECT takes it (plan.md §28.5 Q4): that SELECT's `WHERE`
+   * may name a table of the query around it — a correlated subquery — which the enclosing query checks once its own
+   * `FROM` is known.
+   */
+  correlating: boolean;
   /** The text being parsed — a scalar subquery keeps its own slice of it (plan.md §27.5 S6). */
   sql: string;
   peek: () => Token;
@@ -208,7 +214,7 @@ function makeCursor(tokens: Token[], sql: string): Cursor {
     throw new ParseError(`Expected ${what}, found ${describe(token)}.`, token);
   }
 
-  return { allowAggregates: false, allowExists: false, inSubquery: false, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
+  return { allowAggregates: false, allowExists: false, inSubquery: false, correlating: false, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
 }
 
 /** The v0 aggregate functions. Not tokenizer keywords — they parse as identifiers, recognised by name here. */
@@ -579,6 +585,7 @@ function inOwnScope<T>(c: Cursor, body: () => T): T {
   const outer = { allowAggregates: c.allowAggregates, allowExists: c.allowExists };
   c.allowAggregates = false;
   c.allowExists = false;
+  c.correlating = false;
   try {
     return body();
   } finally {
@@ -1601,6 +1608,7 @@ function parseScalarSubquery(c: Cursor): Expr {
   const outer = { allowAggregates: c.allowAggregates, allowExists: c.allowExists };
   c.allowAggregates = false;
   c.allowExists = false;
+  c.correlating = true;
   let select: SelectStatement;
   try {
     select = parseSelectBody(c, 'scalar');
@@ -1638,11 +1646,69 @@ function parseScalarSubquery(c: Cursor): Expr {
   return { kind: 'scalar', select, sql, span: { from: open.from, to: close.to } };
 }
 
-/** What a scalar subquery that names the outer query's tables is told (plan.md §27.10: none are correlated in 3.0). */
+/** What a scalar subquery that names a table it cannot see is told (plan.md §28.5 Q4). */
 const CORRELATED_SCALAR_HINT =
-  'A subquery used as a value runs once, on its own, before the outer query — so it cannot read the outer query’s rows. QueryLens has no correlated scalar subqueries; for a per-row test against another table, use EXISTS.';
+  'A subquery used as a value may read the outer query’s columns in its own WHERE, when it reads one table — `(SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)` — and nowhere else in it.';
+
+/**
+ * `where` with each column that does not name `from` set aside — the outer query's, checked there. Under an alias the
+ * stored name is hidden too, as in SQL: in `(SELECT … FROM t AS sq WHERE sq.id = t.id)`, `t.id` is the outer `t`'s.
+ */
+function withoutOuterRefs(where: Expr, from: TableRef): Expr {
+  if (where.kind === 'column') {
+    return where.table === undefined || where.table === from.name ? where : { kind: 'literal', value: null, raw: 'NULL', span: where.span };
+  }
+  return mapChildren(where, (child) => withoutOuterRefs(child, from));
+}
+
+/** The expressions in a SELECT list — where a scalar subquery can sit. */
+function selectExprs(select: SelectList): Expr[] {
+  return select.kind === 'star' ? [] : select.items.flatMap((item) => (item.kind === 'expression' ? [item.expr] : []));
+}
+
+/**
+ * Each scalar subquery in `exprs` that reads the query around it (plan.md §28.5 Q4) must name one of that query's own
+ * tables, `known` — checked here, once the enclosing `FROM` is read, since a SELECT list comes before it.
+ */
+function checkCorrelatedScalars(exprs: readonly Expr[], known: ReadonlySet<string>): void {
+  for (const expr of exprs) {
+    walkExpr(expr, (e) => {
+      if (e.kind !== 'scalar') return;
+      for (const ref of outerReferencesOf(e.select)) {
+        if (known.has(ref.table!)) continue;
+        const visible = [e.select.from.name, ...known];
+        const inner = e.select.from;
+        throw new ParseError(
+          `There is no table called \`${ref.table!}\` in this subquery or the query around it.`,
+          ref.span,
+          inner.source === ref.table
+            ? `In this subquery \`${ref.table!}\` is called \`${inner.name}\` — write \`${inner.name}.${ref.name}\`.`
+            : `It can see ${visible.map((t) => `\`${t}\``).join(', ')}.`,
+        );
+      }
+    });
+  }
+}
+
+/** A correlated scalar subquery anywhere but a SELECT's list and WHERE (plan.md §28.5 Q4) is refused, saying where. */
+function refuseCorrelatedScalars(expr: Expr | undefined, where: string): void {
+  if (!expr) return;
+  walkExpr(expr, (e) => {
+    if (e.kind !== 'scalar') return;
+    const ref = outerReferencesOf(e.select)[0];
+    if (!ref) return;
+    throw new ParseError(
+      `A subquery that reads the outer query’s \`${ref.table!}\` is not supported in ${where}.`,
+      ref.span,
+      'A correlated subquery used as a value goes in a SELECT’s column list or its WHERE. In this clause a subquery runs once, on its own, before the statement.',
+    );
+  });
+}
 
 function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar' = 'whole'): SelectStatement {
+  // Only this SELECT's own WHERE may correlate: a subquery inside it starts afresh.
+  const correlating = c.correlating;
+  c.correlating = false;
   const selectToken = c.expectKeyword('SELECT', mode === 'member' ? 'after the set operator' : 'to begin the query');
   const distinct = isKeyword(c.peek(), 'DISTINCT') ? (c.next(), true) : false;
   let select = parseSelectList(c);
@@ -1669,8 +1735,9 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   if (where) checkExistsSubqueries(where, [...known]);
   let groupBy = parseGroupBy(c);
   // Qualifiers first, so `GROUP BY name` in a join is told it needs a table name rather than that `authors.name`
-  // is not grouped.
-  checkJoinValidity(select, joins, where, from);
+  // is not grouped. A correlated subquery's WHERE may name the query around it (plan.md §28.5 Q4), which checks them.
+  checkJoinValidity(select, joins, correlating && !hasJoin ? where && withoutOuterRefs(where, from) : where, from);
+  checkCorrelatedScalars([...selectExprs(select), ...(where ? [where] : [])], known);
   for (const column of groupBy?.columns ?? []) checkColumnQualifier(column, joins, from);
   // A one-table query may qualify its columns with its table's name (plan.md §27.5 S7); its rows are not qualified,
   // so the qualifier goes — before anything compares one clause's columns with another's.
@@ -1694,6 +1761,7 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
       if (e.kind === 'column') checkColumnQualifier(e, joins, from);
       else if (e.kind === 'aggregate' && e.arg.kind === 'column') checkColumnQualifier(e.arg, joins, from);
     });
+    refuseCorrelatedScalars(having, 'HAVING');
     if (!hasJoin) having = unqualifyOwn(having, from.name);
     checkHavingValidity(having, select, groupBy, havingToken);
   }
@@ -2053,6 +2121,7 @@ function parseDeleteBody(c: Cursor): DeleteStatement {
   c.expectKeyword('FROM', 'after DELETE');
   const from = parseTableRef(c);
   const where = parseOptionalWhere(c);
+  refuseCorrelatedScalars(where, 'a DELETE');
   expectStatementEnd(c);
 
   const end = where?.span.to ?? from.span.to;
@@ -2141,6 +2210,8 @@ function parseUpdateBody(c: Cursor): UpdateStatement {
   c.expectKeyword('SET', 'after the table name');
   const set = parseSetClause(c);
   const where = parseOptionalWhere(c);
+  refuseCorrelatedScalars(where, 'an UPDATE');
+  for (const a of set.assignments) refuseCorrelatedScalars(a.value, 'an UPDATE');
   expectStatementEnd(c);
 
   const end = where?.span.to ?? set.span.to;

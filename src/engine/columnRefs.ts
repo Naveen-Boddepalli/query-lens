@@ -45,6 +45,12 @@ export function referencedColumns(ast: Exclude<Statement, { kind: 'explain' | 'c
       if (join.on?.right.kind === 'column') push(join.on.right);
     }
   }
+  // A correlated scalar subquery (plan.md §28.5 Q4) is a scope of its own too; `resolveCorrelated` listed its columns,
+  // each with its table, and the WHERE parts that read its answer moved to `applyFilter`.
+  if (ast.kind === 'select') {
+    for (const clause of ast.applies ?? []) refs.push(...clause.columns);
+    if (ast.applyFilter) walkExpr(ast.applyFilter, (e) => { if (e.kind === 'column') push(e); });
+  }
   if (ast.kind === 'select' && ast.groupBy) refs.push(...ast.groupBy.columns);
   if (ast.kind === 'select' && ast.having) {
     // A HAVING predicate names grouped columns and aggregate arguments — each must exist.

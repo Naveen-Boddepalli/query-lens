@@ -464,3 +464,50 @@ describe('the derived-table generator reaches both shapes, in every form (plan.m
     for (const [key, floor] of Object.entries(floors)) expect(counts.get(key) ?? 0, `derived tables, ${key}`).toBeGreaterThan(floor);
   });
 });
+
+describe('the correlated-subquery generator reaches both strategies, and a group that is missing (plan.md §28.5 Q4)', () => {
+  const sessions = fc.sample(fc.tuple(sessionArb('correlated'), optionsArb), { seed: COVERAGE_SEED, numRuns: 1000 });
+  const counts = new Map<string, number>();
+  const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const [{ tables, steps }, options] of sessions) {
+    let current: TableSpec[] = [...tables];
+    for (const q of steps) {
+      const result = runQuery(renderQuery(q), toDatabase(current), options);
+      if (isWrite(q)) {
+        current = applyWrite(current, q, result);
+        continue;
+      }
+      if (q.kind !== 'correlated' || result.error) continue;
+      const ran = result.events.filter((e) => e.stage === 'execute');
+      const how = ran.some((e) => e.op === 'GroupJoin') ? 'unnest' : ran.some((e) => e.op === 'Apply') ? 'apply' : 'neither';
+      bump(`all:${how}`);
+      if (ran.some((e) => e.op === 'GroupJoin' && e.label.includes('finds no group'))) bump('unnest:missing-group');
+      if (q.sub.pick.k === 'agg' && q.sub.pick.agg.fn === 'COUNT' && result.rows.some((r) => r.sv === 0)) bump(`zero-count:${how}`);
+      if (q.sub.source === q.table) bump('self');
+      if (result.rows.length === 0) continue;
+      bump(`rows:${q.place}`);
+      bump(`rows:${q.sub.pick.k}`);
+    }
+  }
+
+  it('runs as an apply and unnested, finds groups missing, and COUNTs zero (plan.md §28.5 Q4)', () => {
+    // Measured with the fixed seed above, over 1,000 sessions (2026-12-04): 582 ran as an apply and 229 unnested (189
+    // outer queries had no row to run either for); 202 unnested queries met an outer row with no group, and 126 and 61
+    // returned a COUNT of 0; 336 read the outer table again. To rows: 379 in the SELECT list, 95 in WHERE, 93 both;
+    // 494 aggregates and 73 columns.
+    const floors = {
+      'all:apply': 290,
+      'all:unnest': 110,
+      'unnest:missing-group': 100,
+      'zero-count:apply': 60,
+      'zero-count:unnest': 30,
+      self: 160,
+      'rows:select': 190,
+      'rows:where': 45,
+      'rows:both': 45,
+      'rows:agg': 240,
+      'rows:col': 35,
+    };
+    for (const [key, floor] of Object.entries(floors)) expect(counts.get(key) ?? 0, `correlated subqueries, ${key}`).toBeGreaterThan(floor);
+  });
+});

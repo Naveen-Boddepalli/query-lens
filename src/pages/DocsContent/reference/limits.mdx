@@ -240,9 +240,16 @@ concept explanation.
   fold `(SELECT MAX(qty) FROM orders) - 1` and an index can serve a comparison with it.
 - **At most one row.** No row is `NULL`; two or more is an error, as in PostgreSQL (SQLite takes the first — the
   `scalar-subquery-many-rows` ledger entry).
-- **Never correlated** (plan.md §27.10): it cannot read the outer query's rows. A qualified reference to an outer
-  table is refused at parse time, an unqualified one when the subquery's own table has no such column, and both
-  errors point at `EXISTS`.
+- **Correlated only in a SELECT's list and `WHERE`, and only in one shape** (plan.md §28.5 Q4): the subquery reads
+  one table, tied to the outer query by exactly one equality in its own `WHERE` (`o.customerId = c.id`), with any
+  other condition on its own table only, and returns an aggregate or a column — no `JOIN`, `GROUP BY`, `HAVING`,
+  `ORDER BY`, `LIMIT`, `DISTINCT`, computed value or nested subquery. Not in `HAVING`, an `UPDATE` or a `DELETE`, not
+  in a query that groups or a compound member, and its name may not be one the outer query already uses. An
+  unqualified reference is always the subquery's own table's: only a qualified one reaches out.
+- **Unnested only when it returns an aggregate**, and only when asked (`subqueryStrategy: 'unnest'`, as /compare
+  does); the default is an apply, the subquery again per outer row. The grouped side is built by a HashAggregate held
+  in memory, not spilled; PostgreSQL would not unnest this at all (it has no such rewrite for a scalar subquery), and
+  SQL Server and Oracle do it with their own variants of the same COUNT fix.
 
 ## Subqueries in FROM, and WITH
 
@@ -838,9 +845,9 @@ The number is measured. The longest trace any preset, lesson or challenge makes 
 ## What's out of scope entirely
 
 Subqueries in four places only: `IN (SELECT …)` (uncorrelated, plan.md §25.4 C3), `[NOT] EXISTS` (plan.md §27.5
-S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6,
-uncorrelated), and a subquery in `FROM` or a `WITH` query (§28.5 Q3, not recursive). No correlated subquery outside
-`EXISTS`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is
+S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and
+correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query
+(§28.5 Q3, not recursive). No correlated `IN (subquery)`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is
 keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join, no transactions in
 the Playground (they exist only in [Transaction schedules](/tools/schedule)), no real
 concurrency there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.

@@ -96,9 +96,9 @@ test('the challenge index has the two groups and a count over all of them', asyn
   await expect(section.getByRole('listitem')).toHaveCount(19);
   await section.getByRole('link', { name: /Read a value that never existed/ }).click();
   await expect(page).toHaveURL(/\/challenges\/read-the-unreal$/);
-  // Twenty-nine query challenges come first (plan.md §28.5 Q1 and Q3 added one each), then two lock scripts, so this
-  // one is the thirty-second.
-  await expect(page.getByText(/32 of \d+/)).toBeVisible();
+  // Thirty query challenges come first (plan.md §28.5 Q1, Q3 and Q4 added one each), then two lock scripts, so this
+  // one is the thirty-third.
+  await expect(page.getByText(/33 of \d+/)).toBeVisible();
 });
 
 test('a schedule challenge runs a script, says what each step did, and remembers the solve', async ({ page }) => {

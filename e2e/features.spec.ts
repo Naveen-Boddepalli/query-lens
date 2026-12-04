@@ -662,6 +662,35 @@ test('compare forces a hash aggregate and a sort aggregate onto the same GROUP B
   await expect(page.getByText(/makes no difference/)).toBeVisible();
 });
 
+test('compare runs a correlated subquery as an apply and unnested, and the naive rewrite turns zero into NULL (plan.md §28.5 Q4)', async ({ page }) => {
+  await page.goto('/compare?mode=subquery');
+  await expect(page.getByRole('radio', { name: 'Apply vs. unnest (Decorrelation)' })).toHaveAttribute('aria-checked', 'true');
+
+  // The default preset counts each customer's orders: the same twelve rows either way, the unnested join reading less.
+  await expect(page.getByText(/Same 12 rows either way/)).toBeVisible();
+  const column = (heading: string) =>
+    page.locator('div.flex.flex-col.gap-2', { has: page.getByRole('heading', { name: heading, exact: true }) });
+  const stat = (heading: string, label: string) => column(heading).locator('div.contents', { hasText: label }).locator('dd');
+  const steps = async (heading: string) => Number(await stat(heading, 'trace steps').textContent());
+  expect(await steps('Apply')).toBeGreaterThan(await steps('Unnested'));
+
+  // The naive rewrite: dmitri, ines and lars come out NULL where the subquery says 0 — the COUNT bug.
+  await page.getByLabel(/Unnest the naive way/).check();
+  await expect(page.getByText(/The naive rewrite changed 3 of 12 rows/)).toBeVisible();
+  const marked = page.locator('tr[data-differs]');
+  await expect(marked).toHaveCount(3);
+  await expect(marked.first()).toContainText('dmitri');
+  await expect(marked.first()).toContainText('NULL');
+
+  // In WHERE, `= 0` then finds nobody: all three rows lost.
+  await page.getByLabel('Query').selectOption({ label: 'Customers with no orders — COUNT(*) = 0 in WHERE' });
+  await expect(page.getByText(/changed 3 of 3 rows, 3 of them lost altogether/)).toBeVisible();
+
+  // A column, not an aggregate: two rows for one customer stop both runs.
+  await page.getByLabel('Query').selectOption({ label: 'A column, not an aggregate — two rows are an error' });
+  await expect(page.getByRole('alert')).toContainText('must return at most one');
+});
+
 test('compare builds the same index two ways: bulk-loaded, it is shallower and a lookup reads fewer pages (plan.md §25.4 B3d)', async ({ page }) => {
   await page.goto('/compare');
   await page.getByRole('radio', { name: 'Index build' }).click();

@@ -10,6 +10,8 @@ export {
   isAggregateQuery,
   projectListFor,
   withSemiJoins,
+  buildSubqueryJoin,
+  withSubqueryJoins,
 } from './buildPlan.ts';
 export {
   boundedRangeSelectivity,

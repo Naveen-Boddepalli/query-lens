@@ -72,6 +72,15 @@ describe('differential — QueryLens vs SQLite', () => {
     );
   });
 
+  it('correlated scalar subqueries, as an apply and unnested (plan.md §28.5 Q4)', () => {
+    fc.assert(
+      fc.property(sessionArb('correlated'), optionsArb, ({ tables, steps }, options) => {
+        runSession(tables, steps, options);
+      }),
+      oracleParams(),
+    );
+  });
+
   it('INSERT / UPDATE / DELETE, then a read of what they left behind', () => {
     fc.assert(
       fc.property(sessionArb('any'), optionsArb, ({ tables, steps }, options) => {

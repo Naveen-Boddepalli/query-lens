@@ -47,6 +47,7 @@ import type { BPlusTree } from './index/index.ts';
 import type { Heap } from './storage/index.ts';
 import { baseTableOf } from './parser/index.ts';
 import { execute } from './exec/index.ts';
+import { SubqueryRows } from './exec/operators.ts';
 import type { ExecContext } from './exec/operators.ts';
 import { executeDelete } from './exec/delete.ts';
 import { executeInsert } from './exec/insert.ts';
@@ -59,6 +60,7 @@ import { resolveStatementSubqueries } from './subquery.ts';
 import { existsNodesIn, resolveExists } from './exists.ts';
 import { scopedDatabase, storedTable } from './scope.ts';
 import { referencedColumns } from './columnRefs.ts';
+import { hasCorrelated, resolveCorrelated } from './correlated.ts';
 import { hasDerived, resolveDerived } from './derived.ts';
 import type { DerivedNote } from './derived.ts';
 import { createTracer } from './trace.ts';
@@ -153,7 +155,8 @@ function noSuchTable(ref: TableRef, db: Database): QueryError {
  */
 function partnerTablesOf(ast: SelectStatement, db: Database): { ok: true; tables: Record<string, Table> } | { ok: false; error: QueryError } {
   const tables: Record<string, Table> = {};
-  for (const ref of [...(ast.joins ?? []).map((j) => j.table), ...existsNodesIn(ast.where).map((e) => e.subquery.from)]) {
+  const refs = [...(ast.joins ?? []).map((j) => j.table), ...existsNodesIn(ast.where).map((e) => e.subquery.from), ...(ast.applies ?? []).map((a) => a.table)];
+  for (const ref of refs) {
     const t = db.tables[ref.name];
     if (!t) return { ok: false, error: noSuchTable(ref, db) };
     tables[ref.name] = t;
@@ -336,6 +339,13 @@ export function runQuery(
     db = resolved.db;
     derivedNotes = resolved.notes;
     unnested = resolved.ast;
+  }
+  // Correlated scalar subqueries (plan.md §28.5 Q4): each becomes a clause the plan answers per row — before the tables
+  // are looked up, since each reads a table of its own.
+  if (unnested.kind === 'select' && hasCorrelated(unnested)) {
+    const correlated = resolveCorrelated(unnested);
+    if (!correlated.ok) return { events: drain(), rows: [], error: correlated.error };
+    unnested = correlated.value;
   }
   // A SELECT's aliases (plan.md §27.5 S7) name copies of their tables in `scoped`; the real `db` stays for subqueries
   // and for laying out pages.
@@ -573,6 +583,7 @@ export function runQuery(
     writtenJoinOrder,
     options.joinOrderEstimate,
     options.bushyJoins ?? true,
+    options.subqueryStrategy,
   );
 
   // Every joined table gets its own heap, its pages numbered right after whatever came before it — so all of them
@@ -586,7 +597,8 @@ export function runQuery(
   // The partners every Join reads: each JOIN's table, then each semi-joined subquery table (plan.md §27.5 S1). Each
   // stored table is laid out once: a self-join's second name (plan.md §27.5 S7) reads the first one's very pages, so
   // its second scan can find them already in the pool.
-  const partnerNames = [...joins.map((j) => j.table.name), ...semiTables];
+  // And each correlated scalar subquery's table (plan.md §28.5 Q4), which its Apply or GroupJoin reads.
+  const partnerNames = [...new Set([...joins.map((j) => j.table.name), ...semiTables, ...(selectAst.applies ?? []).map((a) => a.table.name)])];
   const heapsByStore = new Map<string, Heap>([[storedTable(table, db).name, heap]]);
   for (const name of partnerNames) {
     const store = storedTable(joinTables[name]!, db);
@@ -690,6 +702,15 @@ function whilePoolLasts(
     const rows = run();
     return { events: tracer.drain(), rows };
   } catch (e) {
+    // A correlated subquery that found two rows for one outer row (plan.md §28.5 Q4): an error, as S6's is.
+    if (e instanceof SubqueryRows) {
+      const error: QueryError = {
+        message: `The subquery \`(${e.sql})\` returned ${String(e.rows)} rows for the row with ${e.outer}, but a subquery used as a value must return at most one.`,
+        hint: 'Make it return one row for each outer row: an aggregate such as MAX(…), or a WHERE that matches at most one. (PostgreSQL stops the same way; SQLite would quietly use the first row.)',
+      };
+      tracer.emit(`The query stops: ${error.message}`, { stage: 'result', rows: [] });
+      return { events: tracer.drain(), rows: [], error };
+    }
     if (!(e instanceof PoolExhausted)) throw e;
     const error: QueryError = {
       message: `Every one of the buffer pool's ${String(options.bufferFrames)} frames is pinned, so page ${String(e.pageId)} has nowhere to be read into.`,
@@ -733,6 +754,15 @@ function runCompound(
 
   const prepared: CompoundMember[] = [];
   for (const member of compound.members) {
+    // A correlated scalar subquery (plan.md §28.5 Q4) is answered by a SELECT's own plan; a member's is not built for it.
+    if (hasCorrelated(member)) {
+      return fail({
+        message: 'A correlated subquery is not supported in a UNION, INTERSECT or EXCEPT yet.',
+        hint: 'Run that SELECT on its own.',
+        from: member.span.from,
+        to: member.span.to,
+      });
+    }
     // Each SELECT scopes its own aliases (plan.md §27.5 S7).
     const scoped = scopedDatabase(member, db);
     const { ast, writtenOrder } = applyCostOrder(member, scoped, options.rowsPerPage, options.joinOrderEstimate);

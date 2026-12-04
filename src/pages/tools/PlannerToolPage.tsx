@@ -14,6 +14,8 @@ import {
   resolveStatementSubqueries,
   renamesOf,
   resolveDerived,
+  hasCorrelated,
+  resolveCorrelated,
   runQuery,
   scopedDatabase,
   toPlanDisplay,
@@ -163,7 +165,10 @@ export function PlannerToolPage() {
       : { ok: true as const, ast: parsed.ast, db };
     if (!derived.ok) return null;
     const run = (s: string) => runQuery(s, derived.db, DEFAULT_ENGINE_OPTIONS);
-    const subqueries = resolveStatementSubqueries(derived.ast, sql, run);
+    // A correlated scalar subquery (plan.md §28.5 Q4) becomes a clause the plan answers per row: an Apply.
+    const correlated = hasCorrelated(derived.ast) ? resolveCorrelated(derived.ast) : { ok: true as const, value: derived.ast };
+    if (!correlated.ok) return null;
+    const subqueries = resolveStatementSubqueries(correlated.value, sql, run);
     if (!subqueries.ok) return null;
     const resolved = resolveExists(subqueries.value, run);
     if (!resolved.ok) return null;
@@ -172,7 +177,7 @@ export function PlannerToolPage() {
     // actually against — `users` by default, but `authors`/`posts` once a
     // typed query names one of those instead (plan.md §22.2's JOIN) — each by the
     // name the query gives it, an alias included (plan.md §27.5 S7).
-    const scoped = scopedDatabase(derived.ast, derived.db);
+    const scoped = scopedDatabase(correlated.value, derived.db);
     const fromTable = scoped.tables[ast.from.name] ?? table;
     const canonical = buildPlan(ast);
     const rpp = DEFAULT_ENGINE_OPTIONS.rowsPerPage;

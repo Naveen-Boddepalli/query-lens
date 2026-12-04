@@ -1,8 +1,8 @@
 import type { Emit } from '../trace.ts';
-import type { JoinAlgorithm, Table } from '../types.ts';
+import type { JoinAlgorithm, SubqueryStrategy, Table } from '../types.ts';
 import { columnKey, selectItemKey, tableRefSql } from '../parser/index.ts';
-import type { SelectStatement, SemiJoinClause } from '../parser/index.ts';
-import { buildAggregatePlan, buildJoinPlan, buildPlan, buildSemiJoin, distinctNodeFor, isAggregateQuery, projectListFor } from './buildPlan.ts';
+import type { ApplyClause, SelectStatement, SemiJoinClause } from '../parser/index.ts';
+import { buildAggregatePlan, buildJoinPlan, buildPlan, buildSemiJoin, buildSubqueryJoin, distinctNodeFor, isAggregateQuery, projectListFor } from './buildPlan.ts';
 import { estimatePlan, rootEstimate } from './cost.ts';
 import { costOfOrder, joinGraphFromAst, runJoinOrderDP, writtenOrderFromAst } from './joinOrder.ts';
 import { OPTIMIZER_RULES, leftmostPrefixNote, optimize } from './optimize.ts';
@@ -67,6 +67,8 @@ export function emitPlanEvents(
   joinOrderEstimate: 'step' | 'subset' = 'step',
   /** `false` leaves `bushy-join` out (`EngineOptions.bushyJoins`, plan.md §28.5 I4). */
   bushyJoins = true,
+  /** How a correlated scalar subquery runs (`EngineOptions.subqueryStrategy`, plan.md §28.5 Q4). */
+  subqueryStrategy: SubqueryStrategy = 'apply',
 ): Plan {
   const structuralJoinStrategy = joinStrategy ?? 'nested-loop';
   // Every table this query names, keyed by name — including `table` itself. A single join only ever needed the
@@ -216,6 +218,19 @@ export function emitPlanEvents(
     );
   }
 
+  // Each correlated scalar subquery (plan.md §28.5 Q4), then the WHERE conjuncts that had to wait for its answer.
+  for (const clause of ast.applies ?? []) {
+    current = buildSubqueryJoin(current, clause, subqueryStrategy);
+    emit(subqueryJoinNarration(clause, current, subqueryStrategy), { stage: 'plan', planTree: display(current) });
+  }
+  if (ast.applyFilter) {
+    current = { op: 'Filter', predicate: ast.applyFilter, child: current };
+    emit(
+      `${ast.where ? 'The rest of the WHERE clause' : 'The WHERE clause'} reads a subquery's answer, so it becomes a Filter above that, once each row has it: \`${exprToSql(ast.applyFilter)}\`.`,
+      { stage: 'plan', planTree: display(current) },
+    );
+  }
+
   if (isAggregateQuery(ast)) {
     current = buildAggregatePlan(ast, current, aggregateStrategy);
     const groupBy = ast.groupBy?.columns.map(columnKey) ?? [];
@@ -328,7 +343,7 @@ export function emitPlanEvents(
 
   // The canonical plan is a direct translation of the query text. Everything
   // below is the optimizer earning its keep.
-  const canonical = buildPlan(ast, aggregateStrategy, structuralJoinStrategy, joinTables);
+  const canonical = buildPlan(ast, aggregateStrategy, structuralJoinStrategy, joinTables, subqueryStrategy);
   let optimised = canonical;
   let before = canonical;
 
@@ -453,4 +468,39 @@ function semiJoinNarration(
   const own = sj.innerFilter ? ` The subquery's condition on ${inner} alone, \`${exprToSql(sj.innerFilter)}\`, filters that scan as it reads.` : '';
   const both = sj.residual ? ` \`${exprToSql(sj.residual)}\` names both tables, so it is checked on each pair whose keys match.` : '';
   return `${what} ${how}${fallback}${own}${both}`;
+}
+
+/**
+ * What a correlated scalar subquery becomes in the plan (plan.md §28.5 Q4), said once as it joins the tree: an apply
+ * that runs it again for every row, or the grouped LEFT JOIN unnesting makes of it — and, for a COUNT, what a row with
+ * no match gets, which is the COUNT bug's whole story.
+ */
+function subqueryJoinNarration(
+  clause: ApplyClause,
+  node: Extract<Plan, { op: 'Apply' }> | Extract<Plan, { op: 'GroupJoin' }>,
+  strategy: SubqueryStrategy,
+): string {
+  const outer = `\`${clause.outerTable}\``;
+  const inner = `\`${clause.table.name}\``;
+  const key = `\`${clause.table.name}.${clause.innerColumn}\` = \`${clause.outerTable}.${clause.outerColumn}\``;
+  const what = node.aggregate ? `\`${node.aggregate.key}\`` : `\`${node.column!}\``;
+  const own = clause.innerFilter ? ` Its own condition, \`${exprToSql(clause.innerFilter)}\`, filters ${inner} as it is read.` : '';
+  const head = `The subquery \`(${clause.sql})\` reads ${outer}, through ${key}, so its answer differs from row to row: it cannot run once, before the plan, as one that names nothing outside itself does.`;
+  if (node.op === 'Apply') {
+    const forced =
+      strategy !== 'apply' && !node.aggregate
+        ? ` Unnesting was asked for, but this subquery returns a column, not an aggregate: two matching rows must be an error, and a join would quietly return the outer row twice — so it runs as an apply.`
+        : '';
+    const value = node.aggregate
+      ? ` ${what} over the rows that match is the row's value — over none, ${node.aggregate.fn === 'COUNT' ? '0' : 'NULL'}.`
+      : ` One matching row gives the value, none gives NULL, and two stop the query with an error.`;
+    return `${head} It becomes an Apply above the plan so far: for every ${outer} row, ${inner} is read again from its first page and the subquery's answer for that row worked out — the query exactly as written, and ${inner}'s pages read once per row.${value}${own}${forced}`;
+  }
+  const missing =
+    node.aggregate?.fn === 'COUNT'
+      ? node.countBug
+        ? ` A ${outer} row with no group gets what the LEFT JOIN pads with — NULL. But the subquery over no rows is a COUNT of nothing, 0: this naive rewrite turns that zero into NULL. That is the COUNT bug.`
+        : ` A ${outer} row with no group is one the subquery finds nothing for, and a COUNT of nothing is 0 — so the rewrite puts 0 there, not the NULL a LEFT JOIN pads with. Forgetting that is the COUNT bug.`
+      : ` A ${outer} row with no group gets NULL, which is what ${what} over no rows is anyway.`;
+  return `${head} Unnested, it becomes a LEFT JOIN onto ${inner} grouped by \`${clause.innerColumn}\`: a HashAggregate computes ${what} for every group once, and each ${outer} row looks its own up — ${inner} read once in all, not once per row.${missing}${own}`;
 }

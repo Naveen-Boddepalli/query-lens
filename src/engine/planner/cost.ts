@@ -862,6 +862,25 @@ function estimateNode(
       };
       break;
     }
+    // A correlated scalar subquery (plan.md §28.5 Q4): one row out per outer row either way — only the price differs.
+    case 'Apply':
+    case 'GroupJoin': {
+      const outer = estimateNode(plan.child, table, rowsPerPage, into, otherTables);
+      const inner = estimateNode(plan.inner, tableNamed(plan.innerTable), rowsPerPage, into, otherTables);
+      estimate =
+        plan.op === 'Apply'
+          ? {
+              estRows: outer.estRows,
+              estPages: outer.estPages + outer.estRows * inner.estPages,
+              basis: `one row per ${plan.outerTable} row; the subquery reads ${plan.innerTable} again for each — ${String(outer.estRows)} × ${String(inner.estPages)} page${inner.estPages === 1 ? '' : 's'}`,
+            }
+          : {
+              estRows: outer.estRows,
+              estPages: outer.estPages + inner.estPages,
+              basis: `one row per ${plan.outerTable} row; ${plan.innerTable} is grouped once (${String(inner.estPages)} page${inner.estPages === 1 ? '' : 's'}) and each row looks its group up in memory`,
+            };
+      break;
+    }
     case 'Limit': {
       const child = estimateNode(plan.child, table, rowsPerPage, into, otherTables);
       const offset = plan.offset ?? 0;

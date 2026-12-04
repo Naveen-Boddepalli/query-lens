@@ -540,7 +540,18 @@ export interface EngineOptions {
    * same chain runs left-deep: how `/tools/join-order` sets the two runs side by side.
    */
   bushyJoins?: boolean;
+  /**
+   * How a correlated scalar subquery runs (plan.md §28.5 Q4). `apply` (the default, when absent — PostgreSQL's SubPlan)
+   * runs it again for every outer row; `unnest` groups its table by the correlation column once and LEFT JOINs each
+   * outer row to its group, putting back the 0 a COUNT over no rows is; `naive-unnest` is that rewrite without the fix,
+   * so a COUNT's zero comes out NULL — the COUNT bug, kept as an option so `/compare` can show it. A subquery that
+   * returns a column rather than an aggregate always runs as an apply: a join could not tell its two rows from one.
+   */
+  subqueryStrategy?: SubqueryStrategy;
 }
+
+/** See `EngineOptions.subqueryStrategy` (plan.md §28.5 Q4). */
+export type SubqueryStrategy = 'apply' | 'unnest' | 'naive-unnest';
 
 export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   bufferFrames: 8,

@@ -172,7 +172,8 @@ export const LEDGER: Divergence[] = [
     expect: { querylens: { error: 'is selected twice' }, sqlite: { rows: [[1, 1]] } },
   },
   {
-    // plan.md §27.5 S6: why the oracle only generates scalar subqueries that return one row at most.
+    // plan.md §27.5 S6: why the oracle only generates scalar subqueries that return one row at most — and why a
+    // correlated one that returns a column (§28.5 Q4) is keyed on `sq.id`, with no UPDATE before it that sets `id`.
     id: 'scalar-subquery-many-rows',
     title: 'A subquery used as a value returns two rows',
     kind: 'design',

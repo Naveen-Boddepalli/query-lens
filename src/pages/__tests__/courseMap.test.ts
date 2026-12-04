@@ -115,6 +115,10 @@ const CLAIMS: Record<string, string[]> = {
     'SELECT c.name FROM customers c WHERE NOT EXISTS (SELECT * FROM orders o WHERE o.customerId = c.id)',
   ],
   'a scalar subquery used as a value': ['SELECT name FROM products WHERE price > (SELECT AVG(price) FROM products)'],
+  'correlated, run again per row or unnested into a grouped join': [
+    'SELECT c.name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) FROM customers c',
+    'SELECT name FROM customers c WHERE (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) = 0',
+  ],
   'a subquery in `FROM` and a `WITH` query': [
     'SELECT * FROM (SELECT id FROM customers WHERE id > 3) AS c',
     'WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3',
@@ -131,10 +135,7 @@ const CLAIMS: Record<string, string[]> = {
 
 /** One statement per item of the row's *What is missing* cell — each must still be refused. */
 const MISSING: Record<string, string[]> = {
-  'Correlated subqueries outside `EXISTS`': [
-    'SELECT c.name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) FROM customers c',
-    'SELECT c.name FROM customers c WHERE c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)',
-  ],
+  'Correlated `IN (subquery)`': ['SELECT c.name FROM customers c WHERE c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)'],
   'window functions': ['SELECT name, ROW_NUMBER() OVER (ORDER BY id) FROM customers'],
   'recursive CTEs': ['WITH RECURSIVE r AS (SELECT * FROM orders) SELECT * FROM r'],
   DDL: ['CREATE TABLE t (id INT)', 'DROP TABLE orders'],

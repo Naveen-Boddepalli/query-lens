@@ -123,6 +123,17 @@ Work toward **v4** (plan.md §28), on `version/v4`.
   happened and why, before the plan. No `RECURSIVE`, and none in a `UNION`. The SQLite oracle generates both shapes,
   as a subquery and as a `WITH` query, with and without `MATERIALIZED`. A new challenge,
   [Through the fence](/challenges/through-the-fence), and two `shop` chips show the difference.
+- **Correlated scalar subqueries, decorrelated** (plan.md §28.5 Q4). A subquery used as a value may now read the outer
+  row in its own `WHERE`, in a SELECT's column list or its `WHERE`: `SELECT name, (SELECT COUNT(*) FROM orders o WHERE
+  o.customerId = c.id) FROM customers c`. It runs as an **apply**, the subquery's scan again for every customer, as
+  PostgreSQL's SubPlan does, or, with `subqueryStrategy: 'unnest'`, as a **LEFT JOIN onto `orders` grouped once** by
+  `customerId`: on `shop`, 152 trace steps against the apply's 1,131. A customer with no orders has no group, and the
+  join pads it with NULL where the subquery's COUNT says 0, so the engine fills the 0 back in. A new
+  [Compare](/compare?mode=subquery) mode runs both, and a switch runs the naive rewrite too, marking the three rows the
+  COUNT bug gets wrong. A column, not an aggregate, always runs as an apply, so two rows still stop the query. One
+  table, tied to the outer query by one equality; anything else is refused, saying which. The SQLite oracle generates
+  both strategies, a table correlated with itself among them. A new challenge, [Zero, not one](/challenges/zero-not-one),
+  and a `shop` chip.
 
 ### Changed
 

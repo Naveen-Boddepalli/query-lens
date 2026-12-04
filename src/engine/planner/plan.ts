@@ -38,6 +38,24 @@ export interface AggregateSpec {
 }
 
 /**
+ * What an `Apply` and a `GroupJoin` share (plan.md §28.5 Q4): the outer rows, the subquery's side, the equality that
+ * correlates them, and what the subquery returns — `aggregate` over its matching rows, or else `column` of its one
+ * matching row (two are an error). `key` is the row key the answer is stored under; `sql` the subquery as written.
+ */
+export type SubqueryJoin = {
+  child: Plan;
+  inner: Plan;
+  innerTable: string;
+  innerColumn: string;
+  outerTable: string;
+  outerColumn: string;
+  aggregate?: AggregateSpec;
+  column?: string;
+  key: string;
+  sql: string;
+};
+
+/**
  * The column a `SortAggregate` sorts on after its groups (plan.md §27.5 S5). When every DISTINCT aggregate reads one
  * column, sorting on (group, value) puts equal values side by side, so each counts only where it differs from the one
  * before — no set of seen values. `null` with no DISTINCT aggregate, or with two reading different columns: one sort
@@ -235,6 +253,20 @@ export type Plan =
    * join under it again. Only ever a `Join`'s `right`. A physical node: in the algebra it is the relation it holds.
    */
   | { op: 'Materialize'; child: Plan }
+  /**
+   * A correlated scalar subquery run as written (plan.md §28.5 Q4) — PostgreSQL's SubPlan, the textbook's *apply*: for
+   * every row `child` produces, `inner` (a scan of the subquery's table, its own conditions as the scan's filter) is
+   * opened again and read whole, and the subquery's answer for that row — over the inner rows whose `innerColumn`
+   * equals the row's `outerColumn` — is stored on it under `key`. Its price is `inner`'s pages once per outer row.
+   */
+  | ({ op: 'Apply' } & SubqueryJoin)
+  /**
+   * The same subquery unnested (plan.md §28.5 Q4): `inner` is a `HashAggregate` grouping the subquery's table by
+   * `innerColumn`, run once; each row of `child` then looks up its group — a LEFT JOIN onto the grouped table — and a
+   * row with no group gets the subquery's answer over no rows: 0 for a COUNT, NULL for the rest. `countBug` leaves the
+   * NULL a LEFT JOIN pads with, as the naive rewrite does, so a COUNT's zero comes out NULL: the COUNT bug.
+   */
+  | ({ op: 'GroupJoin'; countBug?: boolean } & SubqueryJoin)
   /** `LIMIT n`, always the outermost node when present: `Limit → Project → …`. */
   | { op: 'Limit'; count: number; /** Rows skipped first (`OFFSET m`); absent means none. */ offset?: number; child: Plan };
 
@@ -248,7 +280,9 @@ export function childOf(plan: Plan): Plan | undefined {
     plan.op === 'Sort' ||
     plan.op === 'Project' ||
     plan.op === 'Limit' ||
-    plan.op === 'Materialize'
+    plan.op === 'Materialize' ||
+    plan.op === 'Apply' ||
+    plan.op === 'GroupJoin'
     ? plan.child
     : undefined;
 }
@@ -614,7 +648,17 @@ function raOf(plan: Exclude<Plan, { op: 'Materialize' }>): RaInfo {
       return { symbol: 'δ' };
     case 'Limit':
       return { symbol: 'λ', sub: plan.offset ? `${String(plan.count)}, offset ${String(plan.offset)}` : String(plan.count) };
+    // Both forms of a correlated subquery are a left outer join of the outer rows with what the subquery returns for
+    // each (plan.md §28.5 Q4): the apply's right side depends on the row; the unnested one's is grouped once.
+    case 'Apply':
+    case 'GroupJoin':
+      return { symbol: '⟕', sub: `${plan.outerTable}.${plan.outerColumn} = ${plan.innerTable}.${plan.innerColumn}; ${subqueryValueText(plan)}` };
   }
+}
+
+/** What a correlated subquery returns per outer row, as its plan node says it (plan.md §28.5 Q4). */
+export function subqueryValueText(plan: SubqueryJoin): string {
+  return plan.aggregate ? plan.aggregate.key : plan.column!;
 }
 
 /**
@@ -864,6 +908,30 @@ function convertBody(
         children: kid(plan.child),
       };
     }
+    case 'Apply':
+      return {
+        id,
+        op: 'Apply',
+        label: `Apply ${plan.outerTable} ⟕ ${plan.innerTable}`,
+        detail: `(${plan.sql}) for each ${plan.outerTable} row: ${plan.innerTable} read again, ${plan.innerTable}.${plan.innerColumn} = ${plan.outerTable}.${plan.outerColumn}`,
+        table: plan.innerTable,
+        ...(highlight ? { highlight } : {}),
+        ...cost,
+        children: [convert(plan.child, `${id}.0`, changed, estimates), convert(plan.inner, `${id}.1`, changed, estimates)],
+      };
+    case 'GroupJoin':
+      return {
+        id,
+        op: 'GroupJoin',
+        label: `Left join (grouped) ${plan.outerTable} ⟕ ${plan.innerTable}`,
+        detail: `on: ${plan.outerTable}.${plan.outerColumn} = ${plan.innerTable}.${plan.innerColumn} · no group: ${
+          plan.aggregate?.fn === 'COUNT' && !plan.countBug ? '0' : 'NULL'
+        }${plan.countBug && plan.aggregate?.fn === 'COUNT' ? ' (the naive rewrite)' : ''}`,
+        table: plan.innerTable,
+        ...(highlight ? { highlight } : {}),
+        ...cost,
+        children: [convert(plan.child, `${id}.0`, changed, estimates), convert(plan.inner, `${id}.1`, changed, estimates)],
+      };
     case 'Limit':
       return {
         id,

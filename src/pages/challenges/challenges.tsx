@@ -169,6 +169,11 @@ const personOf = (row: Record<string, unknown>): string | null => {
 };
 
 /** The longest source the Parser sandbox takes from its link. */
+/** How many orders each `shop` customer placed (plan.md §28.5 Q4's challenge) — three placed none. */
+const ORDERS_PLACED: Readonly<Record<string, number>> = {
+  alice: 7, bruno: 5, carmen: 5, dmitri: 0, esme: 4, farid: 4, greta: 4, hugo: 3, ines: 0, jonas: 3, keiko: 3, lars: 0,
+};
+
 const PARSER_SOURCE_LIMIT = 2000;
 
 /** A small table with a NULL in it, for the NULL-semantics challenges. */
@@ -1054,6 +1059,50 @@ export const CHALLENGES: Challenge[] = [
         fence: it runs first, on its own, and no condition outside it reaches inside, so the index goes unused. Merged
         into the query, the planner sees <code className="font-mono">qty &gt; 1 AND id = 3</code> on one scan of{' '}
         <code className="font-mono">orders</code>.
+      </>
+    ),
+  },
+  {
+    // plan.md §28.5 Q4, on the `shop` preset: a count over no rows is 0 — what decorrelating a COUNT has to keep.
+    id: 'zero-not-one',
+    title: 'Zero, not one',
+    difficulty: 'Intermediate',
+    category: 'Query Planning',
+    requirements: ['Execute without error', 'Every customer, twelve rows', 'Count 0 orders for dmitri, ines and lars'],
+    brief: (
+      <>
+        Each customer and how many orders they placed. The starter joins every customer to their orders and counts —
+        and says dmitri, ines and lars placed one each, when they placed none. Return all twelve customers, with{' '}
+        <strong>0</strong> for those three.
+      </>
+    ),
+    hint: (
+      <>
+        A subquery can count one customer&rsquo;s orders and read the customer from the outer query —{' '}
+        <code className="font-mono">(SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)</code> — and over no rows a
+        COUNT is 0. Or keep the join and count a column of <code className="font-mono">orders</code>, which the padded
+        row has as NULL.
+      </>
+    ),
+    starter: 'SELECT c.name, COUNT(*)\nFROM customers c\nLEFT JOIN orders o ON o.customerId = c.id\nGROUP BY c.name;',
+    dataset: 'shop',
+    // Twelve rows, each a customer's name beside the number of orders they placed.
+    check: (r) => {
+      if (r.error || r.rows.length !== 12) return false;
+      return r.rows.every((row) => {
+        const vals = Object.values(row);
+        const name = vals.find((v) => typeof v === 'string');
+        const count = vals.find((v) => typeof v === 'number');
+        return typeof name === 'string' && ORDERS_PLACED[name] === count;
+      });
+    },
+    misconception: (
+      <>
+        <code className="font-mono">COUNT(*)</code> over a <code className="font-mono">LEFT JOIN</code> counts each
+        customer&rsquo;s orders. It counts rows, and a customer with no orders still has one: the row the join pads with
+        NULL. A planner that unnests <code className="font-mono">(SELECT COUNT(*) …)</code> into a join meets the same
+        trap from the other side — a customer with no group comes out NULL instead of 0, the COUNT bug — and has to fill
+        the 0 back in.
       </>
     ),
   },

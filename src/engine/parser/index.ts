@@ -16,7 +16,7 @@ export {
   toDisplayTree,
   updateDisplayTree,
 } from './display.ts';
-export { aggregateKeyOf, baseTableOf, childrenOf, columnKey, columnsIn, mapChildren, selectItemKey, tableRefSql, walkExpr } from './ast.ts';
+export { aggregateKeyOf, baseTableOf, childrenOf, columnKey, columnsIn, mapChildren, outerReferencesOf, selectItemKey, tableRefSql, walkExpr } from './ast.ts';
 export type {
   AggregateArg,
   AggregateFn,
@@ -42,6 +42,7 @@ export type {
   SelectList,
   SelectStatement,
   SemiJoinClause,
+  ApplyClause,
   SetOperator,
   Span,
   Statement,
