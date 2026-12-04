@@ -11,7 +11,10 @@ import type { SqlValue } from './types.ts';
 
 export type ArithOp = '+' | '-' | '*' | '/' | '%';
 
-const NUMERIC_TEXT = /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$/i;
+// `\d+(\.\d*)?`, not `\d+\.?\d*`: with the dot optional, a run of digits splits between the two `\d`s in as many
+// ways as it is long, and a long one followed by a non-digit backtracks in quadratic time (CodeQL's polynomial-ReDoS
+// alert). With the dot required inside its group, each digit has one place to go; the strings matched are the same.
+const NUMERIC_TEXT = /^\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?\s*$/i;
 
 /**
  * A value as a number, or `null` when it is not one.

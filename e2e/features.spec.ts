@@ -550,7 +550,7 @@ test('the planner sandbox runs the rewrite rules one at a time', async ({ page }
   await expect(page.getByText('optimized · unchanged')).toBeVisible();
   await expect(page.getByText(/predicate-pushdown — turned off/)).toBeVisible();
   await expect.poll(() => page.url()).toMatch(
-    /rules=constant-folding%2Cproduct-to-join%2Cjoin-predicate-pushdown%2Cjoin-algorithm-selection%2Cindex-selection%2Crange-index-selection%2Cindex-only-scan/,
+    /rules=constant-folding%2Cproduct-to-join%2Cjoin-predicate-pushdown%2Cjoin-algorithm-selection%2Cbushy-join%2Cindex-selection%2Crange-index-selection%2Cindex-only-scan/,
   );
 });
 
@@ -660,6 +660,35 @@ test('compare forces a hash aggregate and a sort aggregate onto the same GROUP B
   await page.getByLabel('SQL').fill('SELECT * FROM orders');
   await page.getByRole('button', { name: 'Run' }).click();
   await expect(page.getByText(/makes no difference/)).toBeVisible();
+});
+
+test('compare runs a correlated subquery as an apply and unnested, and the naive rewrite turns zero into NULL (plan.md §28.5 Q4)', async ({ page }) => {
+  await page.goto('/compare?mode=subquery');
+  await expect(page.getByRole('radio', { name: 'Apply vs. unnest (Decorrelation)' })).toHaveAttribute('aria-checked', 'true');
+
+  // The default preset counts each customer's orders: the same twelve rows either way, the unnested join reading less.
+  await expect(page.getByText(/Same 12 rows either way/)).toBeVisible();
+  const column = (heading: string) =>
+    page.locator('div.flex.flex-col.gap-2', { has: page.getByRole('heading', { name: heading, exact: true }) });
+  const stat = (heading: string, label: string) => column(heading).locator('div.contents', { hasText: label }).locator('dd');
+  const steps = async (heading: string) => Number(await stat(heading, 'trace steps').textContent());
+  expect(await steps('Apply')).toBeGreaterThan(await steps('Unnested'));
+
+  // The naive rewrite: dmitri, ines and lars come out NULL where the subquery says 0 — the COUNT bug.
+  await page.getByLabel(/Unnest the naive way/).check();
+  await expect(page.getByText(/The naive rewrite changed 3 of 12 rows/)).toBeVisible();
+  const marked = page.locator('tr[data-differs]');
+  await expect(marked).toHaveCount(3);
+  await expect(marked.first()).toContainText('dmitri');
+  await expect(marked.first()).toContainText('NULL');
+
+  // In WHERE, `= 0` then finds nobody: all three rows lost.
+  await page.getByLabel('Query').selectOption({ label: 'Customers with no orders — COUNT(*) = 0 in WHERE' });
+  await expect(page.getByText(/changed 3 of 3 rows, 3 of them lost altogether/)).toBeVisible();
+
+  // A column, not an aggregate: two rows for one customer stop both runs.
+  await page.getByLabel('Query').selectOption({ label: 'A column, not an aggregate — two rows are an error' });
+  await expect(page.getByRole('alert')).toContainText('must return at most one');
 });
 
 test('compare builds the same index two ways: bulk-loaded, it is shallower and a lookup reads fewer pages (plan.md §25.4 B3d)', async ({ page }) => {
@@ -1644,6 +1673,17 @@ test('one table under two names: a self-join, and its own NOT EXISTS (plan.md §
   await expect(page.getByText('11 rows returned').first()).toBeVisible();
 });
 
+test('a WITH query runs in the Playground behind its fence and merged, and the parser sandbox draws it (plan.md §28.5 Q3)', async ({ page }) => {
+  await page.goto('/playground?t=shop&x=0');
+  await page.getByRole('button', { name: 'WITH, materialized', exact: true }).click();
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByText('1 row returned').first()).toBeVisible();
+
+  await page.goto(`/tools/parser?src=${encodeURIComponent('WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3')}`);
+  await expect(page.getByRole('treeitem', { name: /^WITH/ })).toBeVisible();
+  await expect(page.getByRole('treeitem', { name: /^SELECT/ })).toHaveCount(2);
+});
+
 test('a link that names a dataset reopens on it, in the Playground and the inspector', async ({
   page,
 }) => {
@@ -2186,6 +2226,26 @@ test('the plan can be read as relational algebra, and copied as a σ π ⋈ γ e
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('\\sigma_{age > 30}');
 });
 
+test('CREATE STATISTICS on the correlated columns, and EXPLAIN ANALYZE prints both estimates (plan.md §28.5 Q1)', async ({ page }) => {
+  await page.goto('/playground?x=0');
+  await page.getByRole('button', { name: 'employees', exact: true }).click();
+  const editor = page.locator('.cm-content');
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('CREATE STATISTICS dept_office ON department, office FROM employees');
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByRole('cell', { name: 'department → office' })).toBeVisible();
+  await expect(page.getByText(/`department` fixes `office` outright/).first()).toBeVisible();
+
+  // The same session's next query reads the object: the scan's estimate is now the count, the old one beside it.
+  await page.getByRole('button', { name: 'Correlated AND' }).click();
+  await page.getByRole('button', { name: /^Run/ }).click();
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByRole('cell', { name: /SeqScan employees .*est ~10 rows, ~0 without dept_office; actual 10 rows/ })).toBeVisible();
+  await expect(page.getByText(/SeqScan employees.*q-error/)).toHaveCount(0);
+});
+
 /**
  * plan.md §25.4 B6 — EXPLAIN [ANALYZE] as SQL: the keyword works in the editor,
  * and its answer is a result you can read like any other.
@@ -2237,6 +2297,21 @@ test('the join-order page prices bushy plans beside left-deep ones, and finds wh
   await expect(section.getByRole('status').nth(1)).toContainText('1.32× fewer pages');
 });
 
+test('the join-order page runs the bushy plan, its materialized inner counted, against the left-deep one', async ({ page }) => {
+  await page.goto('/tools/join-order');
+  const section = page.getByRole('region', { name: 'The engine runs it' });
+  await section.getByRole('button', { name: 'Run both' }).click();
+  await expect(section.getByRole('status')).toContainText('Ran: (departments ⋈ projects) ⋈ (employees ⋈ timesheets)');
+  await expect(section.getByText(/Why not left-deep: /)).toBeVisible();
+  // The engine's own counters, which here equal the prices: 287,592 reads and 1,250 materialized pages written, bushy;
+  // 290,252 reads, left-deep. Both runs return the same 30,000 rows.
+  const row = (name: string) => section.getByRole('row', { name: new RegExp(`^${name} `) });
+  await expect(row('bushy')).toHaveText(/bushy\s*30,000\s*287,592\s*1,250\s*288,842/);
+  await expect(row('left-deep')).toHaveText(/left-deep\s*30,000\s*290,252\s*0\s*290,252/);
+  await section.getByText('The bushy plan, node by node').click();
+  await expect(section.getByText(/^Materialize /).first()).toBeVisible();
+});
+
 test('the histogram tool reads a range estimate off the buckets ANALYZE builds, at every bucket count', async ({ page }) => {
   await page.goto('/tools/histograms');
   await expect(page.getByRole('heading', { name: 'Histograms', exact: true })).toBeVisible();
@@ -2256,6 +2331,20 @@ test('the histogram tool reads a range estimate off the buckets ANALYZE builds, 
   await expect(page.getByLabel('Readout')).toContainText('181');
   await page.getByRole('region', { name: 'Buckets' }).getByRole('radio', { name: 'Table' }).click();
   await expect(page.getByRole('table').filter({ hasText: 'Rows (assumed)' })).toBeVisible();
+});
+
+test('the histogram tool’s extended-statistics section: each kind fixes its own estimates (plan.md §28.5 Q1)', async ({ page }) => {
+  await page.goto('/tools/histograms?xs=dependencies');
+  const section = page.getByRole('region', { name: 'Two columns at once: extended statistics' });
+  await expect(section).toBeInViewport();
+  const row = (name: string) => section.getByRole('row', { name: new RegExp(`^${name}`) });
+  await expect(row('Both columns equal')).toHaveText(/10\s*0 · 11\.00×\s*10 · 1\.00×/);
+  await expect(row('Grouped by both')).toHaveText(/25\s*250 · 9\.65×\s*250 · 9\.65×/);
+  await section.getByRole('radio', { name: 'ndistinct' }).click();
+  await expect(row('Both columns equal')).toHaveText(/0 · 11\.00×\s*0 · 11\.00×/);
+  await expect(row('Distinct pairs')).toHaveText(/250 · 9\.65×\s*25 · 1\.00×/);
+  await expect(section).toContainText('CREATE STATISTICS dept_office (ndistinct) ON department, office FROM employees;');
+  await expect.poll(() => page.url()).toContain('xs=ndistinct');
 });
 
 test('the parallel tool runs morsels on scripted workers, and work stealing outruns the slow one', async ({ page }) => {
@@ -2278,9 +2367,10 @@ test('the parallel tool runs morsels on scripted workers, and work stealing outr
 
 test('the parallel tool’s exchange section joins by broadcast or repartition, and counts the rows moved', async ({ page }) => {
   await page.goto('/tools/parallel');
-  const section = page.getByRole('region', { name: 'Exchange: a parallel hash join' });
+  const section = page.getByRole('region', { name: 'A parallel hash join: exchange, or one shared table' });
   await expect(section.getByRole('status')).toHaveText('3.58×');
-  await expect(section.getByText(/moves 3,903 rows/)).toBeVisible();
+  const ways = section.getByRole('table', { name: /The same join all three ways/ });
+  await expect(ways.getByRole('row', { name: /^Repartition both/ })).toContainText('3,903');
   await section.getByRole('radio', { name: 'Big with big' }).click();
   await section.getByRole('radio', { name: 'Repartition both' }).click();
   await expect(section.getByRole('status')).toHaveText('2.72×');
@@ -2289,6 +2379,33 @@ test('the parallel tool’s exchange section joins by broadcast or repartition, 
   await expect(section.getByRole('status')).toHaveText('4.44×');
   await expect.poll(() => page.url()).toContain('jq=few-keys');
   await expect(section.getByRole('table', { name: /Rows sent in the exchange/ })).toBeVisible();
+});
+
+test('the parallel tool’s shared hash table moves no rows and beats both exchanges on five keys (plan.md §28.5 I5)', async ({ page }) => {
+  await page.goto('/tools/parallel?jq=few-keys&jw=8');
+  const section = page.getByRole('region', { name: 'A parallel hash join: exchange, or one shared table' });
+  await section.getByRole('radio', { name: 'One shared table' }).click();
+  await expect(section.getByRole('status')).toHaveText('6.65×');
+  await expect.poll(() => page.url()).toContain('jx=shared');
+  const ways = section.getByRole('table', { name: /The same join all three ways/ });
+  await expect(ways.getByRole('row', { name: /^One shared table/ })).toHaveText(/One shared table\s*7\s*30\s*230\s*215\s*6\.65×/);
+  await expect(ways.getByRole('row', { name: /^Broadcast the smaller side/ })).toContainText('240');
+  await expect(section.getByRole('table', { name: /Nothing moves/ })).toBeVisible();
+  await expect(section.getByRole('table', { name: /Rows sent in the exchange/ })).toHaveCount(0);
+});
+
+test('the parallel tool sorts in parallel: runs on the workers, one k-way merge, the engine’s rows (plan.md §28.5 I5)', async ({ page }) => {
+  await page.goto('/tools/parallel');
+  const section = page.getByRole('region', { name: 'A parallel sort' });
+  await expect(section.getByRole('status', { name: 'Sort speedup' })).toHaveText('1.53×');
+  await expect(section.getByText('47 (6 per row)')).toBeVisible();
+  await expect(section.getByText(/18,000 sorting the runs.*18,000 in the merge/)).toBeVisible();
+  const sweep = section.getByRole('table', { name: /The same sort at every morsel size/ });
+  await expect(sweep.getByRole('row', { name: /^Speedup/ })).toHaveText(/1\.14\s*1\.22\s*1\.32\s*1\.41\s*1\.53\s*1\.57\s*1\.49/);
+  await section.getByRole('radio', { name: 'The ten largest' }).click();
+  await expect(section.getByRole('status', { name: 'Sort speedup' })).toHaveText('6.06×');
+  await expect.poll(() => page.url()).toContain('sq=top-ten');
+  await expect(section.getByRole('table', { name: /The first 5 rows of 10/ })).toBeVisible();
 });
 
 test('Compare runs one query serially and on one to eight workers, against Amdahl’s law', async ({ page }) => {
@@ -2377,6 +2494,60 @@ test('the Raft tool elects, replicates, and checks its four safety properties on
 
   await page.getByRole('radio', { name: 'Table' }).click();
   await expect(page.getByRole('table').filter({ hasText: 'wins term 4' })).toBeVisible();
+});
+
+test('the replication tool loses an acknowledged write to an asynchronous failover, and not a synchronous one', async ({ page }) => {
+  await page.goto('/tools/replication');
+  await expect(page.getByRole('heading', { name: 'Replication', exact: true })).toBeVisible();
+  await expect(page.getByText(/^12 writes, acknowledged when the leader has it: 12 acknowledged\./)).toBeVisible();
+
+  await page.getByLabel('Scenario').selectOption({ label: 'Asynchronous failover' });
+  await expect(page.getByText(/Write x = 6 was acknowledged to the client and then lost/)).toBeVisible();
+  await expect(page.getByLabel('Readout')).toContainText('Lost after acknowledging1');
+  await expect.poll(() => page.url()).toContain('crash=0');
+
+  await page.getByLabel('Scenario').selectOption({ label: 'Synchronous failover' });
+  await expect(page.getByText(/No acknowledged write was lost/)).toBeVisible();
+  await expect(page.getByLabel('Readout')).toContainText('Lost after acknowledging0');
+
+  // Replication lag, as the client sees it: reads from any follower go back in time; routed by position, they do not.
+  await page.getByLabel('Scenario').selectOption({ label: 'Reads from a lagging follower' });
+  await expect(page.getByRole('table', { name: 'The client\'s reads' })).toContainText('older than its own write');
+  await page.getByLabel('Reads go to').selectOption({ label: 'a replica as far along as the client has been, else the leader' });
+  await expect(page.getByText(/Every read, routed to a replica as far along/)).toBeVisible();
+  await expect(page.getByLabel('Scenario').locator('option:checked')).toHaveText('Reads routed by position');
+
+  await page.getByRole('radio', { name: 'Table' }).click();
+  await expect(page.getByRole('table').filter({ hasText: 'writes x = 1' })).toBeVisible();
+});
+
+test('the replication tool’s quorums: R + W ≤ N reads stale, an overlapping quorum or read repair does not', async ({ page }) => {
+  await page.goto('/tools/replication#quorums');
+  const section = page.getByRole('region', { name: 'Quorums: no leader at all' });
+  await expect(page.getByRole('status', { name: 'Quorum verdict' })).toContainText('R + W = 2 ≤ N = 3');
+  await expect(section).toContainText('3 of 20');
+  await expect(section.getByRole('table', { name: 'Each read' })).toContainText('stale');
+
+  await section.getByRole('button', { name: /^R 2, W 2:/ }).click();
+  await expect(page.getByRole('status', { name: 'Quorum verdict' })).toContainText('R + W = 4 > N = 3');
+  await expect(section.getByRole('table', { name: 'Each read' })).not.toContainText('stale');
+  await expect.poll(() => page.url()).toContain('qr=2&qw=2');
+
+  await section.getByRole('button', { name: /^R 1, W 1:/ }).click();
+  await section.getByRole('switch', { name: /Read repair/ }).click();
+  await expect(section).toContainText('0 of 20');
+  await expect.poll(() => page.url()).toContain('qrr=1');
+});
+
+test('lose what was acknowledged: cut the asynchronous leader off, and two acknowledged writes go', async ({ page }) => {
+  await page.goto('/challenges/lose-what-was-acknowledged');
+  await page.getByRole('button', { name: 'Run & check' }).click();
+  await expect(page.getByText(/Not there yet/)).toBeVisible();
+  await page.getByLabel('What goes wrong').selectOption('leader-cut');
+  await page.getByLabel('From tick').fill('40');
+  await page.getByRole('button', { name: 'Run & check' }).click();
+  await expect(page.getByText('✓ Solved.')).toBeVisible();
+  await expect(page.getByRole('link', { name: /Open this run in its tool/ })).toHaveAttribute('href', /\/tools\/replication\?.*cut=0/);
 });
 
 test('lost in the minority: cut the leader off while it takes commands, and lose them — but nothing committed', async ({ page }) => {

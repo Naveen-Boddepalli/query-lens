@@ -3,7 +3,7 @@ import { DISTRIBUTED_SCENARIOS, distributedHref } from './distributedScenarios.t
 import type { DistributedScenarioName } from './distributedScenarios.ts';
 
 /**
- * The lessons for distributed databases (plan.md §27.5 X1–X4): partitioning a table over nodes, and — as they are
+ * The lessons for distributed databases (plan.md §27.5 X1–X4, §28.5 R1): partitioning a table over nodes, and — as they are
  * built — committing across them, agreeing on a log, and joining across them. Each step links a scenario in
  * `distributedScenarios.ts`, and `__tests__/distributedLessons.test.ts` holds the numbers each quotes to the tool's own
  * model.
@@ -182,6 +182,90 @@ export const DISTRIBUTED_STEPS: Record<string, LessonStep[]> = {
         <>
           Turn off the new leader&rsquo;s no-op. Entries of an earlier term then commit only beneath one of the new term — a
           leader may not commit an old entry just by counting copies (the paper&rsquo;s Figure 8 shows why).
+        </>
+      ),
+    },
+  ],
+  replication: [
+    {
+      heading: 'Asynchronous: told it was done, and then it was not',
+      body: (
+        <>
+          A leader and three followers; the client writes {code('x')} every six ticks, and the leader ships its log every
+          two. Acknowledged <em>asynchronously</em>, a write is done as soon as the leader has it. The leader takes x = 6 at
+          tick 41, says so, and crashes at 42 — before its next shipment. At tick 53, with no follower having heard from it
+          for ten ticks, the manager promotes N1, which has five entries. The client reads x = 5 at tick 55: its own write
+          is gone. When N0 returns at 75 it steps in line as a follower and, at 76, <strong>throws away x = 6</strong>.
+        </>
+      ),
+      link: to('replAsyncFailover', 'Open the asynchronous failover'),
+    },
+    {
+      heading: 'Semi-synchronous: wait for one',
+      body: (
+        <>
+          The same crash, but a write is acknowledged only once a follower has it too. Now x = 6 is never acknowledged: the
+          leader dies holding it alone, and the client is told the write <strong>failed</strong> — so the new leader not
+          having it breaks no promise. Nothing acknowledged is lost. The price is the wait: each acknowledgement takes a
+          round trip, <strong>4.1</strong> ticks on average where asynchronous took none.
+        </>
+      ),
+      link: to('replSemiSyncFailover', 'Open the semi-synchronous failover'),
+      tryThis: (
+        <>
+          Make it synchronous — every follower that is up must have the write. The result is the same, and the wait is
+          the slowest follower&rsquo;s: 5.3 ticks on average.
+        </>
+      ),
+    },
+    {
+      heading: 'The leader cut off',
+      body: (
+        <>
+          Back to asynchronous, and instead of crashing, N0 is cut off from every other node at tick 40. It does not
+          know: it goes on taking writes and acknowledging them — x = 6 and x = 7. The followers hear nothing, and at 50 the
+          manager promotes N1. Two nodes now think they lead. When the partition heals at 75, N0 learns of the new epoch,
+          steps down, and throws away <strong>both</strong> acknowledged writes. Under synchronous acknowledgement it could
+          not have acknowledged them: nobody it could reach would have had them.
+        </>
+      ),
+      link: to('replLeaderCutOff', 'Open the cut-off leader'),
+    },
+    {
+      heading: 'Replication lag, as the client sees it',
+      body: (
+        <>
+          Nothing fails now, but one follower, N2, is slow, and the client reads each write back from any follower.{' '}
+          <strong>9 of its 12 reads</strong> go back in time: at tick 13 N3 has nothing yet, though the client was told x
+          = 1 was done — <em>read-your-writes</em> broken; at tick 31 N2 returns x = 2 after N1 returned x = 3 —{' '}
+          <em>monotonic reads</em> broken.
+        </>
+      ),
+      link: to('replStaleReads', 'Open the lagging follower'),
+      tryThis: (
+        <>
+          Send reads to a replica as far along as the client has been, and to the leader when none is. Both guarantees
+          hold, for the same twelve reads. Pinning the client to one follower keeps reads monotonic, but not its own writes.
+        </>
+      ),
+    },
+    {
+      heading: 'No leader: quorums',
+      body: (
+        <>
+          Drop the leader. Three replicas hold four keys; a write goes to all three and is done when <strong>W</strong> have
+          it, a read asks all three and takes the newest of the first <strong>R</strong> answers. With R = W = 1, and R2
+          down from tick 40 to 80, R2 misses the last write to every key — and <strong>3 of 20 reads</strong> are answered
+          first by R2, with a version older than one already acknowledged. With R = W = 2, R + W &gt; N: every read meets a
+          replica that has the write, and none is stale — but a read now waits 4.1 ticks instead of 2.9, a write 4.5
+          instead of 2.8.
+        </>
+      ),
+      link: to('quorumOne', 'Open the quorums'),
+      tryThis: (
+        <>
+          Keep R = W = 1 and turn on read repair: each read that hears R2&rsquo;s old version sends it the new one, and no read
+          is stale.
         </>
       ),
     },

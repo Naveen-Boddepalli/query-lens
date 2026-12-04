@@ -40,6 +40,8 @@ export const TONES: Record<string, string> = {
   Set: LIST,
   Assignment: AMBER_50,
   From: VIOLET_60,
+  // WITH (plan.md §28.5 Q3) names queries the statement reads as tables — FROM's hue.
+  With: VIOLET_60,
   Into: VIOLET_60,
   Where: AMBER_60,
   Having: AMBER_60,

@@ -42,9 +42,9 @@ export interface ShapeSearch {
   nodeNames: readonly string[];
   /** Every non-empty subset's row estimate — the same whichever way it is joined. */
   rows: ReadonlyMap<number, number>;
-  /** The cheapest left-deep plan for every subset. */
+  /** The cheapest left-deep plan for every subset — every connected one, with `connectedOnly`. */
   leftDeep: ReadonlyMap<number, ShapePlan>;
-  /** The cheapest plan of any shape for every subset. */
+  /** The cheapest plan of any shape for every subset — every connected one, with `connectedOnly`. */
   bushy: ReadonlyMap<number, ShapePlan>;
   /** Every split the bushy search priced for each subset of two or more tables, cheapest first. */
   splits: ReadonlyMap<number, readonly ShapeSplit[]>;
@@ -59,16 +59,15 @@ const popcount = (mask: number): number => {
   return count;
 };
 
-/** Searches both shapes over the subset lattice. `nodes` must be non-empty. */
-export function searchJoinShapes(nodes: readonly JoinOrderNode[], edges: readonly JoinOrderEdge[], rowsPerPage: number): ShapeSearch {
+/**
+ * System R's row estimate for every non-empty subset of `nodes` (bit `i` is `nodes[i]`): the product of its tables'
+ * rows, each predicate inside it keeping one row in `max(V(a), V(b))` — one size per set of tables, however joined.
+ */
+export function subsetRowEstimates(nodes: readonly JoinOrderNode[], edges: readonly JoinOrderEdge[]): Map<number, number> {
   const n = nodes.length;
-  if (n === 0) throw new Error('unreachable: searchJoinShapes needs at least one table');
-  const nodeNames = nodes.map((t) => t.name);
-  const bitOf = new Map(nodeNames.map((name, i) => [name, 1 << i]));
-  const fullMask = (1 << n) - 1;
-
+  const bitOf = new Map(nodes.map((t, i) => [t.name, 1 << i]));
   const rows = new Map<number, number>();
-  for (let mask = 1; mask <= fullMask; mask++) {
+  for (let mask = 1; mask < 1 << n; mask++) {
     let estimate = 1;
     for (let i = 0; i < n; i++) if (mask & (1 << i)) estimate *= nodes[i]!.rows;
     for (const e of edges) {
@@ -79,7 +78,35 @@ export function searchJoinShapes(nodes: readonly JoinOrderNode[], edges: readonl
     }
     rows.set(mask, Math.max(0, Math.round(estimate)));
   }
+  return rows;
+}
+
+/**
+ * Searches both shapes over the subset lattice. `nodes` must be non-empty. With `connectedOnly` (plan.md §28.5 I4) a
+ * split with no predicate across it is never priced, so every plan found is one the engine can run — no cross product,
+ * each join on one predicate of the graph — and a subset whose tables are not connected has no plan at all. The
+ * explorer prices cross products too, as the textbook search does.
+ */
+export function searchJoinShapes(
+  nodes: readonly JoinOrderNode[],
+  edges: readonly JoinOrderEdge[],
+  rowsPerPage: number,
+  { connectedOnly = false }: { connectedOnly?: boolean } = {},
+): ShapeSearch {
+  const n = nodes.length;
+  if (n === 0) throw new Error('unreachable: searchJoinShapes needs at least one table');
+  const nodeNames = nodes.map((t) => t.name);
+  const bitOf = new Map(nodeNames.map((name, i) => [name, 1 << i]));
+  const fullMask = (1 << n) - 1;
+
+  const rows = subsetRowEstimates(nodes, edges);
   const resultPages = (mask: number) => Math.max(1, Math.ceil(rows.get(mask)! / rowsPerPage));
+  const pairs = edges.flatMap((e) => {
+    const a = bitOf.get(e.a);
+    const b = bitOf.get(e.b);
+    return a === undefined || b === undefined ? [] : [[a, b] as const];
+  });
+  const joinable = (x: number, y: number) => !connectedOnly || pairs.some(([a, b]) => (x & a && y & b) || (x & b && y & a));
 
   const leftDeep = new Map<number, ShapePlan>();
   const bushy = new Map<number, ShapePlan>();
@@ -110,18 +137,18 @@ export function searchJoinShapes(nodes: readonly JoinOrderNode[], edges: readonl
     let bestLeft: ShapePlan | null = null;
     for (let i = 0; i < n; i++) {
       const bit = 1 << i;
-      if (!(mask & bit)) continue;
+      if (!(mask & bit) || !leftDeep.has(mask & ~bit) || !joinable(mask & ~bit, bit)) continue;
       steps.leftDeep += 1;
       const plan = join(leftDeep, mask & ~bit, bit);
       if (!bestLeft || plan.pages < bestLeft.pages) bestLeft = plan;
     }
-    leftDeep.set(mask, bestLeft!);
+    if (bestLeft) leftDeep.set(mask, bestLeft);
 
     // Bushy: every ordered split into a non-empty outer and inner, each its cheapest way.
     const tried: ShapeSplit[] = [];
     let bestAny: ShapePlan | null = null;
     for (let inner = 1; inner < mask; inner++) {
-      if ((inner & ~mask) !== 0) continue;
+      if ((inner & ~mask) !== 0 || !bushy.has(mask & ~inner) || !bushy.has(inner) || !joinable(mask & ~inner, inner)) continue;
       steps.bushy += 1;
       const plan = join(bushy, mask & ~inner, inner);
       tried.push({ outer: mask & ~inner, inner, pages: plan.pages });
@@ -129,7 +156,7 @@ export function searchJoinShapes(nodes: readonly JoinOrderNode[], edges: readonl
     }
     tried.sort((a, b) => a.pages - b.pages);
     splits.set(mask, tried);
-    bushy.set(mask, bestAny!);
+    if (bestAny) bushy.set(mask, bestAny);
   }
 
   return { nodeNames, rows, leftDeep, bushy, splits, steps, fullMask };

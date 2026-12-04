@@ -7,6 +7,8 @@
  *     worker-ready even though v0 runs it on the main thread
  */
 
+import type { EngineLog } from './recovery/engineLog.ts';
+
 export type SqlValue = string | number | boolean | null;
 export type Row = Record<string, SqlValue>;
 
@@ -123,6 +125,11 @@ export interface PlanNode {
   estRows?: number;
   /** The heuristic behind `estRows`, in a few words. */
   estBasis?: string;
+  /**
+   * Set when extended statistics (plan.md §28.5 Q1) priced this node: the statistics object, and what the estimate
+   * would have been without it — every column independent — so a plan can show both.
+   */
+  estWithout?: { rows: number; statistics: string };
   /** The same disambiguator a matching `execute` event's own `table` carries — see its doc comment. */
   table?: string;
   children?: PlanNode[];
@@ -172,7 +179,7 @@ export type StepEventBody =
   | { stage: 'parse'; ast: ASTNode; span?: Span }
   /** `whyNot` is set only on the two join-order narration steps (plan.md §25.4 C5, fourth slice) — see `WhyNot`'s own doc comment. */
   | { stage: 'plan'; planTree: PlanNode; whyNot?: WhyNot }
-  /** `whyNot` is set only for a step a cost-based rule produced — `index-selection`, `range-index-selection`, `join-algorithm-selection` (plan.md §25.4 C5, fourth slice); see `WhyNot`'s own doc comment. */
+  /** `whyNot` is set only for a step a cost-based rule produced — `index-selection`, `range-index-selection`, `join-algorithm-selection` (plan.md §25.4 C5, fourth slice), `bushy-join` (plan.md §28.5 I4); see `WhyNot`'s own doc comment. */
   | { stage: 'optimize'; rule: string; before: PlanNode; after: PlanNode; whyNot?: WhyNot }
   /**
    * `table` disambiguates two nodes of the same `op` in one plan — a multi-join chain's several `SeqScan`s, or
@@ -191,6 +198,18 @@ export type StepEventBody =
   | { stage: 'buffer'; action: 'miss'; pageId: number }
   /** A page a `Sort` produced (a run, or a merge-pass output) rather than read off disk. */
   | { stage: 'buffer'; action: 'write'; pageId: number; frameId: number }
+  /**
+   * A write-ahead log's record (plan.md §28.5 I2): a change to a row on `pageId`, appended to the log buffer before the
+   * page is changed, at log sequence number `lsn`. The page takes that pageLSN and is dirty in the pool.
+   */
+  | { stage: 'buffer'; action: 'log'; pageId: number; lsn: number }
+  /** The log forced to disk through `lsn` before dirty page `pageId` may be written: the write-ahead rule. */
+  | { stage: 'buffer'; action: 'flush'; pageId: number; lsn: number }
+  /**
+   * A `ROLLBACK`'s undo of one change (plan.md §28.5 I3): compensation record `lsn`, logged before page `pageId` takes
+   * back the value record `undoes` replaced. The page takes that pageLSN.
+   */
+  | { stage: 'buffer'; action: 'undo'; pageId: number; lsn: number; undoes: number }
   | {
       stage: 'buffer';
       action: 'evict';
@@ -242,7 +261,27 @@ export type StepEventBody =
       pageId: number;
       mode: 'shared' | 'exclusive';
     }
-  | { stage: 'result'; rows: Row[] };
+  /** `cut` is set only when the trace hit its ceiling (`trace.ts`'s `TRACE_BUDGET`, plan.md §28.5 I1). */
+  | { stage: 'result'; rows: Row[]; cut?: TraceCut };
+
+/**
+ * A trace past its ceiling keeps its first steps and its result step; this, on the result step, is what the steps it
+ * dropped would have added up to — so the counters at the last step, and `EXPLAIN ANALYZE`, are the whole run's.
+ */
+export interface TraceCut {
+  /** Steps kept before the result step. */
+  kept: number;
+  /** Steps the run took before the result step, kept or not. */
+  total: number;
+  /** The buffer pool's counts over the whole run, folded as `viewState.ts` folds them. */
+  bufferStats: { hits: number; misses: number; evictions: number; writes: number; prefetches: number };
+  /** Locks acquired over the whole run. */
+  locksTaken: number;
+  /** Each operator's last reported row count, in first-reported order — the view state's `operators`. */
+  operators: { op: string; rowsProduced: number }[];
+  /** Each operator's largest reported row count, by operator and table — what `EXPLAIN ANALYZE` calls actual. */
+  actualRows: { op: string; table?: string; rowsProduced: number }[];
+}
 
 export type StepEvent = StepEventBase & StepEventBody;
 
@@ -297,6 +336,34 @@ export interface Table {
    * when it is absent.
    */
   stats?: TableStats;
+  /**
+   * The table's extended statistics objects (plan.md §28.5 Q1), as `CREATE STATISTICS` defined them — definitions
+   * only. `ANALYZE` computes them into `stats.extended`; until the table has been analyzed at all, the planner reads
+   * them off the live rows, as it does every column's statistics. The caller persists this the way it does `stats`.
+   */
+  statistics?: ExtendedStatisticsDef[];
+}
+
+/** The kinds of extended statistics QueryLens builds — two of PostgreSQL's three (no `mcv`). */
+export type ExtendedStatisticsKind = 'dependencies' | 'ndistinct';
+
+/** `CREATE STATISTICS name (kinds) ON a, b FROM table` (plan.md §28.5 Q1): what to compute about two columns together. */
+export interface ExtendedStatisticsDef {
+  name: string;
+  columns: [string, string];
+  kinds: ExtendedStatisticsKind[];
+}
+
+/**
+ * One extended statistics object, computed (plan.md §28.5 Q1). PostgreSQL's `pg_stats_ext` names them: `dependencies`
+ * holds, for each direction, the fraction of rows whose first column's value fixes the second's — the rows in groups
+ * (by the first column) where every row has the same second value; `ndistinct` counts the distinct pairs.
+ */
+export interface ExtendedStatistics {
+  name: string;
+  columns: [string, string];
+  dependencies?: { from: string; to: string; degree: number }[];
+  ndistinct?: number;
 }
 
 /**
@@ -334,6 +401,8 @@ export interface ColumnStats {
 export interface TableStats {
   rowCount: number;
   columns: Record<string, ColumnStats>;
+  /** The table's extended statistics objects as `ANALYZE` computed them (plan.md §28.5 Q1); absent when it had none. */
+  extended?: ExtendedStatistics[];
 }
 
 /** One index a table declares — its columns in key order. More than one column makes it composite. */
@@ -459,7 +528,30 @@ export interface EngineOptions {
    * smaller, often shallower tree, so a lookup reads fewer pages. The answers are identical either way.
    */
   indexBuild?: IndexBuildOptions;
+  /**
+   * How the join-order search sizes each join (plan.md §28.5 I4): `step` (the default, when absent) from the table each
+   * join adds, `subset` with System R's one size per set of tables — the bushy search's. An option, not the default,
+   * because it changes the order `shop`'s three-table join runs in.
+   */
+  joinOrderEstimate?: 'step' | 'subset';
+  /**
+   * Whether the optimizer may run a bushy join tree (plan.md §28.5 I4) — absent means it may: `bushy-join` fires only
+   * when every join of a chain is a nested loop and a bushy tree is priced cheaper. `false` leaves the rule out, so the
+   * same chain runs left-deep: how `/tools/join-order` sets the two runs side by side.
+   */
+  bushyJoins?: boolean;
+  /**
+   * How a correlated scalar subquery runs (plan.md §28.5 Q4). `apply` (the default, when absent — PostgreSQL's SubPlan)
+   * runs it again for every outer row; `unnest` groups its table by the correlation column once and LEFT JOINs each
+   * outer row to its group, putting back the 0 a COUNT over no rows is; `naive-unnest` is that rewrite without the fix,
+   * so a COUNT's zero comes out NULL — the COUNT bug, kept as an option so `/compare` can show it. A subquery that
+   * returns a column rather than an aggregate always runs as an apply: a join could not tell its two rows from one.
+   */
+  subqueryStrategy?: SubqueryStrategy;
 }
+
+/** See `EngineOptions.subqueryStrategy` (plan.md §28.5 Q4). */
+export type SubqueryStrategy = 'apply' | 'unnest' | 'naive-unnest';
 
 export const DEFAULT_ENGINE_OPTIONS: EngineOptions = {
   bufferFrames: 8,
@@ -499,6 +591,23 @@ export interface RunResult {
    * a caller never re-attaches has no effect beyond its own trace and `rows`' one-time printout.
    */
   analyze?: { table: string; stats: TableStats };
+  /**
+   * Present only for a successful `CREATE STATISTICS` (plan.md §28.5 Q1): the definition, which the caller appends to
+   * the table's `statistics` the way it attaches `analyze.stats` — nothing in the engine keeps it otherwise.
+   */
+  statistics?: { table: string; definition: ExtendedStatisticsDef };
+  /**
+   * The write-ahead log a logged write leaves (plan.md §28.5 I2), present only when the caller attached one
+   * (`RunHooks.engineLog`) and the write succeeded — or a `BEGIN`, `COMMIT` or `ROLLBACK` did. The caller keeps it for
+   * the next statement, as it keeps `write.rows`.
+   */
+  engineLog?: EngineLog;
+  /**
+   * A `BEGIN`, `COMMIT` or `ROLLBACK` run on that log (plan.md §28.5 I3): which, and the transaction it began or ended.
+   * After a `ROLLBACK`, `database` is what the log holds now — the rows as they were before `BEGIN` — and the caller
+   * holds it, as it holds a write's rows.
+   */
+  transaction?: { kind: 'begin' | 'commit' | 'rollback'; txn: string; database?: Database };
 }
 
 export type WriteOutcome =

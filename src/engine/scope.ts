@@ -16,7 +16,7 @@ import type { Database, Table } from './types.ts';
  * queries of their own (`IN`, scalar) are handed the real `db`, and scope their own names.
  */
 export function scopedDatabase(ast: SelectStatement, db: Database): Database {
-  const refs = [ast.from, ...(ast.joins ?? []).map((j) => j.table), ...existsNodesIn(ast.where).map((e) => e.subquery.from)];
+  const refs = [ast.from, ...(ast.joins ?? []).map((j) => j.table), ...existsNodesIn(ast.where).map((e) => e.subquery.from), ...(ast.applies ?? []).map((a) => a.table)];
   const aliased = refs.filter((ref) => ref.source !== undefined && db.tables[ref.source] !== undefined);
   if (aliased.length === 0) return db;
   const tables = { ...db.tables };

@@ -63,6 +63,24 @@ describe('differential — QueryLens vs SQLite', () => {
     );
   });
 
+  it('subqueries in FROM and WITH queries, inlined and materialized (plan.md §28.5 Q3)', () => {
+    fc.assert(
+      fc.property(sessionArb('derived'), optionsArb, ({ tables, steps }, options) => {
+        runSession(tables, steps, options);
+      }),
+      oracleParams(),
+    );
+  });
+
+  it('correlated scalar subqueries, as an apply and unnested (plan.md §28.5 Q4)', () => {
+    fc.assert(
+      fc.property(sessionArb('correlated'), optionsArb, ({ tables, steps }, options) => {
+        runSession(tables, steps, options);
+      }),
+      oracleParams(),
+    );
+  });
+
   it('INSERT / UPDATE / DELETE, then a read of what they left behind', () => {
     fc.assert(
       fc.property(sessionArb('any'), optionsArb, ({ tables, steps }, options) => {

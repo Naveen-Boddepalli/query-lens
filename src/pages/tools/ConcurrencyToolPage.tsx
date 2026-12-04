@@ -11,6 +11,7 @@ import { StepList } from '../../ui/ScheduleStepList.tsx';
 import { SCHEDULE_COLUMNS, scheduleRows } from '../../ui/transactionTables.ts';
 import { ScrollRegion } from '../../ui/ScrollRegion.tsx';
 import { useAddressBarQuery } from '../../ui/addressBar.ts';
+import { SSI_EXAMPLES } from '../../ui/ssiExamples.ts';
 
 /**
  * plan.md §25.4 D6: one schedule, run under every concurrency-control protocol the schedule runner implements. The
@@ -215,9 +216,9 @@ export function ConcurrencyToolPage() {
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 p-6 sm:p-8">
       <PageHeader title="Concurrency-control compare">
-        One schedule, five ways to keep it correct: locks that make a statement wait, timestamps that
-        abort what arrives too late, validation that checks at <code>COMMIT</code>, and snapshots with and without a
-        read check. Each row is that protocol actually running the schedule below; the table is its bill. Edit the
+        One schedule, six ways to keep it correct: locks that make a statement wait, timestamps that
+        abort what arrives too late, validation that checks at <code>COMMIT</code>, and snapshots — plain, with a read
+        check at <code>COMMIT</code>, and with PostgreSQL&rsquo;s serializable snapshot isolation. Each row is that protocol actually running the schedule below; the table is its bill. Edit the
         schedule, or build your own, in the{' '}
         <Link to={`/tools/schedule?${editParams.toString()}`} className="underline underline-offset-2 hover:text-ink">
           transaction schedules
@@ -383,6 +384,55 @@ export function ConcurrencyToolPage() {
           </DataView>
         </div>
       </div>
+
+      <SsiSection />
     </div>
+  );
+}
+
+/**
+ * plan.md §28.5 Q2: where SSI and the read check part ways, on three transactions — more sessions than the schedule
+ * above takes, so a fixed pair of schedules, each run on the engine as the page loads.
+ */
+function SsiSection() {
+  const names = (sessions: string[]) => (sessions.length === 0 ? 'nobody' : sessions.join(' and '));
+  return (
+    <section className={`${panelSurface} p-4`} aria-label="Where SSI and the read check part ways">
+      <h2 className="mb-1 text-body font-semibold text-ink">Where SSI and the read check part ways</h2>
+      <p className="mb-3 text-label text-ink-dim">
+        Three transactions in a chain of rw edges: A reads account 1, B reads account 2 and writes account 1 (A →rw B),
+        C writes account 2 (B →rw C). B is the pivot. SSI aborts it only when C, at the far end, commits before both the
+        others; the read check aborts it whenever anything it read changed under it. Only the order of the commits
+        differs between the two schedules.
+      </p>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {SSI_EXAMPLES.map((ex) => (
+          <div key={ex.id} className="rounded-lg border border-edge p-3" role="group" aria-label={ex.label}>
+            <h3 className="mb-2 text-label font-semibold text-ink">{ex.label}</h3>
+            <ol className="mb-2 space-y-0.5 text-label">
+              {ex.steps.map((step, i) => (
+                <li key={i} className="flex items-baseline gap-2">
+                  <span className={pill}>{step.session}</span>
+                  <code className="min-w-0 break-words font-mono text-ink">{step.sql}</code>
+                </li>
+              ))}
+            </ol>
+            <ul className="space-y-0.5 text-label text-ink">
+              <li>Read check aborts {names(ex.check)}.</li>
+              <li>SSI aborts {names(ex.ssi)}.</li>
+              <li className="text-ink-dim">
+                With no check at all, all three commit, and the run is serializable as{' '}
+                {ex.serialOrder ? ex.serialOrder.join(', then ') : 'no order'}.
+              </li>
+            </ul>
+            <p className="mt-2 text-label text-ink-dim">
+              {ex.ssi.length === 0
+                ? 'A committed before C, so C is not first: SSI lets B go, and the check throws it away for a change no serial order minds.'
+                : 'C committed first. SSI cannot tell this from a real cycle, which would need only one more edge from C back to A, so it aborts B: a false positive, the price of tracking rw edges alone.'}
+            </p>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

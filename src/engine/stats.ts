@@ -11,7 +11,7 @@
  * once wrong — until `ANALYZE` runs again (plan.md §25.4 C2 is where that staleness is made to matter).
  */
 
-import type { ColumnStats, Row, SqlValue, Table, TableStats } from './types.ts';
+import type { ColumnStats, ExtendedStatistics, ExtendedStatisticsDef, Row, SqlValue, Table, TableStats } from './types.ts';
 import { compareValues } from './value.ts';
 
 /** How many of a column's most frequent values get their own entry, PostgreSQL's own default. */
@@ -105,11 +105,74 @@ function analyzeColumn(rows: readonly Row[], column: string, buckets: number): C
   };
 }
 
-/** The table's statistics, as of right now — what `ANALYZE <table> [WITH n BUCKETS]` computes. */
+/**
+ * How far `from`'s value fixes `to`'s (plan.md §28.5 Q1), PostgreSQL's `dependency_degree`: the rows are grouped by
+ * `from`, a group *supports* the dependency when every row in it has the same `to`, and the degree is the fraction
+ * of all rows in supporting groups — 1 when `from` decides `to` outright, near 0 when it says nothing. A NULL is a
+ * value like any other here, as it is to PostgreSQL's sort.
+ */
+export function dependencyDegree(rows: readonly Row[], from: string, to: string): number {
+  if (rows.length === 0) return 0;
+  const groups = new Map<string, { to: string; rows: number; same: boolean }>();
+  for (const row of rows) {
+    const key = JSON.stringify(row[from] ?? null);
+    const value = JSON.stringify(row[to] ?? null);
+    const group = groups.get(key);
+    if (!group) groups.set(key, { to: value, rows: 1, same: true });
+    else {
+      group.rows += 1;
+      if (group.to !== value) group.same = false;
+    }
+  }
+  let supporting = 0;
+  for (const group of groups.values()) if (group.same) supporting += group.rows;
+  return supporting / rows.length;
+}
+
+/** Distinct pairs of `a` and `b` (plan.md §28.5 Q1), a NULL counting as a value — the groups a `GROUP BY a, b` makes. */
+export function pairNdistinct(rows: readonly Row[], a: string, b: string): number {
+  const seen = new Set<string>();
+  for (const row of rows) seen.add(JSON.stringify([row[a] ?? null, row[b] ?? null]));
+  return Math.max(1, seen.size);
+}
+
+/** One extended statistics object, computed over `rows` (plan.md §28.5 Q1): only the kinds its definition asks for. */
+export function computeExtended(rows: readonly Row[], def: ExtendedStatisticsDef): ExtendedStatistics {
+  const [a, b] = def.columns;
+  return {
+    name: def.name,
+    columns: def.columns,
+    ...(def.kinds.includes('dependencies')
+      ? {
+          dependencies: [
+            { from: a, to: b, degree: dependencyDegree(rows, a, b) },
+            { from: b, to: a, degree: dependencyDegree(rows, b, a) },
+          ],
+        }
+      : {}),
+    ...(def.kinds.includes('ndistinct') ? { ndistinct: pairNdistinct(rows, a, b) } : {}),
+  };
+}
+
+/**
+ * The table's statistics, as of right now — what `ANALYZE <table> [WITH n BUCKETS]` computes: every column's, and every
+ * extended statistics object `CREATE STATISTICS` defined on it (plan.md §28.5 Q1).
+ */
 export function analyzeTable(table: Table, buckets: number = DEFAULT_HISTOGRAM_BUCKETS): TableStats {
   const columns: Record<string, ColumnStats> = {};
   for (const column of table.columns) columns[column] = analyzeColumn(table.rows, column, buckets);
-  return { rowCount: table.rows.length, columns };
+  const defs = table.statistics ?? [];
+  return { rowCount: table.rows.length, columns, ...(defs.length > 0 ? { extended: defs.map((d) => computeExtended(table.rows, d)) } : {}) };
+}
+
+/** An extended statistics object as result rows, one per thing it holds, after PostgreSQL's `pg_stats_ext`. */
+export function extendedToRows(stats: ExtendedStatistics): Row[] {
+  const rows: Row[] = [];
+  for (const d of stats.dependencies ?? []) {
+    rows.push({ statistics: stats.name, kind: 'dependencies', columns: `${d.from} → ${d.to}`, value: Math.round(d.degree * 1000) / 1000 });
+  }
+  if (stats.ndistinct !== undefined) rows.push({ statistics: stats.name, kind: 'ndistinct', columns: stats.columns.join(', '), value: stats.ndistinct });
+  return rows;
 }
 
 function describeValue(value: SqlValue): string {

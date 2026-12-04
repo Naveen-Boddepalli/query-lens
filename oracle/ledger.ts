@@ -172,7 +172,8 @@ export const LEDGER: Divergence[] = [
     expect: { querylens: { error: 'is selected twice' }, sqlite: { rows: [[1, 1]] } },
   },
   {
-    // plan.md §27.5 S6: why the oracle only generates scalar subqueries that return one row at most.
+    // plan.md §27.5 S6: why the oracle only generates scalar subqueries that return one row at most — and why a
+    // correlated one that returns a column (§28.5 Q4) is keyed on `sq.id`, with no UPDATE before it that sets `id`.
     id: 'scalar-subquery-many-rows',
     title: 'A subquery used as a value returns two rows',
     kind: 'design',
@@ -182,5 +183,17 @@ export const LEDGER: Divergence[] = [
     steps: ['SELECT n FROM t WHERE n = (SELECT n FROM t)'],
     columns: ['n'],
     expect: { querylens: { error: 'returned 2 rows' }, sqlite: { rows: [[1]] } },
+  },
+  {
+    // plan.md §28.5 Q3: why every generated subquery in FROM is named.
+    id: 'derived-table-name',
+    title: 'A subquery in FROM with no name',
+    kind: 'design',
+    querylens: 'An error: the outer query needs a name to call its columns by, as PostgreSQL says.',
+    sqlite: 'Runs, the subquery unnamed.',
+    tables: t([{ name: 'n', type: 'int' }], [{ n: 1 }, { n: 2 }]),
+    steps: ['SELECT n FROM (SELECT n FROM t WHERE n > 1)'],
+    columns: ['n'],
+    expect: { querylens: { error: 'needs a name' }, sqlite: { rows: [[2]] } },
   },
 ];

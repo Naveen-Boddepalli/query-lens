@@ -243,9 +243,100 @@ export type Query =
       limit?: number;
       offset?: number;
     }
+  | {
+      /**
+       * A subquery in `FROM` or a `WITH` query (plan.md §28.5 Q3), read by an outer query of one table, `d`. `form` is
+       * how it is written: `(…) AS d`, `WITH d AS (…)`, or `WITH d AS MATERIALIZED (…)`; `inner` is what it is.
+       */
+      kind: 'derived';
+      form: 'subquery' | 'with' | 'materialized';
+      inner: DerivedInner;
+      /** The outer query's columns, all `d`'s, unqualified. */
+      proj: Ref[] | '*';
+      where: Pred[];
+      order?: OrderSpec;
+      limit?: number;
+      offset?: number;
+    }
+  | {
+      /**
+       * A correlated scalar subquery (plan.md §28.5 Q4) over an outer query of one table, `table`, unaliased: in the
+       * SELECT list as `v`, in `WHERE` compared with a literal, or both. QueryLens runs it as an apply or unnested — the
+       * engine option — and SQLite as SQLite does; the answers must agree, a COUNT over no rows included.
+       */
+      kind: 'correlated';
+      table: string;
+      proj: Ref[];
+      sub: CorrelatedSub;
+      place: 'select' | 'where' | 'both';
+      /** The `WHERE` test on the subquery's value, when `place` puts it there. */
+      test?: { op: Op; lit: SqlValue };
+      where: Pred[];
+      limit?: undefined;
+      offset?: undefined;
+    }
   | { kind: 'insert'; table: string; columns?: string[]; values: SqlValue[] }
   | { kind: 'update'; table: string; set: { col: string; value: SqlValue; expr?: Arith }[]; where: Pred[] }
   | { kind: 'delete'; table: string; where: Pred[] };
+
+/**
+ * The query inside a derived table (plan.md §28.5 Q3), in one of three shapes. `rows` — some columns of one table, or
+ * `*`, filtered — is what QueryLens inlines into the outer query (unless it is written `MATERIALIZED`); `distinct`, the
+ * same with DISTINCT, and `grouped` — a column and `COUNT(*)` for each of its values, named `(g, c)` by the WITH
+ * query's column list — are what it must run first. SQLite has no column list on a subquery in FROM, and QueryLens no
+ * `AS` on an aggregate, so `grouped` is only ever a WITH query.
+ */
+export interface DerivedInner {
+  table: string;
+  shape: 'rows' | 'distinct' | 'grouped';
+  /** For `grouped`, the one column it groups by. */
+  proj: Ref[] | '*';
+  where: Pred[];
+}
+
+/**
+ * A correlated scalar subquery (plan.md §28.5 Q4): one table read as `sq`, tied to the outer query by `sq.key.inner =
+ * key.outer`, with further conditions on `sq` alone. It returns an aggregate — or, keyed on `id`, which every table keeps
+ * unique, the one column of at most one row (two are an error in QueryLens and the first row in SQLite, the ledger's
+ * `scalar-subquery-many-rows`).
+ */
+export interface CorrelatedSub {
+  source: string;
+  key: { inner: string; outer: Ref };
+  pick: { k: 'agg'; agg: AggItem } | { k: 'col'; col: string };
+  where: Pred[];
+}
+
+/** The correlated subquery's table name in every generated query. */
+export const CORRELATED = 'sq';
+
+export function renderCorrelatedSub(sub: CorrelatedSub): string {
+  const pick = sub.pick.k === 'agg' ? renderAgg(sub.pick.agg) : `${CORRELATED}.${sub.pick.col}`;
+  const where = [`${CORRELATED}.${sub.key.inner} = ${renderRef(sub.key.outer)}`, ...sub.where.map(renderPred)];
+  return `SELECT ${pick} FROM ${sub.source} AS ${CORRELATED} WHERE ${where.join(' AND ')}`;
+}
+
+/** The derived table's name in every generated query. */
+export const DERIVED = 'd';
+
+/** The columns a derived table has, as the outer query reads them. */
+export function derivedColumns(inner: DerivedInner, tables: readonly TableSpec[]): Ref[] {
+  if (inner.shape === 'grouped') {
+    const by = (inner.proj as Ref[])[0];
+    return [{ name: 'g', type: by.type }, { name: 'c', type: 'int' }];
+  }
+  if (inner.proj !== '*') return inner.proj.map((r) => ({ name: r.name, type: r.type }));
+  return (tables.find((t) => t.name === inner.table)?.columns ?? []).map((c) => ({ name: c.name, type: c.type }));
+}
+
+export function renderDerivedInner(inner: DerivedInner): string {
+  if (inner.shape === 'grouped') {
+    const by = renderRef((inner.proj as Ref[])[0]);
+    return `SELECT ${by}, COUNT(*) FROM ${inner.table}${renderWhere(inner.where)} GROUP BY ${by}`;
+  }
+  const list = inner.proj === '*' ? '*' : inner.proj.map(renderRef).join(', ');
+  return `SELECT ${inner.shape === 'distinct' ? 'DISTINCT ' : ''}${list} FROM ${inner.table}${renderWhere(inner.where)}`;
+}
 
 export type WriteQuery = Extract<Query, { kind: 'insert' | 'update' | 'delete' }>;
 export type ReadQuery = Exclude<Query, WriteQuery>;
@@ -338,6 +429,7 @@ export function orderKeyOf(q: ReadQuery): string | null {
   if (q.kind === 'aggregate' && q.order) return q.order.by.k === 'col' ? renderRef(q.order.by.ref) : renderAgg(q.order.by.agg);
   if (q.kind === 'join' && q.order) return renderRef(q.order.ref);
   if (q.kind === 'compound' && q.order) return q.order.column;
+  if (q.kind === 'derived' && q.order) return renderRef(q.order.ref);
   return null;
 }
 
@@ -364,6 +456,10 @@ export function outputKeys(q: ReadQuery, tables: readonly TableSpec[]): string[]
     // A compound's columns are named by its first SELECT (plan.md §27.5 S3), in both engines.
     case 'compound':
       return q.members[0].proj.map(renderRef);
+    case 'derived':
+      return (q.proj === '*' ? derivedColumns(q.inner, tables) : q.proj).map(renderRef);
+    case 'correlated':
+      return [...q.proj.map(renderRef), ...(q.place === 'where' ? [] : ['sv'])];
   }
 }
 
@@ -421,6 +517,20 @@ export function renderQuery(q: Query, dialect: Dialect = 'querylens'): string {
       const body = q.members.map((m, i) => (i === 0 ? member(m) : ` ${q.ops[i - 1].op.toUpperCase()}${q.ops[i - 1].all ? ' ALL' : ''} ${member(m)}`)).join('');
       const order = q.order ? renderOrder(q.order.column, q.order.dir, dialect) : '';
       return `${body}${order}${page(q.limit, q.offset)}`;
+    }
+    case 'derived': {
+      const list = q.proj === '*' ? '*' : q.proj.map(renderRef).join(', ');
+      const order = q.order ? renderOrder(renderRef(q.order.ref), q.order.dir, dialect) : '';
+      const outer = `${renderWhere(q.where)}${order}${page(q.limit, q.offset)}`;
+      if (q.form === 'subquery') return `SELECT ${list} FROM (${renderDerivedInner(q.inner)}) AS ${DERIVED}${outer}`;
+      const names = q.inner.shape === 'grouped' ? ' (g, c)' : '';
+      return `WITH ${DERIVED}${names} AS ${q.form === 'materialized' ? 'MATERIALIZED ' : ''}(${renderDerivedInner(q.inner)}) SELECT ${list} FROM ${DERIVED}${outer}`;
+    }
+    case 'correlated': {
+      const sub = `(${renderCorrelatedSub(q.sub)})`;
+      const list = [...q.proj.map(renderRef), ...(q.place === 'where' ? [] : [`${sub} AS sv`])].join(', ');
+      const where = [...q.where.map(renderPred), ...(q.place !== 'select' && q.test ? [`${sub} ${q.test.op} ${renderLiteral(q.test.lit)}`] : [])];
+      return `SELECT ${list} FROM ${q.table}${where.length > 0 ? ` WHERE ${where.join(' AND ')}` : ''}`;
     }
     case 'insert': {
       const cols = q.columns ? ` (${q.columns.join(', ')})` : '';

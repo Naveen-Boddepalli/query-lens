@@ -129,7 +129,7 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
         id: 'planner-rules',
         title: 'Rewrite rules need each other',
         minutes: 3,
-        summary: 'Eight rules, two of which make a lookup — and what each does alone.',
+        summary: 'Nine rules, two of which make a lookup — and what each does alone.',
       },
       {
         id: 'buffer-pool',
@@ -158,8 +158,9 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
       {
         id: 'histograms',
         title: 'Histograms: how many buckets an estimate needs',
-        minutes: 4,
-        summary: 'ANALYZE cuts a column into buckets of equal depth. Too few, and a range over a gap is guessed many times too high.',
+        minutes: 6,
+        summary:
+          'ANALYZE cuts a column into buckets of equal depth. Too few, and a range over a gap is guessed many times too high. Two correlated columns need statistics of their own.',
       },
       {
         id: 'parallel',
@@ -252,7 +253,7 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
         id: 'protocols',
         title: 'Locks, timestamps or optimism?',
         minutes: 5,
-        summary: 'One schedule under five protocols, each really run: who waited, who was thrown away, what survived.',
+        summary: 'One schedule under six protocols, each really run: who waited, who was thrown away, what survived.',
       },
       {
         id: 'log-first',
@@ -296,6 +297,12 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
         title: 'Raft: one log, many machines',
         minutes: 6,
         summary: 'Elect a leader, replicate a log, crash the leader, cut it off — and check the four promises on every run.',
+      },
+      {
+        id: 'replication',
+        title: 'Replication: when is a write done?',
+        minutes: 6,
+        summary: 'Asynchronous, semi-synchronous and synchronous, the acknowledged write a failover loses, reads that go back in time — and quorums with no leader.',
       },
       {
         id: 'distributed-join',

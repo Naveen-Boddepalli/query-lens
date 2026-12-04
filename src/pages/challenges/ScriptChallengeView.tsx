@@ -56,7 +56,7 @@ function Setup({ setup }: { setup: ScriptSetup }) {
   if (setup.kind === 'protocols') {
     return (
       <p className="text-label text-ink-dim">
-        {accounts} Your schedule is run under each of the five protocols.
+        {accounts} Your schedule is run under each of the six protocols.
       </p>
     );
   }

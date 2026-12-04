@@ -10,7 +10,7 @@ import type { Database } from '../engine/types.ts';
  * big: 2,000 orders and 3,000 payments, one or two per order.
  */
 
-export const EXCHANGE_LABELS: Record<JoinExchange, string> = { broadcast: 'Broadcast the smaller side', repartition: 'Repartition both' };
+export const EXCHANGE_LABELS: Record<JoinExchange, string> = { broadcast: 'Broadcast the smaller side', repartition: 'Repartition both', shared: 'One shared table' };
 
 export interface JoinQuery {
   id: string;

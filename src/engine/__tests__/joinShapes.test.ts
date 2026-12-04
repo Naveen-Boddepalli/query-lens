@@ -101,6 +101,23 @@ describe('how many plans there are (plan.md §27.5 T4)', () => {
 });
 
 describe('the search over the subset lattice (plan.md §27.5 T4)', () => {
+  it('with connectedOnly, finds the cheapest plans with no cross product — the ones the engine can run (§28.5 I4)', () => {
+    fc.assert(
+      fc.property(graphArb, ({ nodes, edges }) => {
+        const search = searchJoinShapes(nodes, edges, RPP, { connectedOnly: true });
+        const trees = allTrees(nodes.map((t) => t.name)).filter((t) => crossFree(t, edges));
+        const cheapest = (ts: JoinTree[]) => Math.min(...ts.map((t) => costOf(t, nodes, edges).pages));
+        const left = search.leftDeep.get(search.fullMask)!;
+        const any = search.bushy.get(search.fullMask)!;
+        expect(left.pages).toBe(cheapest(trees.filter(isLeftDeep)));
+        expect(any.pages).toBe(cheapest(trees));
+        expect(crossFree(left.tree, edges) && crossFree(any.tree, edges)).toBe(true);
+        expect(isLeftDeep(left.tree)).toBe(true);
+      }),
+      { numRuns: 120, seed: 11 },
+    );
+  });
+
   it('finds the cheapest left-deep plan and the cheapest plan of any shape, as pricing every plan does', () => {
     fc.assert(
       fc.property(graphArb, ({ nodes, edges }) => {

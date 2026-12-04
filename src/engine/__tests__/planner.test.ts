@@ -755,6 +755,7 @@ describe('optimize — rule filter (plan.md §22.3 /tools/planner)', () => {
       'product-to-join',
       'join-predicate-pushdown',
       'join-algorithm-selection',
+      'bushy-join',
       'index-selection',
       'range-index-selection',
       'index-only-scan',

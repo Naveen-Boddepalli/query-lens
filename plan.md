@@ -1,7 +1,7 @@
 # Project Plan: QueryLens — Interactive Database Internals Visualizer
 
-**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27
-**Last Updated**: 2026-11-26
+**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · **v4 in progress** — §28, on `version/v4`
+**Last Updated**: 2026-11-30
 
 ## Executive Summary
 QueryLens is a 100% client-side, interactive database internals visualizer built for educational purposes. It executes real SQL queries inside the browser (zero server), rendering step-by-step visualizations of parsing, query planning, B+Tree index traversal, buffer pool eviction, locking, and execution. Designed specifically for students and educators, QueryLens focuses on pedagogical clarity over enterprise performance.
@@ -3129,7 +3129,255 @@ Costs are against the modules that exist today (paths checked 2026-10-18).
 
 ---
 
+## 28. QueryLens v4 — One Engine, Not a Shelf of Models
+
+> Added 2026-11-25, after v3 reached `main` (the `merge/v3-into-main` merge, then PR #43 and PR #44) and before
+> 3.0.0 is cut, on the owner's request to plan the next version. This section plans **product v4** as a release cut
+> (R0) and five releases, 4.0–4.4, milestones **M27–M31**. Item IDs use new letters — **I**, **Q**, **R**, **U** — so
+> none collides with §25's A–H or §27's S, T, P, X and L. Evidence, all in the repository: the course map's *What is
+> missing* column (`src/pages/DocsContent/study/course-map.mdx`), `reference/limits.mdx`'s *Durability*,
+> *Transactions* and *What's out of scope entirely*, the open triggers in §25.9 and §27.9, and PR #43's CI failure.
+
+### 28.1 Where v3 leaves off
+
+v3 built every item §27 planned except L4, the owner's launch item. For the first time **no course-map row reads
+*Not covered***. Read the *What is missing* column, though, and one phrase keeps coming back: the mechanism is a
+model *beside* the engine, or priced and never run.
+
+| Course-map row | What is missing (the map's or `limits.mdx`'s own words) | Kind of gap |
+|---|---|---|
+| Logging and recovery | "The log is a model of its own … not the engine's buffer pool; log truncation" | Beside the engine |
+| Storage models and compression | "the sandbox models columnar storage standalone, not wired into `EXPLAIN`/the Playground" | Beside the engine (`ColumnScan` declined 2026-10-05) |
+| Index concurrency | "Concurrent queries in the Playground still never contest a latch" | Beside the engine |
+| Cost models and join ordering | "Statistics on two columns together …; bushy plans are priced but never run" | Priced, not run; an estimate v2 showed failing and nothing fixed |
+| Query execution models | "Materialization (what a pipeline breaker holds in memory)" | Missing operator |
+| Parallel execution | "operators past the aggregate (a parallel sort, a parallel join over morsels)" | Half built |
+| Concurrency-control theory | "PostgreSQL's serializable snapshot isolation" — `SERIALIZABLE` under versions "aborts more transactions than PostgreSQL's own scheme" | An approximation |
+| Two-phase locking | "Gap locks under versions: InnoDB's `REPEATABLE READ` writes take next-key locks, and the matrix's InnoDB column does not model them" | An approximation |
+| Distributed databases | "Replication; Raft's membership changes and snapshots; three-phase commit; Paxos" | A sub-topic not covered |
+| SQL | "Correlated subqueries outside `EXISTS`, subqueries in `FROM`, window functions, CTEs, DDL" | Declined in §27.10, two of them with a trigger |
+| Relational model and algebra | "Division" | Declined (a double `NOT EXISTS` runs) |
+
+And one no row names: **the Playground has no transactions** — `limits.mdx`: "no transactions in the Playground
+(they exist only in Transaction schedules)". The SQL box a visitor meets first cannot `BEGIN` or `ROLLBACK`.
+
+Four more facts, none of them a feature:
+
+1. **The docs have drifted from the code.** The course map's *Joins* row still lists "multi-way joins and join
+   order; outer joins" as missing (C3–C5 and S4 built them); *Tree indexes* lists clustered tables (B3e, built
+   2026-09-28); *The biggest holes* says everything "from transactions onward" is absent or begun, with "no recovery"
+   (D, E and X built them); `limits.mdx`'s *Durability* says ARIES's "recovery is not built yet" two paragraphs above
+   the paragraph describing it. A wrong *missing* undersells; a wrong *covered* would mislead, and nothing tests either.
+2. **The trace has no ceiling.** PR #43's CI died because `runQuery` on the parallel tool's big-big join recorded
+   13.5 million trace events (~2.6 GB), past CI's default Node heap. The fix (`b9d6a77`) changed the *test*, not the
+   engine: a visitor's Custom schema can still do it in a tab. C6's Web Worker trigger ("main-thread jank, or a
+   dataset past 10,000 rows") never named memory, which is the limit that was actually hit.
+3. **3.0.0 is not cut.** `package.json` says `2.0.0`; CHANGELOG's `[Unreleased]` holds all of v3 and the
+   redesign since 2.0.0.
+4. **The §9 time-box is 2026-12-31** (§25.6): with fewer than 10 completed per arm, decide with what exists and
+   record that *no data is not no effect*. The pilot (n = 2) ran 2026-10-10. The date falls inside v4's first release.
+
+### 28.2 The thesis
+
+1. **One engine.** v2 and v3 widened by building faithful models *beside* the engine — the right call while each
+   subject needed its own proof, and the small models stay (§28.6 rule 11). The seams are now the most missing
+   lesson: a textbook's write-ahead log logs *the* buffer pool's pages, a real optimizer runs the bushy plan it
+   prices, and a transaction is something you `BEGIN` in the same SQL box. Wiring them in **deepens** §9's contrast,
+   in the Playground, rather than widening away from it — §22.1's fifth question answered "deepens" for the first
+   time since 2.1.
+2. **Exact where a reader can check it.** Two approximations have a published answer to be held against:
+   serializable snapshot isolation (PostgreSQL's algorithm for PostgreSQL's column of the matrix) and extended
+   statistics (C2's 11.0× q-error, built in v2 to show the independence assumption failing, and never fixed).
+3. **The last syllabus sub-topic** — replication — under §27.6 rule 9: messages and failures are inputs.
+4. **Keep the SQL line where §4 drew it, and move it once.** Derived tables and a non-recursive `WITH` are one new
+   planner input; a correlated scalar subquery is the decorrelation lesson S1 began (§27.9's trigger has fired).
+   Window functions, recursive CTEs and DDL stay out.
+
+So the order is **honest and bounded → one engine → exact → replication**, with the learning layer moving with
+each item rather than after it.
+
+### 28.3 The filter — §27.3's nine, plus one
+
+§20.1's four, §22.1's fifth, §25.2's Q6–Q8 and §27.3's Q9 apply unchanged. One more, earned by §28.1's table:
+
+10. **Is it in the engine, or beside it?** A new mechanism goes into the engine the Playground runs, or its page and
+    `limits.mdx` say why it cannot. A model beside the engine is still allowed — R1 is one — but it is no longer the
+    default.
+
+### 28.4 Release plan
+
+| Release | Milestone | Theme | Scope (item IDs, §28.5) | Est. | Gate |
+|---|---|---|---|---|---|
+| **R0** | — | Cut 3.0.0 | U1 — **done, 2026-11-26** | 1–2 days | Owner's go-ahead to push `main`; the owner runs `git tag` |
+| **4.0** | **M27** | Honest and bounded | U2, I1 | 1–2 wk | none — start now |
+| **4.1** | **M28** | One engine | I2–I5 | 6–8 wk | I1 (a logged, transactional Playground makes longer traces) |
+| **4.2** | **M29** | Exact where it can be checked | Q1–Q5 | 5–6 wk | Q3's `MATERIALIZED` needs I4's materialize node; the rest can run beside 4.1 where files do not overlap |
+| **4.3** | **M30** | Replication | R1, R2 | 3–4 wk | none beyond §27.6 rule 9 |
+| **4.4** | **M31** | Learning & reach | U3–U6 | parallel track | U3 on 2026-12-31 |
+
+Estimates are §25.3's units and, like v2's and v3's, ceilings: v3's twenty buildable items were estimated at 17–23 weeks
+plus L2 and built in three days, 2026-10-18 to 2026-10-20. The schedule risk is still validation and maintenance — here, pinned numbers (§28.7) — not
+typing.
+
+### 28.5 The item catalogue
+
+Costs are against the modules that exist today (paths checked 2026-11-25).
+
+#### I. One engine
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **I1** | 4.0 | **A trace ceiling** — **built, 2026-11-26** (`TRACE_BUDGET` = 200,000 in `trace.ts`; the result step carries a `TraceCut` with the whole run's counters; big-big keeps 200,001 of 13.5M steps, 1.4 s, ~150 MB) | `runQuery` takes an event budget. Past it the run still finishes and its counters and result stay exact, but step events stop being recorded, and the trace ends in one event that says how many it did not keep — so a step-through says "this run took 13.5 million steps; showing the first N" instead of exhausting the tab. The budget is measured (the largest preset trace × a margin), not guessed. A test runs the parallel tool's big-big join under `NODE_OPTIONS=--max-old-space-size=1536`, CI's real ceiling. The measurement re-decides C6's Web Worker (U6). | 3–4 days |
+| **I2** | 4.1 | **The engine logs** — **built, 2026-11-26** (`recovery/engineLog.ts` is what a statement needs: a `LogMachine` that attaches to `createBufferPool` through a `PoolAttachment` — dirty frames, pageLSN, recLSN, flush-before-evict as `buffer.log`/`buffer.flush` steps — and a `StatementLog` the executors call per changed row; `recovery/engineLogOps.ts`, loaded only by the lazy dialog, is commit, abort, flush, write, checkpoint with truncation, crash and ARIES restart. Rows keep their slot (a rid); new pages as a table grows; clustered tables refused. `engineLog.test.ts` runs 17 scripts through both logs under every steal/force choice and holds the log, pool, disk, crash image and recovery report equal to `wal.ts`'s. The old `durableLog.ts` and `recovery/heap.ts` are gone) | The SQL pipeline's `INSERT`/`UPDATE`/`DELETE` go through a write-ahead log on the engine's own buffer pool: real dirty frames, a pageLSN on each real heap page, log-before-data enforced when the pool evicts, steal/force as pool options, and **log truncation** at a checkpoint (the oldest recLSN or active transaction's first record, whichever is older). The *Durability* dialog drives this log instead of the separate model, so its eight-spare-slot and sixty-row limits go. **Off by default** (§28.6 rule 10): a session turns it on, so no preset's pinned counters move. `/tools/wal` and `/tools/recovery` keep their four-page model, which becomes the engine's oracle (rule 11). | 2 wk |
+| **I3** | 4.1 | **Transactions in the Playground** — **built, 2026-11-28** (`runQuery` runs them through the log's kit, `RunHooks.engineLog`, so the engine carries only the dispatch; `runControl` in `engineLogOps.ts` shares the dialog's commit and abort, record for record; the log keeps the open transaction as `session`, named `T`+n; each compensation record is a `buffer.undo` step of the `ROLLBACK`'s trace; refused while the log is off, and for a nested `BEGIN`, an isolation level, savepoints and `END`. `engineLog.test.ts` holds seven scripts to `wal.ts`; `oracle/transactions.test.ts` runs 1,000 generated scripts against SQLite, clean at 10,000) | `BEGIN`, `COMMIT` and `ROLLBACK` in the SQL box, one session: statements inside see their own changes, `ROLLBACK` undoes newest first through I2's compensation records, and the trace shows the undo. A crash from the *Durability* dialog mid-transaction makes it a loser in recovery. One session only — two sessions remain `/tools/schedule`'s; no savepoints. Oracle: SQLite runs the same statements with the same `BEGIN`/`ROLLBACK`. | 1 wk |
+| **I4** | 4.1 | **Bushy plans run, and a materialize node** — **built, 2026-11-29** (a new optimizer rule, `bushy-join`, after `join-algorithm-selection`: when every join of a chain of three or more plain inner joins is a nested loop, it runs `searchJoinShapes`'s cheapest tree if that is bushy and priced below every left-deep one, and its *Why not?* names the cheapest left-deep plan at its price; the search gained `connectedOnly`, so a split no predicate crosses is never tried — without it a price tie could pick a cross product. A new `Materialize` plan node and operator: filled before the join's outer side opens, `rowsPerPage` rows to a page written through the pool, rescanned by page; the cost model prices it as the search does, `outer + inner + pages(result) + rows(outer) × pages(result)`. `oracle/bushy.test.ts` generates four-table chains and stars with the explorer's foreign keys, 1,000 cases a run: SQLite's rows, and bushy exactly when the search says — ~350 bushy, ~650 left-deep. The demo query reads 287,592 pages and writes 1,250 bushy against 290,252 left-deep, each exactly its price; `/tools/join-order` runs both. **Measured: the per-subset estimate changes the `shop` preset's join order** (customers, orders, products → products, orders, customers), so it is the opt-in `joinOrderEstimate: 'subset'`. The Playground's joins are chosen by cost, so it never runs bushy.) | The planner may choose a bushy tree when T4's `searchJoinShapes` prices it cheaper; the executor runs a join whose inner side is itself a join through a new `Materialize` node (its rows held, its pages written and read through the buffer pool, counted). The *Why not?* panel names the left-deep runner-up. Closes *Query execution models*' materialization gap on the way. Whether `runJoinOrderDP` adopts `joinShapes`'s exact per-subset estimate (T4's finding) is decided by measurement: only if no preset's chosen plan changes, otherwise as an option. Oracle-checked. | 1–1.5 wk |
+| **I5** | 4.1 | **Parallel sort and a shared-table hash join** — **built, 2026-11-29** (`engine/parallelSort.ts`: P1's dispatcher, pulled out of `parallel.ts` as `scheduleMorsels`/`cutMorsels` with P1's pinned numbers unmoved, hands out morsels; a morsel costs its pages and `r⌈log₂ r⌉` to sort into a run; the k-way merge costs `⌈log₂ k⌉` a row, stops at a `LIMIT`, and goes to the fastest worker — P1's first-free rule handed the slow worker a merge that is most of the run. Comparisons are conserved, so finer morsels move work into the merge: 1.53× at the defaults, the merge 75% of it. Row for row the serial engine's sort over random queries, ties included. `exchange.ts` gains `shared`: no exchange, one table with buckets homed by the key's hash, a remote insert or lookup two ticks; it ties repartitioning big with big (5.13× against 5.10× on eight) and beats both on five keys (6.65× against 5.96× and 4.44×), holding one copy. The sort takes P1's scripted speeds; the join section keeps P2's equal workers, as its exchanges always have. The course map's *Parallel execution* row now lists only real threads.) | `/tools/parallel` gains the two operators its course-map row says it lacks: a parallel external sort (each worker sorts its morsels into runs, a k-way merge at the gather) and a hash join over morsels building **one shared** hash table, set beside P2's partitioned exchange — the morsel paper's choice against the exchange paper's. Ticks and scripted speeds as P1; every answer held to the serial engine's. A section, not a new tool (§27.7's one-tool rule). | 1–1.5 wk |
+
+#### Q. Exact where it can be checked
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **Q1** | 4.2 | **Extended statistics** — **built, 2026-11-29** (`engine/createStatistics.ts` runs the statement and hands the definition back, as `ANALYZE` hands back its stats; the caller keeps it on the table. `stats.ts` computes PostgreSQL's dependency degree both ways and the pair's distinct count; `ANALYZE` stores them, and a table never analyzed is read live, so the object counts at once there and from the next `ANALYZE` on an analyzed one — PostgreSQL's rule. The cost model prices an `AND` of equalities on both columns `P(a)·(d + (1−d)·P(b))` in the stronger direction and a `GROUP BY` or `DISTINCT` of both at the pair count, and the node keeps the estimate it replaced, so `EXPLAIN` prints `est ~10 rows, ~0 without dept_office`: 11.0× → 1.00×, and 250 groups → 25 for 25. Two columns, `dependencies` and `ndistinct`; `mcv` is refused, so `engineering` with `building-2` still gets ten rows, which the docs and the lesson say. The page is a section of `/tools/histograms` showing all three queries under each kind; two steps close the histograms lesson; the challenge *Two columns that move together* starts on `ndistinct`, which leaves the `AND` where it was.) | `CREATE STATISTICS name (dependencies, ndistinct) ON a, b FROM t`, PostgreSQL's spelling — a statistics statement like `ANALYZE`, not DDL (decision row, §28.9). The estimator uses the functional-dependency degree for an `AND` of equalities on the two columns and the pair's distinct count for a `GROUP BY` of both. On C2's `employees`, `EXPLAIN ANALYZE`'s 11.0× q-error falls to about 1×, and the page shows both. A step in the statistics lesson, a challenge. | 1 wk |
+| **Q2** | 4.2 | **Serializable snapshot isolation** — **built, 2026-11-30** (`engine/ssi.ts`, `LockingOptions.ssi`: a serializable transaction's reads leave SIREAD marks — the statement's table and `WHERE`, every row for a join or subquery; an autocommit statement is a transaction of its own; rw edges are recomputed from the version store after each statement and recorded as they first appear, with a note on the step; at `COMMIT` a transaction is aborted if it is the pivot of `IN →rw it →rw OUT` with `OUT` committed before both, or `IN` of one whose pivot committed already — PostgreSQL's choice. Deciding only at `COMMIT` is what makes the count comparable: a statement-time abort of a transaction that never reached `COMMIT` was the one fuzzed case where SSI aborted more. On 600 fuzzed three-session schedules every SSI run is serializable by the precedence graph and by replay, and none aborts more than the check; some abort fewer. The matrix's PostgreSQL `SERIALIZABLE` runs on it with every verdict unchanged, and the check's extra aborts — G1b, PMP, G-single, OTV's T3 — are gone, as on PostgreSQL's page. `/tools/schedule` gains an SSI / read-check choice (`z=ssi`) and a marks-and-edges panel; `/tools/concurrency` a sixth row and two fixed three-transaction schedules, differing only in commit order: SSI commits the pivot the check refuses, then aborts it — the false positive, serializable as A, B, C unchecked. The tools take two sessions, so the false positive is a section, not a preset. The commit-time check stays the default.) | In the versions engine: SIREAD marks on what each transaction read, rw-antidependencies recorded as they form, and an abort when a transaction would become the pivot of two consecutive rw edges with the out-edge's transaction committed first (Cahill; Ports & Grittner). The matrix's PostgreSQL `SERIALIZABLE` cells run on it (their verdicts should not change — they already agree with PostgreSQL's page); the commit-time read check stays as an option, and fuzzed schedules count both schemes' aborts (SSI's ≤ the check's, both serializable by T1's precedence graph) and show an SSI false positive. | 1.5 wk |
+| **Q3** | 4.2 | **Subqueries in `FROM` and a non-recursive `WITH`** — **built, 2026-12-03** (owner approved, "Build Q3 and Q4"; `engine/derived.ts` resolves every subquery in `FROM` and `WITH` query before anything else reads the query: one that is a single table's rows filtered — `*` or some of its columns, a `WHERE`, nothing else — and not on the padded side of an outer join is merged into it, its table read under the subquery's name and its `WHERE` ANDed with the outer one, so `id = 3` reaches the index on `orders.id`; anything else runs first, a sub-run of the engine, into a temporary table with no index. A `WITH` query is merged when read once from the query's own `FROM` or a `JOIN` (PostgreSQL 12), run once for all when read twice or from a subquery, and `AS [NOT] MATERIALIZED` overrides; one nothing reads never runs. A column list renames by position — the way a `COUNT(*)` gets a name, as aggregates take no `AS`. The trace says which and why before the plan, the parser sandbox draws both, the planner sandbox plans the merged query. **Deviation:** `MATERIALIZED` is a temporary table laid out as a heap, not I4's Materialize node, which is a join's inner side over a stored table's pages; PostgreSQL's CTE Scan reads a temporary table too, and the lesson holds. The oracle generates both shapes in all three forms (subquery, `WITH`, `MATERIALIZED`; `DISTINCT` and grouped run first), three 10,000-case seeds clean, with a coverage floor; ledger `derived-table-name` (SQLite takes an unnamed one). Challenge `/challenges/through-the-fence`; `shop` gains *WITH, inlined* and *WITH, materialized*) | A derived table is a planner input with its own scope, as an alias is (S7); `WITH name AS (…)` is a named one, inlined by default and kept apart by `AS MATERIALIZED` through I4's node — and the lesson is the difference: inlined, a predicate pushes down into it; materialized, it cannot (PostgreSQL 12's change). No `RECURSIVE`. The oracle generates both shapes. Reverses §27.10's 3.0 decline, so it is the owner's call (§28.9). | 1.5 wk |
+| **Q4** | 4.2 | **Correlated scalar subqueries, decorrelated** — **built, 2026-12-04** (owner approved, "Build Q3 and Q4"; `engine/correlated.ts` turns each correlated scalar into an `ApplyClause` before planning, and the plan gains two operators that read through the main buffer pool: `Apply`, the subquery's scan rerun per outer row — the default, as PostgreSQL's SubPlan — and `GroupJoin`, its table grouped once by the correlated column and looked up per row, the 0 filled in for a missing group. `EngineOptions.subqueryStrategy` picks one; `naive-unnest` leaves the NULL, and `/compare?mode=subquery` marks the rows it gets wrong — on `shop`, 1,131 steps as an apply against 152 unnested. A column, not an aggregate, always runs as an apply, so two rows still stop the query. One table, one `inner = outer` equality, an aggregate or a column; refused elsewhere, saying where. The oracle draws both strategies and a table correlated with itself, 3 seeds × 10,000; the challenge is *zero-not-one*) | `SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id) FROM customers c`, and the same in `WHERE`. Run two ways in `/compare`: re-run per outer row (an *apply*, which S1 already narrates for `EXISTS`) or unnested into a grouped `LEFT JOIN` — and the lesson is **the COUNT bug**, where the naive rewrite turns a customer's zero into NULL. §27.9's trigger ("S1 and S6 both shipped, and a lesson needs one") has fired. Two rows still an error, as S6. Oracle-checked. | 1 wk |
+| **Q5** | 4.2 | **InnoDB's locking writes under versions** — **built, 2026-11-30** (`LockingOptions.nextKey` now also works under versions with `currentWrites`: at `REPEATABLE READ` an `UPDATE`, a `DELETE` and a new locking read, `SELECT … FOR UPDATE` / `FOR SHARE` (the parser's `lock` clause, plain one-table SELECTs only; `FOR` is never a table alias), are current reads under next-key locks, and wait for another transaction's uncommitted row in their range; plain reads lock nothing. `innodbLocking(level)` is the matrix's column and the schedule tool's *Versions like: InnoDB* (`f=innodb`, preset *Locking read*). A locking read locks on every engine: X for `FOR UPDATE` on locks, held to the end for `FOR SHARE` at `READ COMMITTED`, and a first-committer conflict on PostgreSQL's versions. The write-predicate variants of PMP and G-single that MySQL's page ran are now run at every level — the five published cells agree — and shown on the isolation page. `innodbLocking.test.ts`, with a 300-schedule fuzz: every read locking, no cycle, phantom or changed re-read) | The matrix's InnoDB `REPEATABLE READ` column takes next-key locks on its writes (`UPDATE`/`DELETE` and locking reads) over T3's gaps while plain reads stay snapshot reads — which is what InnoDB does, and closes *Two-phase locking*'s last missing item. Every InnoDB cell still has to agree with MySQL's published page. | 3–4 days |
+
+#### R. Replication (the *Distributed databases* row's first missing word)
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **R1** | 4.3 | **`/tools/replication` — leader and followers** — **built, 2026-11-30** (`engine/replication.ts`, a model beside the engine; the leader ships every 2 ticks, so an asynchronous write acknowledged on an odd tick and caught by a crash on the next is lost — the *Asynchronous failover* scenario loses x = 6, *The leader is cut off* loses 6 and 7; a failover manager with a perfect crash detector, epochs, an old leader stepping down and truncating; four routings, `tracked` keeping both read guarantees; `replication.test.ts` holds sync and semi-sync to no lost acknowledged write on any single failure over 1,500 random scripts each; a lesson, `/learn/replication`, and a challenge, *Lose what was acknowledged*, by the release checklist's §2.4) | One leader, two to four followers, a log shipped over a scripted message schedule (delays, drops, a partition, a crash — inputs, seeded, as X3). Synchronous, asynchronous and semi-synchronous acknowledgement; a failover that **loses an acknowledged write** under asynchronous replication, drawn; replication lag shown as the anomalies a client sees — read-your-writes and monotonic reads broken, then kept by routing. Property-tested: under synchronous acknowledgement no acknowledged write is lost on any single failure. A model beside the engine, by §28.3's Q10, because the engine is one node. | 2 wk |
+| **R2** | 4.3 | **Quorums** — **built, 2026-11-30** (`engine/quorum.ts`; a section of `/tools/replication`, settings in the page's link as `q…` parameters, left out at their defaults; four keys so a replica that missed writes stays behind until read repair; a table of every R and W on the same script; `quorum.test.ts` holds R + W > N to no stale read over 1,500 random scripts, and a bigger R or W to never waiting less; a fifth step in the replication lesson) | A section of R1: leaderless replication with N, R and W, a stale read when R + W ≤ N, read repair, and the latency each choice costs in ticks. No sloppy quorums or hinted handoff — labelled. | 1 wk |
+
+#### U. Release, honesty and reach
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **U1** | R0 | **Cut 3.0.0** | **Done, 2026-11-26** — `9214558` on `main`, deployed and post-deploy checked; the owner tagged `v3.0.0` on it. CI #220 on that commit was cancelled when PR #49 reached `main` behind it, so the tag rests on the full local gate (3,325 unit, 761 e2e). As planned: CHANGELOG `[Unreleased]` → `[3.0.0]`, `package.json` → `3.0.0`, §27.9's rows, RELEASING.md's checklist; pushed to `main` on the owner's go-ahead (a production deploy), CI and the deploy checked, then the owner tags. | 1–2 days |
+| **U2** | 4.0 | **The course map and `limits.mdx`, re-read against the code** | **Built, 2026-11-26** — the course map's *Tree indexes* and *Joins* rows, *Where it is strongest* and *The biggest holes* rewritten; `architecture.mdx`'s optimizer section (six rules that consult no cost and a one-`JOIN` parser, against eight rules, three cost decisions and the join-order search), operator list, algebra symbols and *Extending it*; `limits.mdx`'s ARIES sentence and its list of structural rules; the README's status. `src/pages/__tests__/courseMap.test.ts` resolves every link (pages, tools, lessons, challenges, heading anchors) and runs the SQL row on `shop`: 14 claimed constructs must run, the five missing items must still be refused. No other docs page names a stale count. As planned: every row of the course map and every section of `limits.mdx`, checked against what is built (§28.1's four stale places first), and *The biggest holes* rewritten. A `courseMap.test.ts` parses every SQL fragment the *SQL* row claims and resolves every route and lesson it links, so the checkable half cannot drift again. | 3 days |
+| **U3** | 4.4 | **The §9 decision** (owner's people) | On 2026-12-31, read §25.6's table with the n that exists and record the verdict and its n in §25.9 — inconclusive is a result. Recruiting is the owner's; the kit needs nothing. | — |
+| **U4** | 4.4 | **Carry-overs** (owner's) | L4 — the domain (`querylens.org` recommended), the launch post, the npm organisation — and H6's manual screen-reader pass. | — |
+| **U5** | 4.4 | **A lesson, a challenge and a text view per item; the course map and `limits.mdx` move with each** (Q6, §25.5 rule 6) | In each item's own commit; `toolCoverage.test.ts` already fails a tool without them. | per item |
+| **U6** | 4.4 | **The Web Worker, re-decided** (C6's deferred half) — **decided, 2026-12-02: kept deferred** (measured on the production build, 10 cores: the longest *preset* trace is `transactions`' *Eviction storm*, 4,343 steps, 2.2% of the budget — I1's 9,749 was the constructed full scan, 4.9%; clicking the preset holds the main thread 22 ms until idle, EXPLAIN ANALYZE 27 ms, and a cold scrub to its last step 41 ms median, 46 ms worst, every one under the 50 ms long-task line; heap 22 MB. In Node the run itself is 9–14 ms and the fold 2 ms, so a Worker would move under half the cost: the fold and the render stay on the main thread. Not measured: a throttled or low-end CPU, which the tools here cannot emulate; at 4× the scrub would be ~180 ms, still inside INP's 200 ms. `datasetCatalogue.test.ts` pins 4,343 and fails past 20,000 steps — the trigger) | With I1's measurement: if the largest preset trace still janks the main thread or nears the budget, build the Worker; if not, record why and keep it deferred. | — or 1–1.5 wk |
+
+### 28.6 Engineering rules for v4
+
+§25.5's seven rules and §27.6's 8–9 stand. Two more:
+
+10. **Pinned numbers do not move silently.** A change wired into the engine that alters counters — logging, a
+    different join estimate, a materialized inner — is opt-in, or lands with every pinned lesson, challenge and e2e
+    number re-derived in the same commit and said in its message. A number is never edited just to make a test pass.
+11. **The small models stay, as oracles.** `/tools/wal`, `/tools/recovery` and the bushy-plan explorer keep their
+    small, readable models; the engine-wired version is held to the model by a differential test (the same script
+    gives the same crash image, the same recovered state, the same price) — the model becomes the engine's oracle as
+    SQLite is for SQL.
+
+### 28.7 Risks specific to v4
+
+| Risk | Why it matters | Mitigation |
+|---|---|---|
+| **Pinned-number churn** | Wiring into the engine moves counters every lesson, challenge and e2e test pins | Rule 10: opt-in by default; re-derive, never edit |
+| **Bundle** | Tool routes sit at measured + 3 kB and non-tool routes have little slack; `/playground` was at 355.9 of 356 kB before L2 went lazy | I2's logging and I3's transaction UI are opt-in lazy chunks, as L2's narration is; budget rows as measured + 3 |
+| **A ceiling that hides a bug** | I1 could truncate the very step a reader needed | The counters and result stay exact; the cut-off is one visible event; the budget is far above every preset |
+| **SQL creep** | Q3 and Q4 are the first SQL since 3.0; window functions are one request away | §28.10 keeps them out with a trigger; Q3 and Q4 are owner decisions (§28.9) |
+| **SSI subtlety** | A wrong rw-edge rule aborts too little and looks right | T1's precedence graph checks every fuzzed SSI commit is serializable; Hermitage cells unchanged |
+| **Model honesty for replication** | A lag toy that looks like a database's replication is §12's "plausible but false" | Assert properties, label simplifications, as X2 and X3 |
+| **Memory in CI** | The PR #43 failure is the shape of the next one | I1 first; `--max-old-space-size=1536` in the test that holds it |
+
+### 28.8 Definition of done
+
+**R0 — 3.0.0**
+- [x] `3.0.0` in `package.json` and CHANGELOG, deployed from `main`, tagged by the owner. *(2026-11-26.)*
+
+**4.0 — Honest and bounded**
+- [x] No course-map row or `limits.mdx` section names as missing something that is built, or claims something that
+  is not; `courseMap.test.ts` holds the SQL row's fragments and every link. *(2026-11-26, U2.)*
+- [x] The parallel tool's big-big join runs in the Playground and in a test under a 1,536 MB heap, its counters and
+  result exact, its trace cut off with a visible note. *(2026-11-26, I1. The test is `exchangePresets.test.ts`. The
+  Playground has no exchange tables, so the browser check ran a 569,073-step cross join of `transactions`.)*
+
+**4.1 — One engine**
+- [x] In the Playground: `BEGIN`, an `UPDATE`, a crash from the *Durability* dialog, recovery — the update is
+  undone by ARIES on the engine's own heap pages, and the four-page model, given the same script, agrees.
+  *(2026-11-28, I3. `engineLog.test.ts` writes the uncommitted page to disk first, so the undo is real; the e2e test
+  does it in the browser.)*
+- [x] A query whose cheapest plan is bushy runs bushy, its answer SQLite's, its materialized inner counted.
+  *(2026-11-29, I4. `oracle/bushy.test.ts`; the course map's* Query execution models *row lost its missing item.)*
+- [x] The course map's *Logging and recovery*, *Query execution models* and *Parallel execution* rows lose their
+  engine-side missing items. *(2026-11-29: Query execution models (I4) and Parallel execution (I5) done — the latter
+  now lists only real threads, which no item builds. Amended 2026-12-04, owner's call: Logging and recovery keeps
+  "index pages are not logged but rebuilt from the heap" — not a gap in the log but the engine's design, since
+  `runQuery` builds every index from the heap for each statement, so there is no index page that outlives one to log.
+  Logging them needs persistent indexes first; see §28.9.)*
+
+**4.2 — Exact where it can be checked**
+- [x] `employees`' correlated estimate's q-error is under 1.5× with extended statistics, beside the 11.0× without.
+  *(2026-11-29, Q1: 1.00×, `extendedStatistics.test.ts`; `EXPLAIN` prints both.)*
+- [x] Under SSI every Hermitage cell still agrees with PostgreSQL's page, and fuzzed schedules abort no more than
+  under the commit-time check. *(2026-11-30, Q2: `ssi.test.ts`, 600 schedules, each also serializable by the
+  precedence graph.)*
+- [x] InnoDB's writes take next-key locks under versions and every InnoDB cell MySQL published still agrees —
+  the matrix's 19 and the 5 write-predicate ones; the course map's *Two-phase locking* row has nothing missing.
+  *(2026-11-30, Q5: `innodbLocking.test.ts`.)*
+- [x] If the owner approves Q3/Q4: the SQL row loses "subqueries in `FROM`", "correlated subqueries outside
+  `EXISTS`" and non-recursive CTEs, each oracle-generated with a coverage threshold. *(2026-12-04, Q3 and Q4: the
+  missing cell keeps only a correlated `IN (subquery)`; `oracle/coverage.test.ts` floors for both.)*
+
+**4.3 — Replication**
+- [x] The *Distributed databases* row's missing column no longer says "Replication": an acknowledged write lost to
+  an asynchronous failover is shown, and synchronous replication's guarantee is property-tested.
+  *(2026-11-30, R1: `/tools/replication`, `replication.test.ts`; R2 added its quorums section, and the row's missing
+  column now starts with sloppy quorums and hinted handoff, labelled as not modelled.)*
+
+### 28.9 Decision log
+
+| Item | Verdict | Earliest | Trigger to revisit |
+|---|---|---|---|
+| **The v4 plan (§28)** | **Decided, 2026-11-26 (owner)** — "start v4 with 4.0"; on `version/v4` (cut from `main` after 3.0.0), one item per commit, as v3 was | now | — |
+| Cut 3.0.0 before v4 builds (U1) | **Done, 2026-11-26** — tag `v3.0.0` on `9214558` | now | — |
+| Trace ceiling (I1) | **Built, 2026-11-26** — 200,000 steps, twenty times the longest preset trace (9,749) | now | — |
+| WAL on the engine's pool; Playground transactions (I2, I3) | **Built** — I2 2026-11-26, opt-in from the *Durability* dialog, the four-page model kept as its differential oracle; I3 2026-11-28, `BEGIN`/`COMMIT`/`ROLLBACK` on that log, SQLite its oracle | after I1 | — |
+| Bushy plans executed (I4) | **Built, 2026-11-29** — under nested loops, through a `Materialize` node; the per-subset estimate changed `shop`'s order, so it is an option, not the default | now | — |
+| Parallel sort, shared hash table (I5) | **Built, 2026-11-29** — sections of `/tools/parallel`, not a new tool; each answer held to the serial engine's | now | — |
+| Subqueries in `FROM`, non-recursive `WITH` (Q3) | **Built, 2026-12-03** (owner approved, "Build Q3 and Q4") — merged when it is one table's rows filtered, run first into a temporary table otherwise or when written `MATERIALIZED`; a temporary table rather than I4's join-side Materialize node, the lesson unchanged | 4.2 | — |
+| Correlated scalar subquery (Q4) | **Built, 2026-12-04** (owner approved, "Build Q3 and Q4") — an apply by default, unnested into a grouped LEFT JOIN on request, the COUNT bug shown by a naive rewrite kept for the lesson; one table and one equality, a column always an apply | 4.2 | — |
+| `CREATE STATISTICS` (Q1) | **Built, 2026-11-29** — PostgreSQL's statement; a statistics object, not DDL, so §4's DDL line holds; `dependencies` and `ndistinct` on two columns, no `mcv` | now | — |
+| Replication (R1, R2) | **Built, 2026-11-30** — one tool, quorums its section; no semi-sync timeout, a perfect crash detector, no sloppy quorums or hinted handoff, each labelled on the page | 4.3 | — |
+| Web Worker (C6's deferred half) | **Kept deferred, 2026-12-02** (U6) — the longest preset trace is 4,343 steps (2% of the budget), its slowest interaction 46 ms on the production build; a Worker would move only the run, under half of that. A Custom schema past the ceiling still freezes the tab ~1.4 s before the cut — bounded, and the visitor's own query | — | A preset past 20,000 steps (`datasetCatalogue.test.ts` fails), an interaction past 100 ms measured on the production build, or a reported freeze on a preset |
+| `ColumnScan` in `EXPLAIN` | **Still declined** (2026-10-05) | — | A course asking for column storage in the engine, not the sandbox |
+| Persistent, logged index pages | **Declined for v4, 2026-12-04 (owner)** — the engine rebuilds each index from the heap per statement, so the heap is the whole durable state and recovery rebuilds indexes rather than recovering them; persisting trees across statements would move pinned page counts (§28.6 rule 10) and is an engine-depth item of its own, not a 4.1 leftover | — | A lesson or course that needs ARIES on index pages (a split redone, a key's insert undone) in the engine rather than on `/tools/recovery` |
+| Latch contention in the Playground | **Declined for v4** — the Playground has one session; `/tools/latch-crabbing` covers it | — | Two Playground sessions |
+| Raft membership changes and snapshots, 3PC, Paxos | **Declined for v4** — one consensus protocol, honestly labelled (§27.10) | — | A course adoption that asks |
+| Window functions, recursive CTEs, DDL | **Still declined** (§4, §25.10, §27.10) | — | A course adoption that asks for them |
+| Relational division | **Still declined** — a double `NOT EXISTS` runs; a lesson may use it | — | A course adoption that asks |
+| i18n (H5) | **Conditional** | — | A named locale maintainer |
+| In-app LLM explainer | **Still declined** (§25.6's kill criteria) | — | — |
+
+### 28.10 What v4 deliberately does not add
+
+- **No window functions, no recursive CTEs, no DDL** — §4's reasoning stands. `CREATE STATISTICS` is a statistics
+  statement, and the Custom schema editor stays the way to make a table.
+- **No second Playground session.** Two sessions on one table are `/tools/schedule`'s; I3 is one session.
+- **No savepoints**, and no log shipping to disk — the log lives in the tab.
+- **No real threads, no real network.** I5 and R run scripted schedules in D's and E's pure-function shape.
+- **No Raft membership changes or snapshots, no Paxos, no 3PC, no sloppy quorums.**
+- **No bundled or local LLM, no accounts, no telemetry, no graded submission** — §25.10 unchanged.
+- **No Rust / WASM rewrite.**
+
+---
+
 ## Appendix: Development Changelog
+
+> **v24 — 2026-11-25.** A **plan for product v4** — new **§28**, on branch `version/v4` — after v3 reached `main`
+> unreleased. Its claim: v2 and v3 built faithful models *beside* the engine (a write-ahead log on a four-page disk,
+> bushy plans priced and never run, a parallel tool that stops at the aggregate), and the seams are now the most
+> missing lesson, so v4 wires them in — the engine logs, the Playground gets `BEGIN`/`ROLLBACK`, bushy plans run —
+> with the small models kept as the engine's oracles. Then two approximations made exact against published answers
+> (serializable snapshot isolation; extended statistics against C2's 11.0× q-error), replication as the last
+> syllabus sub-topic, and two SQL items for the owner to decide (derived tables with a non-recursive `WITH`;
+> correlated scalar subqueries with the COUNT bug as the lesson). Preparing it found four stale docs claims, the
+> trace's missing ceiling (PR #43's 13.5M-event CI crash, fixed in the test only), and that 3.0.0 is not cut.
 
 > **v23 — 2026-09-25.** Work on product v2 begins on branch `version/v2`, one commit per §25 item.
 > **A1, the SQLite oracle, is built** — and its first run found two real bugs in an engine that had 1,170

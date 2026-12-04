@@ -1,4 +1,6 @@
 export { runQuery } from './runQuery.ts';
+export { hasCorrelated, resolveCorrelated } from './correlated.ts';
+export { hasDerived, resolveDerived } from './derived.ts';
 export { resolveExists } from './exists.ts';
 export { resolveStatementSubqueries } from './subquery.ts';
 export { scopedDatabase } from './scope.ts';
@@ -124,6 +126,9 @@ export type {
   Row,
   RunResult,
   TableStats,
+  ExtendedStatistics,
+  ExtendedStatisticsDef,
+  ExtendedStatisticsKind,
   Span,
   SqlValue,
   Stage,

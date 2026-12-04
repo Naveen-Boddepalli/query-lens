@@ -104,6 +104,7 @@ const TOOL_PAGES: Record<string, ComponentType> = {
   partitioning: page(() => import('./pages/tools/PartitioningToolPage.tsx'), 'PartitioningToolPage'),
   '2pc': page(() => import('./pages/tools/TwoPhaseCommitToolPage.tsx'), 'TwoPhaseCommitToolPage'),
   raft: page(() => import('./pages/tools/RaftToolPage.tsx'), 'RaftToolPage'),
+  replication: page(() => import('./pages/tools/ReplicationToolPage.tsx'), 'ReplicationToolPage'),
   lsm: page(() => import('./pages/tools/LsmToolPage.tsx'), 'LsmToolPage'),
   'hash-index': page(() => import('./pages/tools/HashIndexToolPage.tsx'), 'HashIndexToolPage'),
   columnar: page(() => import('./pages/tools/ColumnarToolPage.tsx'), 'ColumnarToolPage'),
