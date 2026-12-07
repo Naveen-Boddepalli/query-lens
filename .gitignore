@@ -39,3 +39,6 @@ packages/mcp/LICENSE
 key.csv
 codes.txt
 scoring/
+
+# Claude Code local config
+.claude/
