@@ -122,19 +122,23 @@ test('no page overflow at any step, desktop or mobile', async ({ page }) => {
 test('a long result scrolls inside its panel', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto(`/playground?q=${SCAN}&p=lru&x=0&s=9999`);
-  await page.waitForTimeout(500);
   // The desktop Playground shell is exactly one viewport, so if the result did
   // *not* scroll inside its own panel the playback controls would be pushed
-  // off the bottom.
-  const m = await page.evaluate(() => {
-    const box = document.querySelector('.min-h-80');
-    const scroller = box?.querySelector('.overflow-auto');
-    return {
-      scrolls: scroller ? scroller.scrollHeight > scroller.clientHeight : false,
-      controlsOnScreen: document.querySelector('.scrubber')!.getBoundingClientRect().bottom <= innerHeight + 1,
-    };
-  });
-  expect(m).toEqual({ scrolls: true, controlsOnScreen: true });
+  // off the bottom. Polled, not measured after a fixed wait: under a full run's
+  // load the result can take longer than 500 ms to lay out.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const box = document.querySelector('.min-h-80');
+        const scroller = box?.querySelector('.overflow-auto');
+        const scrubber = document.querySelector('.scrubber');
+        return {
+          scrolls: scroller ? scroller.scrollHeight > scroller.clientHeight : false,
+          controlsOnScreen: scrubber ? scrubber.getBoundingClientRect().bottom <= innerHeight + 1 : false,
+        };
+      }),
+    )
+    .toEqual({ scrolls: true, controlsOnScreen: true });
 });
 
 test('prediction gates advancement and answering releases it', async ({ page }) => {
