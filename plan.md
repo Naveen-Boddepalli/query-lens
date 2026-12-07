@@ -3370,7 +3370,7 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
 
 > Added 2026-12-07, after 4.0.0 was released (PR #51, tag `v4.0.0` on `d675fdd`), on the owner's request to plan the
 > next version. This section plans **product v5** as five releases, 5.0–5.4, milestones **M32–M36**, on
-> `version/v5`, cut from `main` at `d675fdd`. Item IDs use new letters — **N**, **K**, **V**, **W** — so none collides
+> `version/v5`, cut from `main` at `a557b79`. Item IDs use new letters — **N**, **K**, **V**, **W** — so none collides
 > with §25's A–H, §27's S, T, P, X and L, or §28's I, Q, R and U. Evidence, all in the repository: the course map's
 > *What is missing* column and *The biggest holes* (`src/pages/DocsContent/study/course-map.mdx`),
 > `reference/limits.mdx`'s *Transactions*, *Durability* and *What's out of scope entirely*, and §28.9's open triggers.
@@ -3565,7 +3565,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 
 | Item | Verdict | Earliest | Trigger to revisit |
 |---|---|---|---|
-| **The v5 plan (§29)** | **Proposed, 2026-12-07** — on `version/v5`, cut from `main` at `d675fdd`; one item per commit, as v3 and v4 were | on the owner's go | — |
+| **The v5 plan (§29)** | **Proposed, 2026-12-07** — on `version/v5`, cut from `main` at `a557b79`; one item per commit, as v3 and v4 were | on the owner's go | — |
 | A second Playground session (N1–N4) | **Proposed** — reverses §28.10's "no second Playground session"; its trigger ("two Playground sessions") was circular, so this is the owner's call, not a fired trigger | 5.1 | — |
 | Generators or statement-level waits (N0) | **Open** — decided by N0's measurements | 5.1 | — |
 | Kept indexes (K1) | **Proposed** — opt-in with the log, so no pinned number moves | 5.2 | — |
