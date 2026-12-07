@@ -83,11 +83,19 @@ const absent = (code: RegExp): Probe => ({ kind: 'absent', code });
 const holds = (check: () => boolean): Probe => ({ kind: 'holds', check });
 const prose = (why: string): Probe => ({ kind: 'prose', why });
 
-/** The Playground is one session: one SQL box, and an isolation level is refused for want of another transaction. */
-const ONE_SESSION: readonly Probe[] = [
+/**
+ * The Playground's two sessions wait a whole statement at a time (plan.md §29.5 N0's choice (b)): `runSessions` runs
+ * each statement through `runQuery` to its end, and never resumes one part-way. A single run has no other session.
+ */
+const WHOLE_STATEMENTS: readonly Probe[] = [
+  holds(() => {
+    const sessions = sourceOf('engine/sessions.ts');
+    return /\brunQuery\(/.test(sessions) && !/\.next\(\)|function\*|\byield\b/.test(sessions);
+  }),
   holds(() => (sourceOf('pages/PlaygroundPage.tsx').match(/<SqlEditor\b/g) ?? []).length === 1),
-  refused(['SET TRANSACTION ISOLATION LEVEL SERIALIZABLE']),
 ];
+/** The two-session dialog has no crash: recovery runs only in the Durability dialog, one session at a time. */
+const NO_CRASH_IN_SESSIONS = holds(() => !/\bcrash/i.test(sourceOf('engine/sessions.ts')) && !/\bcrash/i.test(sourceOf('ui/SessionsDialog.tsx')));
 
 const NO_COLUMN_SCAN = absent(/['"]ColumnScan['"]/);
 const BUSHY_ONLY_NESTED_LOOPS = holds(() =>
@@ -139,7 +147,7 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   {
     where: 'course-map: Memory management: the buffer pool',
     text: 'Pin/unpin contention between real concurrent queries',
-    claims: [{ phrase: 'Pin/unpin contention between real concurrent queries', probes: ONE_SESSION }],
+    claims: [{ phrase: 'Pin/unpin contention between real concurrent queries', probes: WHOLE_STATEMENTS }],
   },
   {
     where: 'course-map: Storage models and compression',
@@ -156,8 +164,8 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Index concurrency',
-    text: 'Concurrent queries in the Playground still never contest a latch',
-    claims: [{ phrase: 'Concurrent queries in the Playground still never contest a latch', probes: ONE_SESSION }],
+    text: "The Playground's two sessions wait a whole statement at a time, so they never contest a latch",
+    claims: [{ phrase: 'wait a whole statement at a time, so they never contest a latch', probes: WHOLE_STATEMENTS }],
   },
   {
     where: 'course-map: Sorting and aggregation',
@@ -197,9 +205,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Logging and recovery',
-    text: 'One Playground session, so no concurrency during recovery; index pages are not logged but rebuilt from the heap',
+    text: 'No crash in the two-session dialog, so no concurrency during recovery; index pages are not logged but rebuilt from the heap',
     claims: [
-      { phrase: 'One Playground session', probes: ONE_SESSION },
+      { phrase: 'No crash in the two-session dialog', probes: [NO_CRASH_IN_SESSIONS] },
       {
         phrase: 'index pages are not logged but rebuilt from the heap',
         probes: [holds(() => !/\b(trees|indexPages|indexRecord)\b/.test(sourceOf('engine/recovery/engineLog.ts')))],
@@ -220,11 +228,10 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   // The course map's *The biggest holes*, bullet by bullet.
   {
     where: 'course-map: biggest holes',
-    text: '- **Some mechanisms are models beside the engine, not inside it.** Column storage is a sandbox the query engine never uses; the Playground runs one query at a time, so its locks and latches never wait; and the Playground is one session — its `BEGIN` and `ROLLBACK` run on the log, but two transactions sharing a table live in [Transaction schedules](/tools/schedule). Each tool is honest about this on its own page and in [the engine limits](/docs/reference/limits).',
+    text: "- **Some mechanisms are models beside the engine, not inside it.** Column storage is a sandbox the query engine never uses; and the Playground's two sessions wait a whole statement at a time, so a pin or a latch is never contested part-way through one — that lives in [Latch crabbing](/tools/latch-crabbing). Each tool is honest about this on its own page and in [the engine limits](/docs/reference/limits).",
     claims: [
       { phrase: 'Column storage is a sandbox the query engine never uses', probes: [NO_COLUMN_SCAN] },
-      { phrase: 'so its locks and latches never wait', probes: ONE_SESSION },
-      { phrase: 'the Playground is one session', probes: ONE_SESSION },
+      { phrase: 'a pin or a latch is never contested part-way through one', probes: WHOLE_STATEMENTS },
     ],
   },
   {
@@ -255,7 +262,7 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   // `limits.mdx`'s *What's out of scope entirely*.
   {
     where: 'limits: out of scope',
-    text: "Subqueries in four places only: `IN (SELECT …)` (plan.md §25.4 C3, and correlated in a SELECT's `WHERE`, §29.5 V1), `[NOT] EXISTS` (plan.md §27.5 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query (§28.5 Q3, not recursive). A SELECT list may not name one column twice (`SELECT n, n`): a result row is keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground is one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's log (turned on in its *Durability* dialog), but two transactions sharing a table live in [Transaction schedules](/tools/schedule), so there is no real concurrency there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted. These are deliberate exclusions for this release, not bugs — see the parser's own error messages in [Supported SQL](/docs/reference/sql) for exactly which keywords are recognised and rejected.",
+    text: "Subqueries in four places only: `IN (SELECT …)` (plan.md §25.4 C3, and correlated in a SELECT's `WHERE`, §29.5 V1), `[NOT] EXISTS` (plan.md §27.5 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query (§28.5 Q3, not recursive). A SELECT list may not name one column twice (`SELECT n, n`): a result row is keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground's *Two sessions* dialog waits a whole statement at a time, so a statement is never paused part-way: no pin or latch is contested mid-statement (that lives in [Latch crabbing](/tools/latch-crabbing)), and the Locks panel of a single run is visual only. `INTERSECT ALL` and `EXCEPT ALL` are also not accepted. These are deliberate exclusions for this release, not bugs — see the parser's own error messages in [Supported SQL](/docs/reference/sql) for exactly which keywords are recognised and rejected.",
     claims: [
       {
         phrase: 'Subqueries in four places only',
@@ -276,8 +283,8 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
           ]),
         ],
       },
-      { phrase: 'The Playground is one session', probes: ONE_SESSION },
-      { phrase: 'the Locks panel is visual only', probes: ONE_SESSION },
+      { phrase: 'waits a whole statement at a time', probes: WHOLE_STATEMENTS },
+      { phrase: 'the Locks panel of a single run is visual only', probes: WHOLE_STATEMENTS },
       {
         phrase: '`INTERSECT ALL` and `EXCEPT ALL` are also not accepted',
         probes: [
@@ -348,10 +355,10 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'limits: not yet',
-    text: '- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes); a second Playground session; and any storage but whole-page writes. There are no savepoints.',
+    text: '- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes, and the *Two sessions* dialog has no crash); and any storage but whole-page writes. There are no savepoints.',
     claims: [
       { phrase: 'concurrent transactions *during* recovery', probes: [prose('a design: the machine is down until recovery finishes, as the dialog draws it')] },
-      { phrase: 'a second Playground session', probes: ONE_SESSION },
+      { phrase: 'the *Two sessions* dialog has no crash', probes: [NO_CRASH_IN_SESSIONS] },
       { phrase: 'any storage but whole-page writes', probes: [prose('a design: a page goes to disk whole, so torn pages do not arise')] },
       { phrase: 'There are no savepoints', probes: [refused(['SAVEPOINT a', 'ROLLBACK TO SAVEPOINT a'])] },
     ],

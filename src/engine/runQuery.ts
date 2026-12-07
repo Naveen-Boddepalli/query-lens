@@ -295,9 +295,9 @@ export function runQuery(
           control === 'malformed'
             ? 'This engine runs `BEGIN`, `COMMIT` and `ROLLBACK` alone: no savepoints, no `END`.'
             : isolationLevelOf(sql) !== null
-              ? 'The Playground is one session: an isolation level has no other transaction to isolate it from.'
+              ? 'An isolation level is chosen in the Playground’s Two sessions dialog, not typed: one session has no other transaction to isolate it from.'
               : '`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.',
-        hint: 'Turn the log on (or start it again) in the Playground’s Durability dialog. Two sessions sharing a table are in Transaction schedules (/tools/schedule).',
+        hint: 'Turn the log on (or start it again) in the Playground’s Durability dialog. Two sessions sharing a table are in its Two sessions dialog and in Transaction schedules (/tools/schedule).',
       },
     };
   }

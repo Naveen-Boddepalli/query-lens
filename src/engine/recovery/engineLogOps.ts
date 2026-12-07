@@ -791,7 +791,7 @@ export function runControl(kind: ControlKind, log: EngineLog, options: EngineOpt
   if (kind === 'begin') {
     if (log.session !== null) {
       return refuse(
-        `${log.session} is already open, and transactions do not nest: the Playground is one session, with one transaction at a time.`,
+        `${log.session} is already open, and transactions do not nest: a session has one transaction at a time.`,
         `COMMIT or ROLLBACK ${log.session} first. Savepoints are not part of this engine.`,
       );
     }

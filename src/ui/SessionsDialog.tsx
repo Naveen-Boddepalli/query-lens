@@ -1,0 +1,289 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { runSessions, SESSIONS } from '../engine/sessions.ts';
+import type { SessionName, SessionPhase, SessionRecord, SessionStep } from '../engine/sessions.ts';
+import { ISOLATION_LABELS } from '../engine/isolation.ts';
+import type { IsolationLevel } from '../engine/transactionControl.ts';
+import type { Database, EngineOptions, RunResult } from '../engine/types.ts';
+import { btnGhost, btnPrimary, btnSecondary, inputField } from './primitives.ts';
+import { MAX_SESSION_STEPS, startersFor } from './sessionsLink.ts';
+
+/**
+ * plan.md §29.5 N1: a second session in the Playground. Two boxes, *A* and *B*, on one copy of the Playground's
+ * database, one buffer pool and the engine's log; the engine's lock table decides who waits (`runSessions`). Off until a
+ * visitor opens it (rule 10), and lazy, so the Playground does not carry it.
+ *
+ * The script — every step run here, in order — is the whole state (rule 12): it is replayed on every change, carried in
+ * the link, and a step's *Trace* opens that run in the Playground's own stages. A statement that cannot get its lock is
+ * *waiting*, drawn between the two boxes, and the other session's next `COMMIT` or `ROLLBACK` lets it run (rule 13).
+ */
+
+export interface SessionsDialogProps {
+  db: Database;
+  options: EngineOptions;
+  script: SessionStep[];
+  level: IsolationLevel;
+  onChange: (script: SessionStep[], level: IsolationLevel) => void;
+  /** Open one step's run in the Playground's stages. `who` names the step, e.g. "session B's step 3", for the line the Playground shows under its toolbar. */
+  onShowRun: (sql: string, run: RunResult, who: string) => void;
+  onClose: () => void;
+}
+
+const LEVELS: IsolationLevel[] = ['read-uncommitted', 'read-committed', 'repeatable-read', 'serializable'];
+
+const PHASE_TEXT: Record<SessionPhase, string> = {
+  ran: 'ran',
+  queued: 'queued',
+  waiting: 'waiting',
+  resumed: 'ran after waiting',
+  victim: 'deadlock victim',
+};
+const PHASE_CLASS: Record<SessionPhase, string> = {
+  ran: 'border-edge text-ink-dim',
+  queued: 'border-edge text-ink-dim',
+  waiting: 'border-miss/60 text-miss',
+  resumed: 'border-accent/60 text-ink',
+  victim: 'border-evict/60 text-evict',
+};
+
+export function SessionsDialog({ db, options, script, level, onChange, onShowRun, onClose }: SessionsDialogProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [drafts, setDrafts] = useState<Record<SessionName, string>>(() => startersFor(db));
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (el && !el.open) el.showModal();
+  }, []);
+
+  const result = useMemo(() => runSessions(script, db, options, { steal: true, force: false, isolation: level }), [script, db, options, level]);
+  const full = script.length >= MAX_SESSION_STEPS;
+
+  const add = (session: SessionName, sql: string) => {
+    const text = sql.trim().replace(/;\s*$/, '');
+    if (text === '' || full) return;
+    onChange([...script, { session, sql: text }], level);
+  };
+
+  const statusOf = (s: SessionName): string => {
+    const waiting = result.waiting[s];
+    if (waiting?.waitingFor) return `waiting for ${waiting.waitingFor.holder}`;
+    const open = result.open[s];
+    return open ? `${open.txn} open at ${ISOLATION_LABELS[open.isolation]}` : 'no transaction open';
+  };
+  const waits = SESSIONS.flatMap((s) => {
+    const w = result.waiting[s]?.waitingFor;
+    return w ? [{ session: s, ...w }] : [];
+  });
+  // A deadlock is drawn only while it is the latest thing that happened: the step just run made the cycle.
+  const lastVictim = result.records.find((r) => r.index === script.length - 1 && r.phase === 'victim');
+  const deadlock = lastVictim ? { victim: lastVictim.session } : null;
+
+  return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
+    <dialog
+      ref={dialog}
+      aria-label="Two sessions"
+      onClose={onClose}
+      onClick={(e) => { if (e.target === dialog.current) onClose(); }}
+      className="max-h-[90dvh] w-[min(64rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-edge bg-surface p-0 text-ink shadow-e3 backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+    >
+      <div className="flex max-h-[90dvh] flex-col">
+        <header className="flex items-center gap-3 border-b border-edge bg-surface-2/40 px-4 py-3">
+          <h2 className="text-heading font-semibold">Two sessions</h2>
+          <label className="ml-auto flex items-center gap-2 text-label text-ink-dim">
+            Isolation
+            <select
+              className="rounded-lg border border-edge bg-surface-3 px-2 py-1 text-ink shadow-e1"
+              value={level}
+              onChange={(e) => { onChange(script, e.target.value as IsolationLevel); }}
+            >
+              {LEVELS.map((l) => (
+                <option key={l} value={l}>
+                  {ISOLATION_LABELS[l]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" onClick={onClose} className={btnGhost}>
+            Close
+          </button>
+        </header>
+
+        <div className="space-y-4 overflow-y-auto p-4">
+          <p className="text-label text-ink-dim">
+            Two sessions on one copy of this database, one buffer pool and the engine&rsquo;s log. Run a statement in either,
+            in any order. Each takes row locks — shared to read, exclusive to change — and a statement that needs a row the
+            other session holds <strong>waits</strong>, whole, until that transaction ends. Two waiting on each other is a{' '}
+            <strong>deadlock</strong>, and the younger transaction is rolled back. A statement outside{' '}
+            <code>BEGIN</code> commits when it ends. Every step is replayed from the start each time, and the link carries
+            them all.
+          </p>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            {SESSIONS.map((s) => (
+              <section key={s} aria-label={`Session ${s}`} className={`space-y-2 rounded-xl border bg-surface-2 p-3 ${result.waiting[s] ? 'border-miss/60' : 'border-edge'}`}>
+                <div className="flex items-baseline gap-2">
+                  <h3 className="font-semibold">Session {s}</h3>
+                  <span className={`text-label ${result.waiting[s] ? 'text-miss' : 'text-ink-dim'}`} data-testid={`session-${s}-status`}>
+                    {statusOf(s)}
+                  </span>
+                </div>
+                <textarea
+                  aria-label={`Session ${s} SQL`}
+                  rows={3}
+                  value={drafts[s]}
+                  onChange={(e) => { setDrafts((d) => ({ ...d, [s]: e.target.value })); }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                      e.preventDefault();
+                      add(s, drafts[s]);
+                    }
+                  }}
+                  className={`${inputField} w-full font-mono`}
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" disabled={full} onClick={() => { add(s, drafts[s]); }} className={btnPrimary} aria-label={`Run in ${s}`}>
+                    Run in {s}
+                  </button>
+                  {(['BEGIN', 'COMMIT', 'ROLLBACK'] as const).map((word) => (
+                    <button key={word} type="button" disabled={full} onClick={() => { add(s, word); }} className={btnSecondary} aria-label={`${word} in ${s}`}>
+                      {word}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+
+          {(waits.length > 0 || deadlock) && (
+            <figure role="status" className={`flex flex-wrap items-center gap-4 rounded-xl border p-3 text-label ${deadlock ? 'border-evict/60 bg-evict/10' : 'border-miss/60 bg-miss/10'}`}>
+              <WaitGraph waits={waits.map((w) => w.session)} deadlock={deadlock} />
+              <figcaption className="min-w-0 flex-1 space-y-1">
+                {deadlock && (
+                  <p>
+                    <strong>Deadlock:</strong> {deadlock.victim} and {other(deadlock.victim)} each waited for a row the other held, so
+                    {' '}{deadlock.victim}, the younger, was rolled back and its locks released.
+                  </p>
+                )}
+                {waits.map((w) => (
+                  <p key={w.session}>
+                    <strong>{w.session}</strong> → <strong>{w.holder}</strong>: {w.session} waits for {w.lock}, which {w.holder} holds. It runs
+                    when {w.holder} commits or rolls back.
+                  </p>
+                ))}
+              </figcaption>
+            </figure>
+          )}
+
+          <section aria-label="Steps" className="space-y-2">
+            <div className="flex items-center gap-2">
+              <h3 className="font-semibold">Steps</h3>
+              <span className="text-label text-ink-dim">
+                {script.length} run{result.deadlocks > 0 ? ` · ${String(result.deadlocks)} deadlock${result.deadlocks === 1 ? '' : 's'}` : ''}
+                {full ? ` · the most a script holds (${String(MAX_SESSION_STEPS)})` : ''}
+              </span>
+              <button type="button" disabled={script.length === 0} onClick={() => { onChange(script.slice(0, -1), level); }} className={`ml-auto ${btnSecondary}`}>
+                Undo last step
+              </button>
+              <button type="button" disabled={script.length === 0} onClick={() => { onChange([], level); }} className={btnSecondary}>
+                Clear
+              </button>
+            </div>
+            {result.records.length === 0 ? (
+              <p className="text-label text-ink-dim">Nothing run yet. Try <code>BEGIN</code> in A, then A&rsquo;s update, then B&rsquo;s.</p>
+            ) : (
+              <ol className="space-y-1.5">
+                {result.records.map((r, i) => (
+                  <StepRow key={i} record={r} onShowRun={onShowRun} />
+                ))}
+              </ol>
+            )}
+          </section>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+const other = (s: SessionName): SessionName => (s === 'A' ? 'B' : 'A');
+
+/**
+ * Who waits on whom: the two sessions, and an arrow from each waiting session to the one holding its lock. A deadlock is
+ * both arrows at once, drawn in the victim's colour, and the victim crossed out.
+ */
+function WaitGraph({ waits, deadlock }: { waits: SessionName[]; deadlock: { victim: SessionName } | null }) {
+  const x: Record<SessionName, number> = { A: 24, B: 136 };
+  const edges: SessionName[] = deadlock ? ['A', 'B'] : waits;
+  const label = deadlock
+    ? `A and B wait for each other; ${deadlock.victim} is rolled back`
+    : waits.map((w) => `${w} waits for ${other(w)}`).join('; ');
+  return (
+    <svg viewBox="0 0 160 64" className="h-16 w-40 shrink-0" role="img" aria-label={label}>
+      <defs>
+        <marker id="wait-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill="currentColor" />
+        </marker>
+      </defs>
+      {edges.map((from) => {
+        const to = other(from);
+        // A → B along the top, B → A along the bottom, so a cycle is two arrows, not one line.
+        const y = from === 'A' ? 22 : 42;
+        const [x1, x2] = from === 'A' ? [x.A + 16, x.B - 16] : [x.B - 16, x.A + 16];
+        return (
+          <line
+            key={from}
+            x1={x1}
+            y1={y}
+            x2={x2}
+            y2={y}
+            strokeWidth="2"
+            markerEnd="url(#wait-arrow)"
+            className={deadlock ? 'text-evict' : 'text-miss'}
+            stroke="currentColor"
+            data-edge={`${from}->${to}`}
+          />
+        );
+      })}
+      {(['A', 'B'] as const).map((s) => {
+        const victim = deadlock?.victim === s;
+        return (
+          <g key={s}>
+            <circle cx={x[s]} cy="32" r="14" fill="none" strokeWidth="2" stroke="currentColor" className={victim ? 'text-evict' : 'text-ink-dim'} />
+            <text x={x[s]} y="37" textAnchor="middle" className={`fill-current text-[13px] font-semibold ${victim ? 'text-evict line-through' : 'text-ink'}`}>
+              {s}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function StepRow({ record: r, onShowRun }: { record: SessionRecord; onShowRun: (sql: string, run: RunResult, who: string) => void }) {
+  return (
+    <li className="rounded-lg border border-edge bg-surface-2 px-3 py-2 text-label" data-phase={r.phase}>
+      <div className="flex flex-wrap items-baseline gap-2">
+        <span className="font-mono text-ink-dim">{String(r.index + 1)}.</span>
+        <span className="font-semibold">{r.session}</span>
+        <code className="min-w-0 flex-1 break-words font-mono text-ink">{r.sql}</code>
+        <span className={`rounded-full border px-2 py-0.5 ${PHASE_CLASS[r.phase]}`}>{PHASE_TEXT[r.phase]}</span>
+        {r.run && (
+          <button type="button" onClick={() => { onShowRun(r.sql, r.run!, `session ${r.session}’s step ${String(r.index + 1)}`); }} className={btnGhost} aria-label={`Trace of step ${String(r.index + 1)}`}>
+            Trace
+          </button>
+        )}
+      </div>
+      {r.error && <p className="mt-1 text-evict">{r.error}</p>}
+      {r.waitingFor && <p className="mt-1 text-miss">Waits for {r.waitingFor.lock}, held by {r.waitingFor.holder}.</p>}
+      {r.notes.length > 0 && (
+        <details className="mt-1 text-ink-dim">
+          <summary className="cursor-pointer select-none">What happened</summary>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            {r.notes.map((n, j) => (
+              <li key={j}>{n}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </li>
+  );
+}

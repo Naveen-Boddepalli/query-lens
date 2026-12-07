@@ -11,11 +11,16 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
-- **Two sessions in the engine** (plan.md §29.5 N1, its engine half). `runSessions` replays two sessions' statements —
-  *A*'s and *B*'s, in the order they ran — on one database, one buffer pool and the engine's log, with the lock table
-  deciding: a statement that needs a row the other session holds waits, whole, and runs again when that transaction
-  ends; a deadlock rolls the younger transaction back through the log. Isolation levels as `/tools/schedule` takes
-  them, which is its oracle and agrees on every fuzzed script. The Playground does not show it yet.
+- **Two sessions in the Playground** (plan.md §29.5 N1). A *Two sessions* button opens two SQL boxes, *A* and *B*, on
+  one copy of the Playground's database, one buffer pool and the engine's log, with the engine's lock table deciding:
+  a statement that needs a row the other session holds waits, whole, drawn as an arrow to the session holding it, and
+  runs again when that transaction ends; a deadlock is drawn as a cycle and rolls the younger transaction back through
+  the log. Each session has its own `BEGIN`/`COMMIT`/`ROLLBACK`, under one isolation level chosen in the dialog. The
+  script is the whole state — replayed on every change, carried in the link (`ab`, `ab.level`), undone a step at a
+  time — and a step's *Trace* opens its run in the Playground's stages. The engine half, `runSessions`, takes
+  isolation levels as `/tools/schedule` does, which is its oracle and agrees on every fuzzed script. Off until
+  opened; the dialog is its own chunk. The docs' "the Playground is one session" claims are rewritten to what is
+  still missing — nothing waits part-way through a statement — and held by new probes.
 - **The docs' claims, held by a test** (plan.md §29.5 W1). `docClaims.test.ts` reads every place a docs page says
   something is missing — each course-map row's *What is missing*, its *Biggest holes*, `limits.mdx`'s **Not** bullets
   and *What's out of scope entirely* — and holds each claim to a probe in `docClaims.ts`: SQL that must still be

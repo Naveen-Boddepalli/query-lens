@@ -508,10 +508,11 @@ index entries of the rows it touches.
 
 - **Page-level**, coarse-grained: one shared read lock per page, taken and released as a scan or
   descent visits it, upgraded to exclusive for the page a write actually changes.
-- **Visual only in the Playground** — it runs exactly one query at a time, so no lock ever actually waits
-  on another there. The panel draws what a real engine's lock manager would be doing. The enforced
-  version is the [locks sandbox](/tools/locks) (two transactions placing lock requests directly) and
-  [Transaction schedules](/tools/schedule) (the same lock table applied to real statements).
+- **Visual only in a single Playground run** — one query runs to its end, so no lock ever actually waits on
+  another there. The panel draws what a real engine's lock manager would be doing. The enforced version is the
+  [locks sandbox](/tools/locks) (two transactions placing lock requests directly), [Transaction
+  schedules](/tools/schedule) (the same lock table applied to real statements) and the Playground's *Two sessions*
+  dialog (that lock table, on the engine's own log; see [Transactions](#transactions)).
 
 - **Five modes over a hierarchy** (plan.md §27.5 T2) in the enforced lock table: `IS`, `IX`, `S`, `SIX` and `X` on
   a table → page → row hierarchy. In [Transaction schedules](/tools/schedule) every page or row lock sits under an
@@ -530,9 +531,17 @@ index entries of the rows it touches.
 
 ## Transactions
 
-- **Two transactions sharing a table run in [Transaction schedules](/tools/schedule).** The Playground is one
-  session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's write-ahead log (below), one transaction at a
-  time. A schedule is a list of statements, each tagged with the session that runs it, in an order you choose;
+- **Two transactions sharing a table run in [Transaction schedules](/tools/schedule), and in the Playground's *Two
+  sessions* dialog.** The Playground's SQL box is one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the
+  engine's write-ahead log (below), one transaction at a time. *Two sessions* (plan.md §29.5 N1, off until opened)
+  gives it a second: boxes `A` and `B` on one copy of the Playground's database, one buffer pool, the engine's log
+  and its lock table, at row granularity, under one isolation level. A statement takes its locks one by one and keeps
+  those it got; one it cannot get makes it **wait whole** — nothing of it runs — and it runs again from the start
+  when that lock is granted, so nothing is ever paused part-way through a statement. A deadlock rolls the younger
+  transaction back through the log, compensation records and all. The script is the whole state: every step is
+  replayed on each change, up to 60, and the link carries them (`ab`). A step's *Trace* opens its run in the
+  Playground's stages; the Playground's own rows are not changed. The schedules page below is its oracle: given the
+  same script, both make the same steps wait, resume and die in a deadlock, and leave the same rows. A schedule is a list of statements, each tagged with the session that runs it, in an order you choose;
   two sessions, `A` and `B`, share one `accounts` table (up to 40 steps).
 - **With no locking** a statement sees and changes whatever the table holds, another session's
   uncommitted changes included. `ROLLBACK` is real: each transaction keeps an undo log of the rows it
@@ -770,8 +779,8 @@ index entries of the rows it touches.
   abort record and undoes each change newest first, each as a **compensation record** logged before the page changes
   back; each undo is a step of the `ROLLBACK`'s trace, through the same pool, so a page no longer in memory is read
   back in. The rows are then what they were before `BEGIN`. One transaction at a time: a second `BEGIN` is refused,
-  as are `COMMIT` and `ROLLBACK` with none open, an isolation level (there is no other session to isolate it from),
-  savepoints and `END`. A statement that fails inside it changes nothing and leaves it open, as SQLite does. A crash
+  as are `COMMIT` and `ROLLBACK` with none open, an isolation level typed in `BEGIN` (the SQL box has no other session to isolate
+  it from; the *Two sessions* dialog chooses one for both), savepoints and `END`. A statement that fails inside it changes nothing and leaves it open, as SQLite does. A crash
   ends it with the rest: if any of its records reached the durable log, recovery finds it a loser and undoes it. The
   same scripts are run on SQLite (`oracle/transactions.test.ts`, which must accept and refuse the same statements and
   hold the same table after every step) and on the four-page model of `/tools/wal`, which must keep the same log.
@@ -789,8 +798,8 @@ index entries of the rows it touches.
   wait; a database that is edited, reloaded or switched is not the one the log holds, and writes are not logged until
   you start the log again from it; and the pool's size and page size are the log's own once it starts, so changing them
   refuses writes until it is started again.
-- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes);
-  a second Playground session; and any storage but whole-page writes. There are no savepoints.
+- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes, and
+  the *Two sessions* dialog has no crash); and any storage but whole-page writes. There are no savepoints.
 
 ## SQL
 
@@ -856,9 +865,9 @@ Subqueries in four places only: `IN (SELECT …)` (plan.md §25.4 C3, and correl
 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and
 correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query
 (§28.5 Q3, not recursive). A SELECT list may not name one column twice (`SELECT n, n`): a result row is
-keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground is
-one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's log (turned on in its *Durability* dialog), but
-two transactions sharing a table live in [Transaction schedules](/tools/schedule), so there is no real concurrency
-there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.
+keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground's
+*Two sessions* dialog waits a whole statement at a time, so a statement is never paused part-way: no pin or latch
+is contested mid-statement (that lives in [Latch crabbing](/tools/latch-crabbing)), and the Locks panel of a single
+run is visual only. `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.
 These are deliberate exclusions for this release, not bugs — see the parser's own error messages in
 [Supported SQL](/docs/reference/sql) for exactly which keywords are recognised and rejected.

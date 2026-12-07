@@ -522,6 +522,11 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /tools/page 206 → 210, /tools/planner 231 → 235, /tools/isolation 216 → 220, /tools/concurrency 221 → 225,
  *    /tools/schedule 231 → 235, /tools/join-order 203 → 207, /tools/histograms 210 → 215, /tools/latch-crabbing 208 →
  *    212, /docs/concepts/btree 226 → 230 and /docs/concepts/buffer-pool 206 → 210.
+ *  - 2026-12-08, plan.md §29.5 N1: the docs say what two Playground sessions do and what they leave out (limits,
+ *    the course map, the SQL reference, the URL parameters), and the shared docs chunk passed 203 by 0.4: /docs and
+ *    its three essays 203 → 207, measured + 3, rounded up. The Two sessions dialog is a new opt-in at 27 (23.8
+ *    measured): `runSessions` brings the engine log's operations and the lock table, which the Playground does not
+ *    load until a dialog that needs them is opened.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 202, note: 'the landing page' },
@@ -568,11 +573,11 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/columnar', roots: [T('ColumnarToolPage')], kb: 129, note: 'NSM/DSM/PAX row vs. column storage sandbox' },
   { route: '/tools/vector-index', roots: [T('VectorIndexToolPage')], kb: 129, note: 'brute force vs. IVF vs. HNSW vector search' },
   { route: '/tools/latch-crabbing', roots: [T('LatchCrabbingToolPage')], kb: 212, note: 'latch crabbing: naive vs. lock coupling vs. optimistic coupling on a scripted B+Tree workload' },
-  { route: '/docs', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 203, note: 'the docs shell and every prose page (one shared chunk)' },
+  { route: '/docs', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 207, note: 'the docs shell and every prose page (one shared chunk)' },
   { route: '/docs/concepts/btree', roots: ['src/ui/DocsLayout.tsx', 'src/pages/DocsContent/concepts/btree.mdx'], kb: 230, note: 'a concept page with a live B+Tree widget' },
-  { route: '/docs/essays/index-write-tax', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 203, note: 'an essay: prose, with links into the B+Tree sandbox (plan.md §25.4 H2)' },
-  { route: '/docs/essays/repeatable-read', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 203, note: 'an essay: prose, with links into the isolation matrix and the schedule tool (plan.md §25.4 H2)' },
-  { route: '/docs/essays/scan-resistance', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 203, note: 'an essay: prose, with links into the buffer-pool sandbox under LRU and LRU-2 (plan.md §25.4 H2)' },
+  { route: '/docs/essays/index-write-tax', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 207, note: 'an essay: prose, with links into the B+Tree sandbox (plan.md §25.4 H2)' },
+  { route: '/docs/essays/repeatable-read', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 207, note: 'an essay: prose, with links into the isolation matrix and the schedule tool (plan.md §25.4 H2)' },
+  { route: '/docs/essays/scan-resistance', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 207, note: 'an essay: prose, with links into the buffer-pool sandbox under LRU and LRU-2 (plan.md §25.4 H2)' },
   { route: '/docs/concepts/buffer-pool', roots: ['src/ui/DocsLayout.tsx', 'src/pages/DocsContent/concepts/buffer-pool.mdx'], kb: 210, note: 'a concept page with a live buffer-pool widget' },
   { route: '/* (404)', roots: [P('NotFoundPage')], kb: 115, note: 'the not-found page' },
 ];
@@ -620,6 +625,7 @@ export const OPT_IN: readonly { key: string; kb: number; note: string; after?: s
   { key: 'src/ui/ParallelCompare.tsx', kb: 9, after: 'src/pages/ComparePage.tsx', note: 'Compare’s serial-against-parallel mode (plan.md §27.5 P3): the morsel model and its scaling table — fetched only when that mode is chosen' },
   { key: 'src/ui/narrationDetail.ts', kb: 7, after: 'src/pages/PlaygroundPage.tsx', note: 'the narration\'s novice and expert lines (plan.md §27.5 L2) and the event keys they are looked up by — fetched only when one of those levels is chosen' },
   { key: 'src/ui/DurabilityDialog.tsx', kb: 27, after: 'src/pages/PlaygroundPage.tsx', note: 'the Durability dialog (§25.4 E4, §28.5 I2): the engine\'s write-ahead log, crash and recovery — fetched only when the Playground\'s Durability button is pressed' },
+  { key: 'src/ui/SessionsDialog.tsx', kb: 27, after: 'src/pages/PlaygroundPage.tsx', note: 'the Two sessions dialog (§29.5 N1): two SQL boxes, the engine\'s lock table and log through `runSessions`, the wait-for drawing — fetched only when the Playground\'s Two sessions button is pressed, or a link carries `ab`' },
   { key: 'src/pages/challenges/ScriptChallengeView.tsx', kb: 39, after: 'src/pages/ChallengePage.tsx', note: 'a transaction or durability challenge: the schedule runner, the protocol comparison and the log machine — fetched only when one of those challenges is opened' },
   { key: 'src/pages/challenges/SettingsChallengeView.tsx', kb: 8, after: 'src/pages/ChallengePage.tsx', note: 'a storage, execution or isolation challenge: the form and the runner — no driver; each tool\'s own checks are the rows below, fetched when one of its challenges is opened' },
   ...SETTINGS_TOOL_CHECKS.map(([tool, kb, what]) => ({

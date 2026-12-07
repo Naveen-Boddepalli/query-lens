@@ -94,8 +94,9 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   `JOIN`, grouping, aggregate or `DISTINCT`). In [Transaction schedules](/tools/schedule) it locks what it reads —
   X for `FOR UPDATE`, S for `FOR SHARE`, held to the end of the transaction — and under versions it is a current
   read on InnoDB's and refused on PostgreSQL's when a row changed since the snapshot (see
-  [the limits](/docs/reference/limits#transactions)). With one session there is no one to lock out, so the
-  Playground runs it as the plain SELECT.
+  [the limits](/docs/reference/limits#transactions)). The Playground's own SQL box is one session, with no one to
+  lock out, so it runs as the plain SELECT there; in its *Two sessions* dialog it locks what it reads, as in the
+  schedules.
 - Keywords are case-insensitive, `--` starts a line comment, `/* */` a block comment, and a
   trailing `;` is optional.
 
@@ -474,7 +475,7 @@ with a generic syntax error:
 | A subquery in `FROM` with no name | *A subquery in FROM needs a name.* — `FROM (SELECT …) AS big`; PostgreSQL asks for one too (SQLite does not). |
 | `WITH RECURSIVE` | *`WITH RECURSIVE` is not supported.* — a WITH query here runs once, as a named subquery. |
 | `EXISTS` under `OR`, or in `HAVING`, `DELETE` or `UPDATE` | *EXISTS has to be one of the conditions WHERE joins with AND* — it runs as a semi-join, which keeps or drops whole rows. |
-| `BEGIN` / `COMMIT` / `ROLLBACK` | In the Playground with the write-ahead log on (*Durability*): one session, one transaction at a time — see [the limits](/docs/reference/limits#transactions). Without the log: *`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.* Two sessions sharing a table run in [Transaction schedules](/tools/schedule). |
+| `BEGIN` / `COMMIT` / `ROLLBACK` | In the Playground with the write-ahead log on (*Durability*): one session, one transaction at a time — see [the limits](/docs/reference/limits#transactions). Without the log: *`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.* Two sessions sharing a table run in the Playground's *Two sessions* dialog, its own log on, and in [Transaction schedules](/tools/schedule). An isolation level is chosen there, not typed. |
 | `CREATE TABLE`, `CREATE INDEX` and every other `CREATE` | *The one CREATE QueryLens runs is CREATE STATISTICS name ON a, b FROM t. Edit the seed data to change a table.* |
 | `CREATE STATISTICS s (mcv) …`, or on one or three columns | *QueryLens builds dependencies and ndistinct statistics, not mcv.* — or *QueryLens's extended statistics cover exactly two columns, not 3.* |
 | `DROP` | *QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.* |
