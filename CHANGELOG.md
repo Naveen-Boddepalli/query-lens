@@ -11,6 +11,11 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Two sessions in the engine** (plan.md §29.5 N1, its engine half). `runSessions` replays two sessions' statements —
+  *A*'s and *B*'s, in the order they ran — on one database, one buffer pool and the engine's log, with the lock table
+  deciding: a statement that needs a row the other session holds waits, whole, and runs again when that transaction
+  ends; a deadlock rolls the younger transaction back through the log. Isolation levels as `/tools/schedule` takes
+  them, which is its oracle and agrees on every fuzzed script. The Playground does not show it yet.
 - **The docs' claims, held by a test** (plan.md §29.5 W1). `docClaims.test.ts` reads every place a docs page says
   something is missing — each course-map row's *What is missing*, its *Biggest holes*, `limits.mdx`'s **Not** bullets
   and *What's out of scope entirely* — and holds each claim to a probe in `docClaims.ts`: SQL that must still be
