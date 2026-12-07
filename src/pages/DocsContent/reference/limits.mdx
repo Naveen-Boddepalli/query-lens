@@ -86,8 +86,11 @@ concept explanation.
   split and move rows between pages, the clustering key never does — so an equality lookup through one
   costs a second, real descent, through the clustered index itself; a covering query still costs only
   one. A range scan and an index-nested-loop join never choose a clustered table's secondary index, and
-  fall back to a plan that does not need one. Not yet exposed in the Custom database editor — a seeded
-  database can set it, the engine and its tests do not otherwise distinguish it from any other table.
+  fall back to a plan that does not need one. The `accounts` preset is one: its `accounts` table is
+  clustered on `id` and `accounts_heap` holds the same 120 rows as they were inserted, out of order, so
+  `id BETWEEN 41 AND 56` reads 13 pages on the first and 26 on the second, and a lookup by `email` 9 against 6.
+  The Custom editor's *Clustered on* field declares one, and adds the key's `UNIQUE` index if it is not
+  listed (plan.md §29.5 V2).
 - **Fan-out**: each node holds at most **4 keys** (5 children) before splitting; adjustable 3–6 in
   the [standalone sandbox](/tools/btree).
 - Supported operations: **insert**, **delete** (borrow/merge/root-collapse), **point lookup**, and

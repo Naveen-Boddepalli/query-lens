@@ -1,5 +1,5 @@
 import { createSeedDatabase } from './seed.ts';
-import type { Database, Row } from './types.ts';
+import type { Database, Row, Table } from './types.ts';
 
 /**
  * plan.md §22.7: the preset *table* library — a companion to §19.2's preset
@@ -21,16 +21,19 @@ import type { Database, Row } from './types.ts';
  *   - `shop`      — three tables, `customers`, `products` and `orders` (plan.md §27.5 S2): joins, `LEFT JOIN`,
  *                   `EXISTS` and join order on a preset. Three customers never order and two orders are a guest's,
  *                   with no customer — so `NOT IN` meets a NULL where `NOT EXISTS` does not
+ *   - `accounts`  — the same 120 rows twice, inserted out of `id` order (plan.md §29.5 V2): `accounts` is clustered
+ *                   on `id`, `accounts_heap` keeps them as they came, so one range reads its pages in sequence and
+ *                   the other wherever the rows landed; a lookup by `email` takes a second descent on the first
  *
  * Pure data, like `seed.ts`. The UI copy (labels, starter query, preset chips)
  * lives in `src/ui/datasetCatalogue.ts` so the engine stays free of it.
  */
 
-export type DatasetId = 'users' | 'orders' | 'logins' | 'employees' | 'transactions' | 'customers' | 'shop';
+export type DatasetId = 'users' | 'orders' | 'logins' | 'employees' | 'transactions' | 'customers' | 'shop' | 'accounts';
 
 export const DEFAULT_DATASET: DatasetId = 'users';
 
-export const DATASET_IDS: readonly DatasetId[] = ['users', 'orders', 'logins', 'employees', 'transactions', 'customers', 'shop'];
+export const DATASET_IDS: readonly DatasetId[] = ['users', 'orders', 'logins', 'employees', 'transactions', 'customers', 'shop', 'accounts'];
 
 export function isDatasetId(value: unknown): value is DatasetId {
   return typeof value === 'string' && (DATASET_IDS as readonly string[]).includes(value);
@@ -209,7 +212,38 @@ function shopOrderRows(): Row[] {
   }));
 }
 
+/**
+ * 120 accounts, inserted in the order `37 × i mod 120` gives — every id once, none next to its neighbours — so a table
+ * stored as its rows arrive scatters any range of ids across its pages (plan.md §29.5 V2).
+ */
+function accountRows(): Row[] {
+  const branches = ['north', 'south', 'east', 'west'];
+  return Array.from({ length: 120 }, (_, i) => {
+    const id = ((i * 37) % 120) + 1;
+    return { id, email: `user${String(id)}@bank.test`, branch: branches[id % 4]!, balance: (id * 73) % 1000 };
+  });
+}
+
+/** One of `accounts`' two tables: the same columns and indexes, clustered on `id` or not. */
+function accountTable(name: string, clustered: boolean): Table {
+  return {
+    name,
+    columns: ['id', 'email', 'branch', 'balance'],
+    rows: accountRows(),
+    indexes: [
+      { columns: ['id'], unique: true },
+      { columns: ['email'], unique: true },
+    ],
+    ...(clustered ? { clusteredKey: ['id'] } : {}),
+  };
+}
+
 export const DATASETS: Record<DatasetId, DatasetSpec> = {
+  accounts: {
+    id: 'accounts',
+    table: 'accounts',
+    make: () => ({ tables: { accounts: accountTable('accounts', true), accounts_heap: accountTable('accounts_heap', false) } }),
+  },
   shop: {
     id: 'shop',
     table: 'customers',

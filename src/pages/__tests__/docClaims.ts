@@ -149,21 +149,6 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
     claims: [{ phrase: 'only ever stores and scans rows', probes: [NO_COLUMN_SCAN] }],
   },
   {
-    where: 'course-map: Tree indexes',
-    text: 'Declaring a clustered table in the app: the engine has them, but no preset or editor field sets one',
-    claims: [
-      {
-        phrase: 'no preset or editor field sets one',
-        probes: [
-          holds(() =>
-            Object.values(DATASETS).every((spec) => Object.values(spec.make().tables).every((t) => t.clusteredKey === undefined)),
-          ),
-          holds(() => !/clustered/i.test(sourceOf('ui/SchemaEditor.tsx')) && !/clustered/i.test(sourceOf('ui/customDatabase.ts'))),
-        ],
-      },
-    ],
-  },
-  {
     where: 'course-map: Filters, tries, vector indexes',
     text: 'Tries; vector indexes at real dimensionality and scale',
     claims: [

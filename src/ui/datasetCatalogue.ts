@@ -18,6 +18,19 @@ export interface DatasetCatalogueEntry {
 const SHOP_NOT_EXISTS = 'SELECT name\nFROM customers\nWHERE NOT EXISTS (SELECT * FROM orders WHERE orders.customerId = customers.id);';
 
 export const DATASET_CATALOGUE: Record<DatasetId, DatasetCatalogueEntry> = {
+  // plan.md §29.5 V2: a clustered table beside the same rows stored as they arrived, so B3e shows without code.
+  accounts: {
+    label: 'accounts',
+    blurb: 'The same 120 rows twice, inserted out of order: accounts is clustered on id, accounts_heap keeps them as they came.',
+    starterSql: 'SELECT *\nFROM accounts\nWHERE id BETWEEN 41 AND 56;',
+    presets: [
+      { label: 'Range, clustered', sql: 'SELECT *\nFROM accounts\nWHERE id BETWEEN 41 AND 56;' },
+      { label: 'Range, as inserted', sql: 'SELECT *\nFROM accounts_heap\nWHERE id BETWEEN 41 AND 56;' },
+      { label: 'By email, clustered', sql: "SELECT *\nFROM accounts\nWHERE email = 'user50@bank.test';" },
+      { label: 'By email, as inserted', sql: "SELECT *\nFROM accounts_heap\nWHERE email = 'user50@bank.test';" },
+      { label: 'EXPLAIN ANALYZE', sql: 'EXPLAIN ANALYZE\nSELECT *\nFROM accounts\nWHERE id BETWEEN 41 AND 56;' },
+    ],
+  },
   users: {
     label: 'users',
     blurb: '48 rows, indexed on id — the baseline: a 12-page scan against 8 buffer frames.',

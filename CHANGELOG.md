@@ -17,6 +17,12 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   refused, code (comments stripped) that must not exist, a route that must not be served. Building a missing thing
   fails the test until the page is updated, and a reworded passage fails until its entry is. The SQL row's checks
   moved here from `courseMap.test.ts`, which keeps the links and what the row says runs.
+- **Clustered tables you can reach** (plan.md §29.5 V2). A new preset, `accounts`, holds the same 120 rows twice,
+  inserted out of `id` order: `accounts` is clustered on `id`, `accounts_heap` keeps them as they came. The same range
+  reads 13 pages on the first and 26 on the second, and a lookup by `email` costs 9 against 6 — the second descent a
+  clustered table's secondary index pays. The Custom editor's new *Clustered on* field declares a clustered table and
+  adds the key's `UNIQUE` index when it is not listed; a stored custom database keeps it. No existing preset changed,
+  so no pinned number moved.
 
 ### Fixed
 

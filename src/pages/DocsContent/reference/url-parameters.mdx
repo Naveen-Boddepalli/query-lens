@@ -16,7 +16,7 @@ the current one. This page is for building one by hand.
 | `p` | Eviction policy — `lru`, `clock`, `fifo`, `second-chance`, `optimal`, `midpoint`, `lru-k` or `two-q`. An unknown value is ignored | `p=two-q` |
 | `x` | Predict-then-reveal — `1` on, `0` off | `x=0` |
 | `s` | The step to land on | `s=25` |
-| `t` | Preset dataset — `users` (default), `orders`, `logins`, `employees`, `transactions`, `customers` or `shop`. Absent means `users`; an unknown value falls back to it | `t=shop` |
+| `t` | Preset dataset — `users` (default), `orders`, `logins`, `employees`, `transactions`, `customers`, `shop` or `accounts`. Absent means `users`; an unknown value falls back to it | `t=shop` |
 | `l` | Assignment lock — `l=1` seals the trace at step `s` until its prediction is answered (no skip, no scrubbing ahead); forces `x=1` | `l=1` |
 | `d` | Custom row data, only present when the seed rows have been edited | *(generated, not hand-written — see below)* |
 | `d.<table>` | The same, for one of a multi-table preset's other tables — `d.orders` on `shop` | *(generated — see below)* |
@@ -63,6 +63,7 @@ through the app: edit rows, copy the link, and reopening it reproduces exactly t
 as `d.orders` and `d.products` — and only a table whose rows changed, by **Edit data** (pick the table beside the
 button) or by an `INSERT`, `UPDATE` or `DELETE` you ran. A `d.<table>` naming a table the preset does not have is
 ignored; one whose rows do not fit that table is dropped, like a bad `d`.
+`accounts` (plan.md §29.5 V2) works the same way with two: `accounts` as `d`, `accounts_heap` as `d.accounts_heap`.
 
 ## Trace files
 

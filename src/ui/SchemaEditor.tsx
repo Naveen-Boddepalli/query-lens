@@ -3,8 +3,10 @@ import type { Database } from '../engine/index.ts';
 import {
   describeIndexes,
   parseColumnList,
+  parseClusteredKey,
   parseCompositeIndexes,
   parseUniqueIndexes,
+  validateClusteredKey,
   validateCompositeIndexes,
   validateNewTable,
   validateUniqueRows,
@@ -40,6 +42,7 @@ export function SchemaEditor({ db, onApply, onClose }: SchemaEditorProps) {
   const [indexInput, setIndexInput] = useState<string[]>([]);
   const [compositeInput, setCompositeInput] = useState('');
   const [uniqueInput, setUniqueInput] = useState('');
+  const [clusteredInput, setClusteredInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
 
@@ -87,12 +90,22 @@ export function SchemaEditor({ db, onApply, onClose }: SchemaEditorProps) {
       return;
     }
     const composite = parseCompositeIndexes(compositeInput);
-    const unique = parseUniqueIndexes(uniqueInput);
-    const compositeProblem = validateCompositeIndexes(columns, [...composite, ...unique]);
+    const declaredUnique = parseUniqueIndexes(uniqueInput);
+    const compositeProblem = validateCompositeIndexes(columns, [...composite, ...declaredUnique]);
     if (compositeProblem) {
       setError(compositeProblem);
       return;
     }
+    // Clustered on a key is a UNIQUE index on it that is also the table's layout (plan.md §29.5 V2): one is declared
+    // for the key unless the unique indexes already have it.
+    const clusteredKey = parseClusteredKey(clusteredInput);
+    const clusteredProblem = validateClusteredKey(columns, clusteredKey);
+    if (clusteredProblem) {
+      setError(clusteredProblem);
+      return;
+    }
+    const sameKey = (cols: readonly string[]) => cols.join('\u0000') === clusteredKey.join('\u0000');
+    const unique = clusteredKey.length > 0 && !declaredUnique.some(sameKey) ? [clusteredKey, ...declaredUnique] : declaredUnique;
     pushHistory();
     setWorking((current) => ({
       tables: {
@@ -110,6 +123,7 @@ export function SchemaEditor({ db, onApply, onClose }: SchemaEditorProps) {
                 ],
               }
             : {}),
+          ...(clusteredKey.length > 0 ? { clusteredKey } : {}),
         },
       },
     }));
@@ -119,6 +133,7 @@ export function SchemaEditor({ db, onApply, onClose }: SchemaEditorProps) {
     setIndexInput([]);
     setCompositeInput('');
     setUniqueInput('');
+    setClusteredInput('');
     setError(null);
   }
 
@@ -256,6 +271,21 @@ export function SchemaEditor({ db, onApply, onClose }: SchemaEditorProps) {
                   <span className="text-ink-dim/80">
                     Same syntax, one column is fine. An INSERT or UPDATE that repeats a key is rejected (NULLs never
                     conflict).
+                  </span>
+                </label>
+                <label className="flex flex-1 min-w-48 flex-col gap-1 text-label text-ink-dim">
+                  Clustered on
+                  <input
+                    value={clusteredInput}
+                    onChange={(e) => { setClusteredInput(e.target.value); setError(null); }}
+                    placeholder="id"
+                    className={`${inputField} font-mono`}
+                    spellCheck={false}
+                  />
+                  <span className="text-ink-dim/80">
+                    One key, columns joined by +. Its rows are stored in that key&rsquo;s order, so a range on it reads
+                    pages in sequence; it is a unique index too, and every other index finds a row through it — a
+                    second descent.
                   </span>
                 </label>
               </div>

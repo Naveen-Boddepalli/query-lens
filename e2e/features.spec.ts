@@ -1580,6 +1580,28 @@ test('the customers preset has NULLs: IS NULL finds five, = NULL none, and NOT I
   await result('NOT IN meets a NULL', '0 rows returned');
 });
 
+test('the accounts preset reads a range clustered and as inserted, and the Custom editor declares a clustered table (plan.md §29.5 V2)', async ({ page }) => {
+  await page.goto('/playground');
+  await page.getByRole('button', { name: 'accounts', exact: true }).click();
+  await expect(page.getByText(/The same 120 rows twice/)).toBeVisible();
+  await expect.poll(() => page.url()).toContain('t=accounts');
+  for (const preset of ['Range, clustered', 'Range, as inserted']) {
+    await page.getByRole('button', { name: preset, exact: true }).click();
+    await page.getByLabel('Scrub to step').press('End');
+    await expect(page.getByText('16 rows returned').first()).toBeVisible();
+  }
+
+  await page.getByRole('button', { name: 'Custom', exact: true }).click();
+  await page.getByRole('button', { name: /^Manage tables/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Manage tables' });
+  await dialog.getByRole('button', { name: '+ Add table' }).click();
+  await dialog.getByPlaceholder('reviews').fill('ledger');
+  await dialog.getByPlaceholder('id, rating, comment').fill('id, amount');
+  await dialog.getByLabel(/Clustered on/).fill('id');
+  await dialog.getByRole('button', { name: 'Add table', exact: true }).click();
+  await expect(dialog).toContainText('clustered on (id) · unique (id)');
+});
+
 test('the shop preset has three tables: NOT EXISTS finds three, NOT IN none, and a write to orders travels in the link (plan.md §27.5 S2)', async ({ page }) => {
   await page.goto('/playground');
   await page.getByRole('button', { name: 'shop', exact: true }).click();

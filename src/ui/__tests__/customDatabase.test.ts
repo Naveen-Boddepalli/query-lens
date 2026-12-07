@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  databaseOrStarter,
   describeIndexes,
   isValidName,
-  databaseOrStarter,
+  parseClusteredKey,
   parseColumnList,
   parseCompositeIndexes,
   parseUniqueIndexes,
   starterCustomDatabase,
+  validateClusteredKey,
   validateCompositeIndexes,
   validateNewTable,
   validateUniqueRows,
@@ -90,6 +92,36 @@ describe('composite indexes (plan.md §25.4 B3b)', () => {
     ])('falls back to the starter for %s', (_, indexes) => {
       expect(Object.keys(databaseOrStarter(withIndexes(indexes)).tables).sort()).toEqual(['authors', 'posts']);
     });
+  });
+});
+
+describe('clustered tables (plan.md §29.5 V2)', () => {
+  it('parse one key, its columns joined by +, and nothing when nothing is typed', () => {
+    expect(parseClusteredKey('id')).toEqual(['id']);
+    expect(parseClusteredKey(' region + id ')).toEqual(['region', 'id']);
+    expect(parseClusteredKey('')).toEqual([]);
+  });
+
+  it('accept columns the table has, and refuse the rest with a reason', () => {
+    expect(validateClusteredKey(['id', 'a'], ['id'])).toBeNull();
+    expect(validateClusteredKey(['id', 'a'], [])).toBeNull();
+    expect(validateClusteredKey(['id', 'a'], ['zzz'])).toContain('"zzz"');
+    expect(validateClusteredKey(['id', 'a'], ['id', 'id'])).toContain('twice');
+    expect(validateClusteredKey(['id', 'a'], parseClusteredKey('id, a'))).toContain('one key');
+  });
+
+  it('are described first, before the indexes', () => {
+    expect(describeIndexes({ indexes: [{ columns: ['id'], unique: true }], clusteredKey: ['id'] })).toBe('clustered on (id) · unique (id)');
+  });
+
+  it('round-trip when stored, and are refused whole when the key is not one of the unique indexes', () => {
+    const table = (extra: object): unknown => ({
+      tables: { t: { name: 't', columns: ['id', 'a'], rows: [], indexes: [{ columns: ['id'], unique: true }, { columns: ['a'] }], ...extra } },
+    });
+    expect(databaseOrStarter(table({ clusteredKey: ['id'] }))).toEqual(table({ clusteredKey: ['id'] }));
+    for (const bad of [{ clusteredKey: ['a'] }, { clusteredKey: [] }, { clusteredKey: 'id' }, { clusteredKey: ['zzz'] }]) {
+      expect(Object.keys(databaseOrStarter(table(bad)).tables).sort(), JSON.stringify(bad)).toEqual(['authors', 'posts']);
+    }
   });
 });
 

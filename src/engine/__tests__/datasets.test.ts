@@ -21,8 +21,8 @@ describe('preset datasets', () => {
     const spec = DATASETS[id];
     const db = spec.make();
     expect(Object.keys(db.tables)).toContain(spec.table);
-    // Only `shop` has more than one (plan.md §27.5 S2).
-    expect(Object.keys(db.tables).length).toBe(id === 'shop' ? 3 : 1);
+    // Only `shop` (plan.md §27.5 S2) and `accounts` (§29.5 V2, a clustered table beside its unclustered twin) have more than one.
+    expect(Object.keys(db.tables).length).toBe(id === 'shop' ? 3 : id === 'accounts' ? 2 : 1);
     for (const [name, table] of Object.entries(db.tables)) {
       expect(table.name).toBe(name);
       expect(table.rows.length).toBeGreaterThan(0);
