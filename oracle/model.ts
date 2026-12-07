@@ -126,10 +126,19 @@ export function renderScalarSub(sub: ScalarSub): string {
   return `SELECT ${sub.pick.col} FROM ${sub.table} WHERE ${conditions.join(' AND ')} ORDER BY ${sub.pick.col} ${sub.pick.dir.toUpperCase()} LIMIT 1`;
 }
 
-/** The one subquery shape both engines share with QueryLens's own limits: one plain column of one table. */
+/**
+ * The one subquery shape both engines share with QueryLens's own limits: one plain column of one table. With `key` it
+ * is correlated (plan.md §29.5 V1) — `inner = outer`, then `where`, whose refs are then all qualified and may name the
+ * outer query's too — and is only ever a whole element of a SELECT's `where` list, as an `EXISTS` is.
+ */
 export interface SubSelect {
   table: string;
+  /** The stored table, when `table` is an alias for it (plan.md §27.5 S7). */
+  source?: string;
   col: string;
+  key?: { inner: Ref; outer: Ref };
+  /** Correlated, with no `key`: only a residual names the outer query, and the IN's own equality is the join's key. */
+  correlated?: true;
   where: Pred[];
 }
 
@@ -399,7 +408,8 @@ export function renderPred(p: Pred): string {
   }
 }
 
-export const renderSubSelect = (sub: SubSelect): string => `SELECT ${sub.col} FROM ${sub.table}${renderWhere(sub.where)}`;
+export const renderSubSelect = (sub: SubSelect): string =>
+  `SELECT ${sub.col} FROM ${sub.source ? `${sub.source} AS ${sub.table}` : sub.table}${renderWhere([...(sub.key ? [{ k: 'colcmp', a: sub.key.inner, op: '=', b: sub.key.outer } satisfies Pred] : []), ...sub.where])}`;
 
 /** `SELECT * FROM table WHERE inner = outer AND …` — the correlation key first, as a reader would write it. */
 export const renderExistsSub = (sub: ExistsSub): string =>

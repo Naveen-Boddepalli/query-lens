@@ -23,6 +23,12 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   clustered table's secondary index pays. The Custom editor's new *Clustered on* field declares a clustered table and
   adds the key's `UNIQUE` index when it is not listed; a stored custom database keeps it. No existing preset changed,
   so no pinned number moved.
+- **Correlated `[NOT] IN (subquery)`** (plan.md §29.5 V1). A subquery after `IN` may now name the outer query's
+  columns: `x IN (SELECT y FROM t WHERE p)` runs as the semi-join `EXISTS (… WHERE t.y = x AND p)`, and `x NOT IN`
+  as an anti-join whose residual, `t.y = x OR t.y IS NULL OR x IS NULL`, is NOT IN's NULL rule — so it returns what
+  SQLite returns, not what `NOT EXISTS` would. The plan narrates the rewrite. A correlated NOT IN needs an equality of
+  its own to join on; like `EXISTS`, it goes only in a SELECT's `WHERE` as a condition joined by `AND`. The oracle
+  generates both, and two `shop` presets set a correlated NOT IN beside its `NOT EXISTS`.
 
 ### Fixed
 

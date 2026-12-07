@@ -95,7 +95,6 @@ const BUSHY_ONLY_NESTED_LOOPS = holds(() =>
 );
 const NO_TRIE = [{ kind: 'no-route', path: '/tools/trie' } as const, absent(/\b(radixTree|RadixTree|adaptiveRadix|TrieNode)\b/)];
 const SQL_DECLINED = {
-  correlatedIn: refused(['SELECT c.name FROM customers c WHERE c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)']),
   window: refused(['SELECT name, ROW_NUMBER() OVER (ORDER BY id) FROM customers']),
   recursive: refused(['WITH RECURSIVE r AS (SELECT * FROM orders) SELECT * FROM r']),
   ddl: refused(['CREATE TABLE t (id INT)', 'DROP TABLE orders', 'ALTER TABLE orders ADD COLUMN x INT']),
@@ -122,10 +121,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: SQL',
-    text: 'Correlated `IN (subquery)`, window functions, recursive CTEs, DDL',
+    text: 'Window functions, recursive CTEs, DDL',
     claims: [
-      { phrase: 'Correlated `IN (subquery)`', probes: [SQL_DECLINED.correlatedIn] },
-      { phrase: 'window functions', probes: [SQL_DECLINED.window] },
+      { phrase: 'Window functions', probes: [SQL_DECLINED.window] },
       { phrase: 'recursive CTEs', probes: [SQL_DECLINED.recursive] },
       { phrase: 'DDL', probes: [SQL_DECLINED.ddl] },
     ],
@@ -241,12 +239,11 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: biggest holes',
-    text: '- **SQL stops short of a full course.** No window functions, no recursive CTEs, no DDL, and no correlated `IN (subquery)`.',
+    text: '- **SQL stops short of a full course.** No window functions, no recursive CTEs and no DDL.',
     claims: [
       { phrase: 'No window functions', probes: [SQL_DECLINED.window] },
       { phrase: 'no recursive CTEs', probes: [SQL_DECLINED.recursive] },
       { phrase: 'no DDL', probes: [SQL_DECLINED.ddl] },
-      { phrase: 'no correlated `IN (subquery)`', probes: [SQL_DECLINED.correlatedIn] },
     ],
   },
   {
@@ -258,7 +255,7 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   // `limits.mdx`'s *What's out of scope entirely*.
   {
     where: 'limits: out of scope',
-    text: "Subqueries in four places only: `IN (SELECT …)` (uncorrelated, plan.md §25.4 C3), `[NOT] EXISTS` (plan.md §27.5 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query (§28.5 Q3, not recursive). No correlated `IN (subquery)`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground is one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's log (turned on in its *Durability* dialog), but two transactions sharing a table live in [Transaction schedules](/tools/schedule), so there is no real concurrency there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted. These are deliberate exclusions for this release, not bugs — see the parser's own error messages in [Supported SQL](/docs/reference/sql) for exactly which keywords are recognised and rejected.",
+    text: "Subqueries in four places only: `IN (SELECT …)` (plan.md §25.4 C3, and correlated in a SELECT's `WHERE`, §29.5 V1), `[NOT] EXISTS` (plan.md §27.5 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query (§28.5 Q3, not recursive). A SELECT list may not name one column twice (`SELECT n, n`): a result row is keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground is one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's log (turned on in its *Durability* dialog), but two transactions sharing a table live in [Transaction schedules](/tools/schedule), so there is no real concurrency there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted. These are deliberate exclusions for this release, not bugs — see the parser's own error messages in [Supported SQL](/docs/reference/sql) for exactly which keywords are recognised and rejected.",
     claims: [
       {
         phrase: 'Subqueries in four places only',
@@ -269,7 +266,6 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
           ]),
         ],
       },
-      { phrase: 'No correlated `IN (subquery)`', probes: [SQL_DECLINED.correlatedIn] },
       { phrase: 'may not name one column twice (`SELECT n, n`)', probes: [refused(['SELECT name, name FROM customers'])] },
       {
         phrase: 'No `USING` or `NATURAL` join',

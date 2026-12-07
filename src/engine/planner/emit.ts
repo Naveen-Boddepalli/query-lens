@@ -452,8 +452,19 @@ function semiJoinNarration(
   const outer = `\`${sj.outerTable}\``;
   const inner = `\`${sj.table.name}\``;
   const key = `\`${sj.table.name}.${sj.innerColumn}\` = \`${sj.outerTable}.${sj.outerColumn}\``;
+  // A correlated IN (plan.md §29.5 V1) was rewritten into this EXISTS first — said so, and for NOT IN, its NULL rule.
+  const rewritten =
+    sj.written === 'in'
+      ? ` The subquery reads the outer row, so it cannot run once, first: the IN is rewritten into the EXISTS it means, with \`${sj.table.name}\`'s column equal to the value before IN as one more condition.`
+      : sj.written === 'not-in'
+        ? ` The subquery reads the outer row, so the NOT IN is rewritten into a NOT EXISTS — with one more condition, because they differ on NULL: NOT IN turns UNKNOWN, and drops the row, when the value before it is NULL or the subquery returns a NULL (unless it returns nothing at all). So a row of ${inner} counts as a match when its column equals that value, or is NULL, or the value is NULL — checked on each pair the key matches.`
+        : '';
   const what =
-    sj.kind === 'semi'
+    sj.written === 'not-in'
+      ? `\`${exprToSql(sj.source)}\` becomes an anti-join (▷) above ${onScan ? 'that scan' : 'the plan so far'}: a row of ${outer} is kept only if no row of ${inner} has ${key} and passes that condition.${rewritten}`
+      : sj.written === 'in'
+        ? `\`${exprToSql(sj.source)}\` becomes a semi-join (⋉) above ${onScan ? 'that scan' : 'the plan so far'}: a row of ${outer} is kept if at least one row of ${inner} has ${key} — kept once, however many match, as IN keeps it.${rewritten}`
+        : sj.kind === 'semi'
       ? `\`${exprToSql(sj.source)}\` becomes a semi-join (⋉) above ${onScan ? 'that scan' : 'the plan so far'}: a row of ${outer} is kept if at least one row of ${inner} has ${key} — kept once, however many match, which is what a JOIN would not do — and ${inner}'s columns never reach the rows above.`
       : `\`${exprToSql(sj.source)}\` becomes an anti-join (▷) above ${onScan ? 'that scan' : 'the plan so far'}: a row of ${outer} is kept only if no row of ${inner} has ${key}. A NULL on either side simply matches nothing, so unlike NOT IN, NOT EXISTS never turns UNKNOWN.`;
   const why = `The subquery is correlated through that equality, so rather than running it again for every ${outer} row, the planner joins on it`;

@@ -86,6 +86,8 @@ describe('the generators reach what the oracle is meant to check', () => {
     antiJoins: new Map<string, number>(),
     existsResiduals: 0,
     existsOnce: 0,
+    /** Reads with a correlated `[NOT] IN` (plan.md §29.5 V1) that returned rows: `in` / `not-in`, and IN's keyless ones. */
+    correlatedIns: new Map<string, number>(),
     /** Compound reads (plan.md §27.5 S3) that returned rows: by operator (UNION's by distinct strategy), self-compounds, ordered ones. */
     compounds: new Map<string, number>(),
     /** Join and grouped-join reads with a RIGHT, FULL or CROSS step (plan.md §27.5 S4) that returned rows; cross ones by form. */
@@ -207,6 +209,13 @@ describe('the generators reach what the oracle is meant to check', () => {
             }
           }
         }
+        if (q.kind !== 'compound' && result.rows.length > 0) {
+          for (const p of q.where) {
+            if (p.k !== 'insub' || !(p.sub.key || p.sub.correlated)) continue;
+            const key = p.neg ? 'not-in' : p.sub.key ? 'in' : 'in:keyless';
+            stats.correlatedIns.set(key, (stats.correlatedIns.get(key) ?? 0) + 1);
+          }
+        }
         if (q.kind === 'join') stats.joins.set(options.joinStrategy ?? 'nested-loop', (stats.joins.get(options.joinStrategy ?? 'nested-loop') ?? 0) + (result.rows.length > 0 ? 1 : 0));
         if (q.kind === 'aggregate' && q.joins && result.rows.length > 0) {
           const strategy = options.aggregateStrategy ?? 'hash';
@@ -227,7 +236,7 @@ describe('the generators reach what the oracle is meant to check', () => {
           const steps = q.kind === 'join' || q.kind === 'aggregate' ? (q.joins ?? []) : [];
           const keys = [
             ...(steps.some((j) => j.source) ? [q.kind === 'aggregate' ? 'self-join:grouped' : 'self-join'] : []),
-            ...('where' in q ? q.where.flatMap((w) => (w.k === 'exists' && w.sub.source ? [w.neg ? 'self-not-exists' : 'self-exists'] : [])) : []),
+            ...('where' in q ? q.where.flatMap((w) => (w.k === 'exists' && w.sub.source ? [w.neg ? 'self-not-exists' : 'self-exists'] : w.k === 'insub' && w.sub.source ? [w.neg ? 'self-not-in' : 'self-in'] : [])) : []),
           ];
           for (const key of keys) stats.aliases.set(key, (stats.aliases.get(key) ?? 0) + 1);
         }
@@ -374,6 +383,14 @@ describe('the generators reach what the oracle is meant to check', () => {
     expect(stats.existsOnce, 'uncorrelated EXISTS, run once').toBeGreaterThan(15);
   });
 
+  it('runs a correlated IN and NOT IN to rows, and an IN correlated only past its own equality (plan.md §29.5 V1)', () => {
+    // Measured with the fixed seed above (2026-12-07): 85 NOT IN, 9 IN with a key of its own besides IN's equality (two
+    // equalities to meet, so rarely met), 15 IN correlated only through a residual. Each passes the differential (its
+    // answer against SQLite's) and the NoREC reference, which asks SQL's own IN row by row.
+    const floors = { 'not-in': 50, in: 5, 'in:keyless': 8 };
+    for (const [key, floor] of Object.entries(floors)) expect(stats.correlatedIns.get(key) ?? 0, `correlated ${key}`).toBeGreaterThan(floor);
+  });
+
   it('runs RIGHT, FULL and CROSS joins to rows, a cross join in both forms and with its key in WHERE (plan.md §27.5 S4)', () => {
     // Measured with the fixed seed above: RIGHT 62, FULL 72; cross joins 13–32 in each of their four forms.
     for (const key of ['right', 'full']) expect(stats.newJoins.get(key) ?? 0, `joins with ${key}`).toBeGreaterThan(30);
@@ -384,7 +401,8 @@ describe('the generators reach what the oracle is meant to check', () => {
 
   it('reads a table twice under two names — joined to itself and in its own EXISTS — to rows (plan.md §27.5 S7)', () => {
     // Measured with the fixed seed above: 45 self-joins and 57 grouped ones, 32 same-table EXISTS and 50 NOT EXISTS.
-    const floors = { 'self-join': 20, 'self-join:grouped': 25, 'self-exists': 15, 'self-not-exists': 25 };
+    // Since V1 shares EXISTS's slot with a correlated IN (2026-12-07): 37 and 59; 32 and 25, and 29 same-table NOT IN.
+    const floors = { 'self-join': 20, 'self-join:grouped': 25, 'self-exists': 15, 'self-not-exists': 18, 'self-not-in': 15 };
     for (const [key, floor] of Object.entries(floors)) expect(stats.aliases.get(key) ?? 0, `aliases, ${key}`).toBeGreaterThan(floor);
   });
 

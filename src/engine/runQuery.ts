@@ -61,6 +61,7 @@ import { existsNodesIn, resolveExists } from './exists.ts';
 import { scopedDatabase, storedTable } from './scope.ts';
 import { referencedColumns } from './columnRefs.ts';
 import { hasCorrelated, resolveCorrelated } from './correlated.ts';
+import { hasCorrelatedIn, rewriteCorrelatedIn } from './correlatedIn.ts';
 import { hasDerived, resolveDerived } from './derived.ts';
 import type { DerivedNote } from './derived.ts';
 import { createTracer } from './trace.ts';
@@ -346,6 +347,13 @@ export function runQuery(
     const correlated = resolveCorrelated(unnested);
     if (!correlated.ok) return { events: drain(), rows: [], error: correlated.error };
     unnested = correlated.value;
+  }
+  // A correlated `[NOT] IN (subquery)` (plan.md §29.5 V1) becomes the `[NOT] EXISTS` it means — a semi- or anti-join,
+  // resolved with the others below.
+  if (unnested.kind === 'select' && hasCorrelatedIn(unnested)) {
+    const rewritten = rewriteCorrelatedIn(unnested, db);
+    if (!rewritten.ok) return { events: drain(), rows: [], error: rewritten.error };
+    unnested = rewritten.value;
   }
   // A SELECT's aliases (plan.md §27.5 S7) name copies of their tables in `scoped`; the real `db` stays for subqueries
   // and for laying out pages.
@@ -753,7 +761,11 @@ function runCompound(
   const operators = [...new Set(compound.ops.map((o) => o.op.toUpperCase()))].join(' / ');
 
   const prepared: CompoundMember[] = [];
-  for (const member of compound.members) {
+  for (const written of compound.members) {
+    // A correlated IN (plan.md §29.5 V1) is an EXISTS in any SELECT, a member's too.
+    const rewritten = rewriteCorrelatedIn(written, db);
+    if (!rewritten.ok) return fail(rewritten.error);
+    const member = rewritten.value;
     // A correlated scalar subquery (plan.md §28.5 Q4) is answered by a SELECT's own plan; a member's is not built for it.
     if (hasCorrelated(member)) {
       return fail({

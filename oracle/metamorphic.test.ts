@@ -64,7 +64,8 @@ function resolveForReference(expr: Expr | undefined, tables: readonly TableSpec[
   const walk = (e: Expr): Expr => {
     const out = mapChildren(e, walk);
     if (out.kind === 'scalar') return { kind: 'literal', value: scalarByHand(out.select, tables), raw: '', span: out.span };
-    if (out.kind !== 'in' || !out.subquery) return out;
+    // A correlated IN (plan.md §29.5 V1) is answered row by row, with the EXISTS: `existsForRow`.
+    if (out.kind !== 'in' || !out.subquery || out.subquery.correlated) return out;
     const { column, from, where } = out.subquery;
     const rows = tables.find((t) => t.name === (from.source ?? from.name))!.rows.filter((row) => passes(where, row));
     return { ...out, items: rows.map((row) => ({ kind: 'literal' as const, value: row[column.name] ?? null, raw: '', span: out.span })) };
@@ -107,6 +108,16 @@ function scalarByHand(select: Extract<Expr, { kind: 'scalar' }>['select'], table
 function existsForRow(expr: Expr | undefined, row: Row, outer: string, tables: readonly TableSpec[]): Expr | undefined {
   const qualified = (table: string, r: Row): Row => Object.fromEntries(Object.entries(r).map(([k, v]) => [`${table}.${k}`, v]));
   const walk = (e: Expr): Expr => {
+    // A correlated IN (plan.md §29.5 V1): the subquery's values for this row, as a list — and SQL's own IN over it
+    // decides, NULLs and all. The engine instead runs it as a semi- or anti-join with a NULL rule of its own.
+    if (e.kind === 'in' && e.subquery?.correlated) {
+      const { column, from, where } = e.subquery;
+      const values = tables
+        .find((t) => t.name === (from.source ?? from.name))!
+        .rows.filter((inner) => passes(where, { ...qualified(outer, row), ...qualified(from.name, inner) }))
+        .map((inner) => ({ kind: 'literal' as const, value: inner[column.name] ?? null, raw: '', span: e.span }));
+      return { ...e, operand: walk(e.operand), items: values };
+    }
     if (e.kind !== 'exists') return mapChildren(e, walk);
     const { from, where } = e.subquery;
     // The stored table, read under the subquery's own name (plan.md §27.5 S7).

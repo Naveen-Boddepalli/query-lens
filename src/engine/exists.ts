@@ -58,7 +58,7 @@ function unqualified(expr: Expr): Expr {
 }
 
 /** `inner.col = outer.col`, in either order — the equality a correlated subquery can be joined on. */
-function correlationKey(part: Expr, inner: string): { innerColumn: string; outerTable: string; outerColumn: string } | null {
+export function correlationKey(part: Expr, inner: string): { innerColumn: string; outerTable: string; outerColumn: string } | null {
   if (part.kind !== 'compare' || part.op !== '=' || part.left.kind !== 'column' || part.right.kind !== 'column') return null;
   const { left, right } = part;
   if (left.table === inner && right.table !== undefined && right.table !== inner) {
@@ -139,7 +139,8 @@ export function resolveExists(ast: SelectStatement, run: (sql: string) => RunRes
       innerColumn: key.innerColumn,
       ...(innerFilter ? { innerFilter: unqualified(innerFilter) } : {}),
       ...(residual ? { residual } : {}),
-      source: part,
+      source: node.written ?? part,
+      ...(node.written ? { written: negated ? ('not-in' as const) : ('in' as const) } : {}),
     });
   }
 

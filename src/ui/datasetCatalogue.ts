@@ -115,6 +115,10 @@ export const DATASET_CATALOGUE: Record<DatasetId, DatasetCatalogueEntry> = {
       { label: 'EXISTS', sql: 'SELECT name\nFROM customers\nWHERE EXISTS (SELECT * FROM orders WHERE orders.customerId = customers.id);' },
       { label: 'NOT EXISTS', sql: SHOP_NOT_EXISTS },
       { label: 'NOT IN meets a NULL', sql: 'SELECT name\nFROM customers\nWHERE id NOT IN (SELECT customerId FROM orders);' },
+      // plan.md §29.5 V1: orders by a customer with no other order of that product — correlated, so an anti-join; the
+      // guests' NULLs drop their own orders and every order beside them, which the NOT EXISTS beside it keeps.
+      { label: 'Correlated NOT IN', sql: 'SELECT o.id\nFROM orders AS o\nWHERE o.customerId NOT IN (\n  SELECT p.customerId FROM orders AS p\n  WHERE p.productId = o.productId AND p.id <> o.id);' },
+      { label: '… as NOT EXISTS', sql: 'SELECT o.id\nFROM orders AS o\nWHERE NOT EXISTS (\n  SELECT * FROM orders AS p\n  WHERE p.productId = o.productId AND p.id <> o.id AND p.customerId = o.customerId);' },
       // plan.md §27.5 S3: the same three customers, by set difference.
       { label: 'EXCEPT', sql: 'SELECT id\nFROM customers\nEXCEPT\nSELECT customerId\nFROM orders;' },
       // plan.md §27.5 S4: every customer and every order, each unmatched row once; then every pair.

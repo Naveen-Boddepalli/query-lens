@@ -77,7 +77,11 @@ const CLAIMS: Record<string, string[]> = {
     'SELECT customers.id, products.id FROM customers CROSS JOIN products',
     'SELECT customers.id, products.id FROM customers, products',
   ],
-  'an uncorrelated `IN (subquery)`': ['SELECT name FROM customers WHERE id IN (SELECT customerId FROM orders)'],
+  "`IN (subquery)` — correlated too, as a semi- or anti-join that keeps `NOT IN`'s NULL rule": [
+    'SELECT name FROM customers WHERE id IN (SELECT customerId FROM orders)',
+    'SELECT c.name FROM customers c WHERE c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)',
+    'SELECT o.id FROM orders o WHERE o.customerId NOT IN (SELECT p.customerId FROM orders p WHERE p.productId = o.productId AND p.id <> o.id)',
+  ],
   '`UNION [ALL]` / `INTERSECT` / `EXCEPT`': [
     'SELECT city FROM customers UNION ALL SELECT name FROM products',
     'SELECT id FROM customers INTERSECT SELECT customerId FROM orders',

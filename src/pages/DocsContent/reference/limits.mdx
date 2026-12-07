@@ -199,17 +199,22 @@ concept explanation.
   `JOIN`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`DISTINCT`/an aggregate — none of those could change
   *which* values end up in the set `IN` tests membership against, since the result always collapses to
   one column's distinct values.
-- **Always uncorrelated.** The subquery's own `WHERE`, if it has one, can only name a column on its own
-  `FROM` table — the same "no table name needed" rule a bare single-table query already enforces — so
-  there is no path for it to read a value from the outer query's own row. A correlated subquery is
-  `EXISTS`'s (below); one that stands for a single value is a scalar subquery (below).
-- **Runs exactly once, as its own complete sub-run of the engine** — its own buffer pool, its own real
+- **Uncorrelated, it runs exactly once, as its own complete sub-run of the engine** — its own buffer pool, its own real
   disk reads — before the outer query is planned at all, the same way `EXPLAIN`'s own inner query does.
   Its result becomes an ordinary literal list from that point on: the cost model, the executor, and every
   rewrite rule in the optimizer see exactly the same shape a hand-written `IN (1, 2, 3)` always produced,
   never a subquery. The WHERE clause's own narration says how many distinct values it found.
 - **Works in `SELECT`, `DELETE` and `UPDATE`'s `WHERE`** — resolved the same way regardless of which
   statement names it.
+- **Correlated, it becomes an `EXISTS`** (plan.md §29.5 V1). A subquery whose `WHERE` names a column of the outer
+  query (`c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)`) has a different set for every outer row,
+  so it cannot run first. `x IN (SELECT y FROM t WHERE p)` is rewritten into `EXISTS (SELECT * FROM t WHERE t.y = x
+  AND p)` — a semi-join, keyed on that equality when `x` is a column. `x NOT IN (…)` is *not* `NOT EXISTS`: it
+  becomes `NOT EXISTS (… AND (t.y = x OR t.y IS NULL OR x IS NULL))`, an anti-join whose residual is NOT IN's NULL
+  rule — a NULL `x`, or a NULL in the set, drops the row unless the set is empty. That residual cannot be a join
+  key, so a correlated `NOT IN` needs an equality of its own between the subquery and the outer query
+  (`p.productId = o.productId`); one without is refused. Only as a condition a SELECT's `WHERE` joins with `AND`
+  (or a `NOT` around one), as `EXISTS` — not in the select list, `HAVING`, `DELETE` or `UPDATE`.
 - **The NULL trap applies exactly as sharply.** `x NOT IN (SELECT …)` is never TRUE for any row once
   that subquery's result contains even one NULL — the identical three-valued-logic trap a literal
   `NOT IN (1, 2, NULL)` already has, since resolution produces the exact same shape.
@@ -847,10 +852,10 @@ The number is measured. The longest trace any preset, lesson or challenge makes 
 
 ## What's out of scope entirely
 
-Subqueries in four places only: `IN (SELECT …)` (uncorrelated, plan.md §25.4 C3), `[NOT] EXISTS` (plan.md §27.5
+Subqueries in four places only: `IN (SELECT …)` (plan.md §25.4 C3, and correlated in a SELECT's `WHERE`, §29.5 V1), `[NOT] EXISTS` (plan.md §27.5
 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and
 correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query
-(§28.5 Q3, not recursive). No correlated `IN (subquery)`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is
+(§28.5 Q3, not recursive). A SELECT list may not name one column twice (`SELECT n, n`): a result row is
 keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground is
 one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's log (turned on in its *Durability* dialog), but
 two transactions sharing a table live in [Transaction schedules](/tools/schedule), so there is no real concurrency

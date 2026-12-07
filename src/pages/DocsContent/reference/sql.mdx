@@ -110,7 +110,7 @@ A `WHERE` clause is a tree. From loosest to tightest binding: `OR`, then `AND`, 
 | `x BETWEEN lo AND hi`, `x NOT BETWEEN lo AND hi` | Sugar for `x >= lo AND x <= hi`, and `NOT (…)` of that. |
 | `x IS NULL`, `x IS NOT NULL` | Whether the value is NULL. The only test that is never UNKNOWN. |
 | `x IN (a, b, …)`, `x NOT IN (a, b, …)` | Equal to any listed value. |
-| `x IN (SELECT col FROM t [WHERE …])`, `x NOT IN (…)` | Equal to any value that query returns (plan.md §25.4 C3, closing C3). |
+| `x IN (SELECT col FROM t [WHERE …])`, `x NOT IN (…)` | Equal to any value that query returns (plan.md §25.4 C3, closing C3). Its `WHERE` may name the outer query's tables (plan.md §29.5 V1); see below. |
 | `EXISTS (SELECT * FROM t [WHERE …])`, `NOT EXISTS (…)` | Whether that query returns any row at all — never UNKNOWN. Its `WHERE` may name the outer query's tables (plan.md §27.5 S1); see below. |
 | `x LIKE pattern`, `x NOT LIKE pattern` | `%` matches any run of characters, `_` exactly one. **Case-sensitive**, no escape character. |
 
@@ -120,15 +120,27 @@ parenthesised predicate, or a [subquery standing for one value](#expressions) �
 **`IN`'s subquery form** is one of three places a `SELECT` may appear inside another query — the others
 are `EXISTS`, below, and a scalar subquery used as a value. It is deliberately small: exactly one plain
 column, and no `JOIN`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`DISTINCT`/aggregate — none of those could
-change *which* values end up in the set `IN` tests membership against. It always runs exactly once,
-before the outer query is planned, and is always **uncorrelated**: its own `WHERE`, if it has one, can
-only name a column on its own `FROM` table — there is no shared scope with the outer query for it to
-read from, the same "no table name needed" rule a bare single-table query already enforces.
+change *which* values end up in the set `IN` tests membership against. When its `WHERE` names only its
+own `FROM` table it is **uncorrelated**, and runs exactly once, before the outer query is planned.
 
 ```sql
 SELECT * FROM posts WHERE authorId IN (SELECT id FROM authors WHERE name = 'ada');
 SELECT * FROM posts WHERE authorId NOT IN (SELECT id FROM authors);
 DELETE FROM posts WHERE authorId IN (SELECT id FROM authors WHERE name = 'ada');
+```
+
+**Correlated, it is an `EXISTS` in disguise** (plan.md §29.5 V1). When its `WHERE` names a column of the outer
+query, the set differs from row to row, so it cannot run first. `x IN (SELECT y FROM t WHERE p)` is rewritten into
+`EXISTS (SELECT * FROM t WHERE t.y = x AND p)` and runs as a semi-join, as below. `x NOT IN (…)` is not `NOT
+EXISTS` — the NULL trap below — so it becomes `NOT EXISTS (… AND (t.y = x OR t.y IS NULL OR x IS NULL))`: an
+anti-join that counts a NULL on either side as a match, which drops the row exactly when `NOT IN` would. That
+condition cannot be what the anti-join is keyed on, so a correlated `NOT IN` needs an equality of its own between
+the subquery and the outer query. The same rules as `EXISTS` place it: a condition a SELECT's `WHERE` joins with
+`AND`, or a `NOT` around one.
+
+```sql
+SELECT o.id FROM orders o
+  WHERE o.customerId NOT IN (SELECT p.customerId FROM orders p WHERE p.productId = o.productId AND p.id <> o.id);
 ```
 
 **`EXISTS` and `NOT EXISTS`** (plan.md §27.5 S1) ask whether a subquery returns any row. Unlike `IN`'s, an

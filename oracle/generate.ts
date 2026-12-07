@@ -350,9 +350,38 @@ export function existsArb(outer: readonly Ref[], sources: readonly SubSource[]):
       fc.tuple(own, residual(k)).map(([o, r]): Pred => ({ k: 'exists', neg, sub: { table: source.table, ...(source.source ? { source: source.source } : {}), ...(k ? { key: k } : {}), where: [...o, ...r] } })),
     );
   });
+  // A correlated `[NOT] IN (SELECT col …)` (plan.md §29.5 V1), the same way: a key, or — for IN, whose own equality is
+  // a key — now and then only a residual comparison with the outer query. NOT IN always has a key: its NULL rule rides
+  // on the anti-join and cannot be one. The column it returns is any of the source's the operand compares with.
+  const viaIn = fc.tuple(fc.constantFrom(...sources), fc.boolean()).chain(([source, neg]) => {
+    const inner = source.refs.map((r) => ({ ...r, table: source.table }));
+    const pool: Pool = (ref) => source.pool({ name: ref.name });
+    const fks = inner.flatMap((i) => outer.filter((o) => i.name === `${o.table}_id` && o.name === 'id').map((o) => ({ inner: i, outer: o })));
+    const pairs = inner.flatMap((i) => outer.filter((o) => comparable(i, o)).map((o) => ({ inner: i, outer: o })));
+    if (pairs.length === 0) return fc.constant<Pred[]>([]);
+    const key = fks.length > 0 ? fc.oneof({ weight: 3, arbitrary: fc.constantFrom(...fks) }, { weight: 1, arbitrary: fc.constantFrom(...pairs) }) : fc.constantFrom(...pairs);
+    const own = fc.oneof(
+      { weight: 3, arbitrary: fc.constant<Pred[]>([]) },
+      { weight: 1, arbitrary: fc.array(leafArb(inner, pool), { minLength: 1, maxLength: 2 }) },
+    );
+    const residual = fc.tuple(fc.constantFrom(...pairs), opArb).map(([{ inner: a, outer: b }, op]): Pred => ({ k: 'colcmp', a, op, b }));
+    return fc
+      .tuple(fc.constantFrom(...pairs), key, own, residual, fc.integer({ min: 0, max: 3 }))
+      .map(([operand, k, o, r, shape]): Pred[] => {
+        const keyless = !neg && shape === 0;
+        const sub: SubSelect = {
+          table: source.table,
+          ...(source.source ? { source: source.source } : {}),
+          col: operand.inner.name,
+          ...(keyless ? { correlated: true as const } : { key: k }),
+          where: [...o, ...(keyless || shape === 1 ? [r] : [])],
+        };
+        return [{ k: 'insub', ref: operand.outer, neg, sub }];
+      });
+  });
   // One read in four: an EXISTS is one more condition a row must pass, and every one makes an empty answer likelier
   // (`whereArb`'s note) — the coverage suite's non-empty share is what this weight protects.
-  return fc.oneof({ weight: 3, arbitrary: fc.constant<Pred[]>([]) }, { weight: 1, arbitrary: one.map((p) => [p]) });
+  return fc.oneof({ weight: 3, arbitrary: fc.constant<Pred[]>([]) }, { weight: 1, arbitrary: one.map((p) => [p]) }, { weight: 1, arbitrary: viaIn });
 }
 
 const LIKE_PATTERNS = ['a%', '%a', '_b', 'a_c', '%b%', '%', 'ab', '', 'z%', 'Z%', '_', '__', '%_', "it%", "i_'s", 'b_', '%z'] as const;
