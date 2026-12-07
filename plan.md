@@ -1,6 +1,6 @@
 # Project Plan: QueryLens — Interactive Database Internals Visualizer
 
-**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28 · v5 planned, not started — §29
+**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28 · v5 in progress on `version/v5` — §29
 **Last Updated**: 2026-12-07
 
 ## Executive Summary
@@ -3465,7 +3465,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 
 | ID | Rel. | Item | Shape | Cost |
 |---|---|---|---|---|
-| **W1** | 5.0 | **Docs claims, held by a test** | Fix the three stale claims in §29.1 (*The biggest holes*' replication sentence, *What's out of scope entirely*'s Playground transactions and concurrency, the *Sorting* row's parallel sort). Then widen `courseMap.test.ts` into `docClaims.test.ts`: a small registry (`src/pages/__tests__/docClaims.ts`) maps each *missing* or *out of scope* phrase in the course map, *The biggest holes* and `limits.mdx`'s *What's out of scope entirely* to a probe — SQL that must still be refused, a route that must not exist, an engine option that must be absent. A phrase with no probe fails the test unless it is listed as prose. Building something that a page calls missing then fails the test until the page is updated. | 3–4 days |
+| **W1** | 5.0 | **Docs claims, held by a test** — **built, 2026-12-07** (`src/pages/__tests__/docClaims.ts` + `docClaims.test.ts`: 24 places, each kept word for word with a probe per claim — `refused` SQL, `absent` code with comments stripped, `no-route`, `holds`, or `prose` with a reason; `sitePages.ts` shared with `courseMap.test.ts`, whose SQL *missing* checks moved here. Four stale claims, not three: the *Joins* row's "hash join over morsels" was I5's too) | Fix the three stale claims in §29.1 (*The biggest holes*' replication sentence, *What's out of scope entirely*'s Playground transactions and concurrency, the *Sorting* row's parallel sort). Then widen `courseMap.test.ts` into `docClaims.test.ts`: a small registry (`src/pages/__tests__/docClaims.ts`) maps each *missing* or *out of scope* phrase in the course map, *The biggest holes* and `limits.mdx`'s *What's out of scope entirely* to a probe — SQL that must still be refused, a route that must not exist, an engine option that must be absent. A phrase with no probe fails the test unless it is listed as prose. Building something that a page calls missing then fails the test until the page is updated. | 3–4 days |
 | **W2** | 5.4 | **The §9 decision** (carries U3; owner's people) | On 2026-12-31, read §25.6's table with the n that exists and record the verdict and its n in §25.9; inconclusive is a result. Then reread §29.2: a verdict that stepping through the engine does *not* help reopens 5.2 and 5.3 before they start. | — |
 | **W3** | 5.4 | **The launch** (carries U4 and L4; owner's) | The domain (`querylens.org`), the launch post, the npm organisation (then `@querylens/engine`, the CLI and `@querylens/mcp` publish through trusted publishing, already wired), and H6's manual screen-reader pass. | — |
 | **W4** | 5.4 | **A lesson, a challenge and a text view per item; the course map and `limits.mdx` move with each** | As U5: in each item's own commit; `toolCoverage.test.ts` already fails a tool without them, and W1's test now fails a page that lags. | per item |
@@ -3527,8 +3527,9 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 ### 29.8 Definition of done
 
 **5.0 — Honest again**
-- [ ] No course-map row, *The biggest holes* or `limits.mdx`'s *What's out of scope entirely* claims something missing
-  that is built; `docClaims.test.ts` holds each such phrase with a probe or lists it as prose. *(W1.)*
+- [x] No course-map row, *The biggest holes* or `limits.mdx`'s *What's out of scope entirely* claims something missing
+  that is built; `docClaims.test.ts` holds each such phrase with a probe or lists it as prose. *(2026-12-07, W1: 24
+  places, `limits.mdx`'s **Not** bullets included.)*
 - [ ] If the owner approves V1: the SQL row's missing cell names only window functions, recursive CTEs and DDL;
   `NOT IN` with a `NULL` returns SQLite's answer. *(V1.)*
 - [ ] A clustered table can be made in the Custom editor, and one preset is one. *(V2.)*
@@ -3565,7 +3566,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 
 | Item | Verdict | Earliest | Trigger to revisit |
 |---|---|---|---|
-| **The v5 plan (§29)** | **Proposed, 2026-12-07** — on `version/v5`, cut from `main` at `a557b79`; one item per commit, as v3 and v4 were | on the owner's go | — |
+| **The v5 plan (§29)** | **Decided, 2026-12-07 (owner)** — "Start 5.0"; on `version/v5`, cut from `main` at `a557b79`; one item per commit, as v3 and v4 were. N1, K2 and V1 stay the owner's calls | now | — |
 | A second Playground session (N1–N4) | **Proposed** — reverses §28.10's "no second Playground session"; its trigger ("two Playground sessions") was circular, so this is the owner's call, not a fired trigger | 5.1 | — |
 | Generators or statement-level waits (N0) | **Open** — decided by N0's measurements | 5.1 | — |
 | Kept indexes (K1) | **Proposed** — opt-in with the log, so no pinned number moves | 5.2 | — |

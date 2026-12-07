@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Work toward **v5** (plan.md §29), on `version/v5`.
+
+### Added
+
+- **The docs' claims, held by a test** (plan.md §29.5 W1). `docClaims.test.ts` reads every place a docs page says
+  something is missing — each course-map row's *What is missing*, its *Biggest holes*, `limits.mdx`'s **Not** bullets
+  and *What's out of scope entirely* — and holds each claim to a probe in `docClaims.ts`: SQL that must still be
+  refused, code (comments stripped) that must not exist, a route that must not be served. Building a missing thing
+  fails the test until the page is updated, and a reworded passage fails until its entry is. The SQL row's checks
+  moved here from `courseMap.test.ts`, which keeps the links and what the row says runs.
+
+### Fixed
+
+- **Four docs claims the code had outgrown** (W1). *The biggest holes* said replication was not here (§28.5 R1 built
+  it); `limits.mdx` said the Playground has no transactions (§28.5 I3); the course map's *Sorting* row listed a
+  parallel sort and its *Joins* row a hash join over morsels, both built by §28.5 I5. Each page now says what is built,
+  with a link.
+
 ## [4.0.0] - 2026-12-04
 
 Every buildable item of the **v4** plan (plan.md §28) — its releases 4.0–4.3 and U6 of 4.4, built on `version/v4`

@@ -848,8 +848,9 @@ Subqueries in four places only: `IN (SELECT …)` (uncorrelated, plan.md §25.4 
 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and
 correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query
 (§28.5 Q3, not recursive). No correlated `IN (subquery)`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is
-keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join, no transactions in
-the Playground (they exist only in [Transaction schedules](/tools/schedule)), no real
-concurrency there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.
+keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground is
+one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's log (turned on in its *Durability* dialog), but
+two transactions sharing a table live in [Transaction schedules](/tools/schedule), so there is no real concurrency
+there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.
 These are deliberate exclusions for this release, not bugs — see the parser's own error messages in
 [Supported SQL](/docs/reference/sql) for exactly which keywords are recognised and rejected.
