@@ -3474,10 +3474,10 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 
 | ID | Rel. | Item | Shape | Cost |
 |---|---|---|---|---|
-| **N0** | 5.1 | **A spike: can a statement pause?** | Today `runQuery` runs a statement to the end in one synchronous call. Two sessions need a statement that stops when it meets a lock another session holds, and resumes when it is released, holding everything it already did. Measure two shapes on the longest preset traces: (a) the executors as generators, with `runQuery` a wrapper that drains one; (b) statement-level waits only — a statement takes all its locks before it writes, or is refused and retried whole. Record speed, bundle cost and what each can show (only (a) can show a latch or a pin contended mid-statement). The spike decides N1's shape and whether N3 is built. No product change. | 3–4 days |
+| **N0** | 5.1 | **A spike: can a statement pause?** — **done, 2026-12-07** (`scripts/spikes/n0-pause.ts`; statement-level waits chosen, measurements in §29.9; N3 cut) | Today `runQuery` runs a statement to the end in one synchronous call. Two sessions need a statement that stops when it meets a lock another session holds, and resumes when it is released, holding everything it already did. Measure two shapes on the longest preset traces: (a) the executors as generators, with `runQuery` a wrapper that drains one; (b) statement-level waits only — a statement takes all its locks before it writes, or is refused and retried whole. Record speed, bundle cost and what each can show (only (a) can show a latch or a pin contended mid-statement). The spike decides N1's shape and whether N3 is built. No product change. | 3–4 days |
 | **N1** | 5.1 | **A second session in the Playground** | Two SQL boxes, *A* and *B*, on one database, one buffer pool and I2/I3's one log; the visitor runs a statement in either, in any order, and the order is part of the link. Each session has its own `BEGIN`/`COMMIT`/`ROLLBACK` and isolation level. The engine's lock manager decides: a conflicting statement **waits**, drawn as waiting on the other session's lock, and runs when that transaction ends; a cycle is a **deadlock**, and the younger transaction is aborted through I3's rollback. **Off by default** (rule 10). Oracle (rule 11): `/tools/schedule`'s model, given the same schedule as a script, gives the same waits, aborts and final rows. | 2–3 wk |
 | **N2** | 5.1 | **Versions on the engine's heap** | Under `REPEATABLE READ` and `SERIALIZABLE` with versions, an update writes a new version on the engine's heap page and leaves the old one for the snapshots that still see it; the scan *reads* the dead versions it skips, so their cost is the executor's, not a reference string (`limits.mdx`, *Not yet*). A `VACUUM` statement reclaims what no snapshot sees. Oracle: the schedule tool's versioned model, and every Hermitage cell unchanged. | 2 wk |
-| **N3** | 5.1 | **Contention you can see** (only if N0 chooses generators) | Interleave the two sessions' statements at page-access granularity: a session that wants a page the other has pinned exclusively waits for the pin; a B+Tree descent that meets the other's latch waits by crabbing's rules. The Buffer Pool and Index panels draw the other session's pins and latches. Oracle: `/tools/latch-crabbing`'s model, given the same interleaving. | 1–2 wk |
+| **N3** | 5.1 | **Contention you can see** (only if N0 chooses generators) — **cut by N0, 2026-12-07** (§29.9) | Interleave the two sessions' statements at page-access granularity: a session that wants a page the other has pinned exclusively waits for the pin; a B+Tree descent that meets the other's latch waits by crabbing's rules. The Buffer Pool and Index panels draw the other session's pins and latches. Oracle: `/tools/latch-crabbing`'s model, given the same interleaving. | 1–2 wk |
 | **N4** | 5.1 | **Recovery with two sessions** | Crash from the *Durability* dialog with both sessions open: analysis finds two losers, or a winner and a loser, and undo interleaves their records newest first. The four-page model, given the same script, agrees. Takes "one Playground session" out of the *Logging and recovery* row. | 3–4 days |
 
 #### K. One disk
@@ -3535,12 +3535,13 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 - [x] A clustered table can be made in the Custom editor, and one preset is one. *(2026-12-07, V2: `accounts`.)*
 
 **5.1 — Two sessions**
-- [ ] N0's measurements and its choice are recorded in §29.9.
+- [x] N0's measurements and its choice are recorded in §29.9.
 - [ ] In the Playground: session *A* updates a row, session *B*'s update of the same row waits, *A* commits, *B* runs
   — and `/tools/schedule`, given the same script, agrees. A deadlock aborts the younger transaction. *(N1.)*
 - [ ] A snapshot in session *B* reads the old version of a row *A* changed, from the engine's heap page, and the
   scan's cost counts the dead version. *(N2.)*
-- [ ] *Index concurrency* and *Memory management* lose their missing items, or N0 records why they keep them. *(N3.)*
+- [x] *Index concurrency* and *Memory management* lose their missing items, or N0 records why they keep them. *(N3 —
+  cut; N0 records why, §29.9.)*
 - [ ] A crash with both sessions open recovers to what committed; the *Logging and recovery* row loses "one
   Playground session". *(N4.)*
 
@@ -3567,20 +3568,51 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 | Item | Verdict | Earliest | Trigger to revisit |
 |---|---|---|---|
 | **The v5 plan (§29)** | **Decided, 2026-12-07 (owner)** — "Start 5.0"; on `version/v5`, cut from `main` at `a557b79`; one item per commit, as v3 and v4 were. N1, K2 and V1 stay the owner's calls | now | — |
-| A second Playground session (N1–N4) | **Proposed** — reverses §28.10's "no second Playground session"; its trigger ("two Playground sessions") was circular, so this is the owner's call, not a fired trigger | 5.1 | — |
-| Generators or statement-level waits (N0) | **Open** — decided by N0's measurements | 5.1 | — |
+| A second Playground session (N1–N4) | **Decided, 2026-12-07 (owner)** — "Start 5.1"; reverses §28.10's "no second Playground session", whose trigger was circular. N3 is cut by N0 (next row) | 5.1 | — |
+| Generators or statement-level waits (N0) | **Decided, 2026-12-07 — statement-level waits (b)**, by N0's measurements (below). N3 is cut with generators; N1 builds on the engine's lock table at row granularity | 5.1 | A lesson that needs a pin or latch contended mid-statement in the Playground, not `/tools/latch-crabbing` |
 | Kept indexes (K1) | **Proposed** — opt-in with the log, so no pinned number moves | 5.2 | — |
 | Logged index pages (K2) | **Declined for v4 (owner, 2026-12-04); proposed for v5** — K1 removes the reason it was declined (no index page outlived a statement) | after K1 | The owner's yes |
 | Correlated `IN (subquery)` (V1) | **Decided, 2026-12-07 (owner)** — "Build V1 too"; built as a rewrite into `[NOT] EXISTS`, the semi-join S1 already plans, rather than through Q4's apply | 5.0 | — |
 | Variable-length rows, overflow pages | **Declined for v5** — a page of bytes, not rows, moves every pinned page count in the app | — | A lesson that needs a row larger than a page |
 | `ColumnScan` in `EXPLAIN` | **Still declined** (2026-10-05) | — | A course asking for column storage in the engine, not the sandbox |
-| Web Worker (C6's deferred half) | **Still deferred** (U6, 2026-12-02) — revisit if N0's generators make a step slower | — | U6's triggers, or an interaction past 100 ms with two sessions |
+| Web Worker (C6's deferred half) | **Still deferred** (U6, 2026-12-02) — N0 chose statement-level waits, which make no step slower | — | U6's triggers, or an interaction past 100 ms with two sessions |
 | Raft membership changes and snapshots, 3PC, Paxos, sloppy quorums | **Still declined** (§28.10) | — | A course adoption that asks |
 | Window functions, recursive CTEs, DDL | **Still declined** (§4, §25.10, §27.10, §28.10) | — | A course adoption that asks for them |
 | Relational division | **Still declined** — a double `NOT EXISTS` runs | — | A course adoption that asks |
 | Vector indexes at real scale | **Declined** — F6's index is a teaching size; real dimensionality is a benchmark, not a lesson | — | A course adoption that asks |
 | i18n (H5) | **Conditional** | — | A named locale maintainer |
 | In-app LLM explainer | **Still declined** (§25.6's kill criteria) | — | — |
+
+**N0's measurements (2026-12-07).** `scripts/spikes/n0-pause.ts` (`node --experimental-strip-types`), on node 24, Apple
+silicon; medians of 15 runs.
+
+1. *Speed doesn't decide it.* The slowest catalogue presets run in 0.5–6.7 ms (`transactions`' *EXPLAIN ANALYZE*: 4,343
+   events, 88,504 `next()` calls, 2,242 page accesses). A generator resume costs 20–24 ns over a `next()` closure, and
+   a pause at a page fetch 34–41 ns per plan level it climbs (two runs). Projected onto the heaviest presets, (a) adds
+   0.001–2.9 ms: under 3 % on the point and range lookups, 34–47 % on the eviction-storm scans, and an upper bound of
+   +2.9 ms on *Orders per customer*, where the operators' row counts include a nested loop's re-scans. (b) runs a
+   two-session script through `runSchedule` with row locks in 1.9 ms at 6 steps and 8.9 ms at 48 (5–6.5× the same
+   statements through `runQuery` alone), and a link replays the whole script (rule 12). Both stay far inside an
+   interaction's 100 ms.
+2. *Bundle.* (b) needs `schedule.ts`'s lock planning beside the lock table: its chunk is 12.8 kB gzip today, and it
+   can load lazily with session *B* (§29.7). (a) changes the shape of the engine chunk (65.5 kB gzip), not its size;
+   that is an estimate, not a measurement.
+3. *What each can show.* Reads are Volcano iterators already (`open`/`next`/`close`), so a read can stop *between*
+   rows today. Stopping *inside* `next()`, at a page fetch or a lock request, needs (a): every operator in `exec/`
+   (3,299 lines) and the write paths rewritten as generators, the hottest loop in the app. Only (a) can show a pin
+   or latch contended mid-statement (N3), or a statement holding half its row locks while it waits for the rest.
+   (b) shows every row, predicate and next-key lock wait between statements, a deadlock across statements and its
+   victim, at exactly the granularity of `/tools/schedule`'s cells, which is N1's oracle.
+4. *Who chooses the interleaving.* In the Playground the visitor's unit of action is a statement: two boxes, a *Run*
+   button each. Page-level interleaving would need the app to choose a schedule the visitor cannot see or steer, and
+   two runs of the same pair of statements could differ in where they met. `/tools/latch-crabbing` and the
+   buffer-pool tool already show contention at steps the visitor picks.
+
+**Choice: (b).** N1 decides waits per statement on the engine's own lock table (`locks/lockTable.ts`) at row
+granularity, through the Playground's own path (the engine's pool, I2's log, I3's `BEGIN`/`COMMIT`/`ROLLBACK`).
+`/tools/schedule` stays its oracle: they share only the lock table, so the session driver, the storage path and the
+rollback are checked independently. N3 is cut, and *Index concurrency* and *Memory management* keep their missing
+items, for reason 4.
 
 ### 29.10 What v5 deliberately does not add
 
