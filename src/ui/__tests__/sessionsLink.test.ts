@@ -33,6 +33,13 @@ describe('sessionsLink', () => {
     expect(readSessionsParam(`?${q.replace('ab.v=1', 'ab.v=yes')}`)?.versions).toBe(false);
   });
 
+  it('carries the machine’s CHECKPOINT and CRASH, and nothing else from it (plan.md §29.5 N4)', () => {
+    const withMachine: SessionStep[] = [...script, { session: 'machine', sql: 'CHECKPOINT' }, { session: 'machine', sql: 'CRASH' }];
+    const q = sessionsQuery({ script: withMachine, level: DEFAULT_SESSIONS_LEVEL, versions: false });
+    expect(readSessionsParam(`?${q}`)?.script).toEqual(withMachine);
+    expect(readSessionsParam(`?ab=${encodeURIComponent('[["machine","DROP TABLE users"]]')}`)).toBeNull();
+  });
+
   it('writes nothing for an empty script, so a one-session link is unchanged', () => {
     expect(sessionsQuery({ script: [], level: 'serializable', versions: true })).toBe('');
   });

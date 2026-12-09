@@ -799,7 +799,14 @@ index entries of the rows it touches.
   back in. The rows are then what they were before `BEGIN`. One transaction at a time: a second `BEGIN` is refused,
   as are `COMMIT` and `ROLLBACK` with none open, an isolation level typed in `BEGIN` (the SQL box has no other session to isolate
   it from; the *Two sessions* dialog chooses one for both), savepoints and `END`. A statement that fails inside it changes nothing and leaves it open, as SQLite does. A crash
-  ends it with the rest: if any of its records reached the durable log, recovery finds it a loser and undoes it. The
+  ends it with the rest: if any of its records reached the durable log, recovery finds it a loser and undoes it.
+  With two sessions open (plan.md §29.5 N4), the *Two sessions* dialog's *Machine* row checkpoints and crashes the
+  machine they share: a crash ends both sessions' transactions, and the statements waiting or queued are lost with
+  it; ARIES restarts at once, its analysis finding each running transaction whose records reached the durable log a
+  loser — two, when both had — and undo walks every loser back together, newest record first, so their compensation
+  records interleave. The dialog shows the losers, the changes redone and undo's order, and the sessions start again
+  with nothing open. The four-page model is its oracle too: given the same script it keeps the same log, cells and
+  recovery, on hand-written crashes and on fuzzed interleavings with checkpoints and crashes among them. The
   same scripts are run on SQLite (`oracle/transactions.test.ts`, which must accept and refuse the same statements and
   hold the same table after every step) and on the four-page model of `/tools/wal`, which must keep the same log.
 - **A row keeps its slot for as long as the log runs.** A row is a cell of its page, named by its slot (its *rid*); a
@@ -816,8 +823,9 @@ index entries of the rows it touches.
   wait; a database that is edited, reloaded or switched is not the one the log holds, and writes are not logged until
   you start the log again from it; and the pool's size and page size are the log's own once it starts, so changing them
   refuses writes until it is started again.
-- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes, and
-  the *Two sessions* dialog has no crash); and any storage but whole-page writes. There are no savepoints.
+- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes;
+  in the *Two sessions* dialog, both sessions wait for it); and any storage but whole-page writes. There are no
+  savepoints.
 
 ## SQL
 

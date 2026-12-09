@@ -117,6 +117,25 @@ describe('SessionsDialog', () => {
     expect(status('A')).toBe('no transaction open');
   });
 
+  it('crashes the machine with both sessions open, and shows the losers undone newest first (plan.md §29.5 N4)', () => {
+    const A = (sql: string): SessionStep => ({ session: 'A', sql });
+    const B = (sql: string): SessionStep => ({ session: 'B', sql });
+    render(
+      <Harness
+        db={DATASETS.users.make()}
+        initial={[A('BEGIN'), B('BEGIN'), A('UPDATE users SET age = 1 WHERE id = 1'), B('UPDATE users SET age = 2 WHERE id = 2')]}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Checkpoint' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Crash' }));
+    expect(status('A')).toBe('no transaction open');
+    expect(status('B')).toBe('no transaction open');
+    const crash = steps().at(-1)!;
+    expect(crash).toHaveTextContent('Machine');
+    expect(crash).toHaveTextContent(/losers T1 and T2/);
+    expect([...crash.querySelectorAll('[aria-label="Undo order"] li')].map((li) => li.getAttribute('data-txn'))).toEqual(['T2', 'T1']);
+  });
+
   it('on versions, B reads the old version without waiting, the heap lists both, and VACUUM takes the dead one', () => {
     const A = (sql: string): SessionStep => ({ session: 'A', sql });
     render(<Harness db={DATASETS.accounts.make()} initial={[A('BEGIN'), A('UPDATE accounts_heap SET balance = 1 WHERE id = 2')]} />);

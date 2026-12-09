@@ -76,3 +76,27 @@ test('on versions, B’s snapshot reads the old row A replaced, and VACUUM takes
   await expect(again.getByTestId('heap-dead')).toHaveText('no dead version');
   await expect(page).toHaveURL(/ab\.v=1/);
 });
+
+// plan.md §29.5 N4: a crash with both sessions open recovers to what committed, and the link replays the crash.
+test('a crash with both sessions open undoes both losers, and the link replays it', async ({ page }) => {
+  const script = [
+    ['A', 'BEGIN'],
+    ['B', 'BEGIN'],
+    ['A', 'UPDATE users SET age = 1 WHERE id = 1'],
+    ['B', 'UPDATE users SET age = 2 WHERE id = 2'],
+  ];
+  await page.goto(`/playground?t=users&ab=${encodeURIComponent(JSON.stringify(script))}`);
+  const dialog = page.getByRole('dialog', { name: 'Two sessions' });
+  await dialog.getByRole('button', { name: 'Checkpoint' }).click();
+  await dialog.getByRole('button', { name: 'Crash' }).click();
+  await expect(dialog.getByTestId('session-A-status')).toHaveText('no transaction open');
+  const crash = dialog.locator('li[data-phase]').last();
+  await expect(crash).toContainText('losers T1 and T2');
+  await expect(crash.getByRole('list', { name: 'Undo order' }).getByRole('listitem')).toHaveCount(2);
+
+  // B's update ran on the recovered database: the crash left no lock behind.
+  await dialog.getByLabel('Session B SQL').fill('UPDATE users SET age = 3 WHERE id = 1');
+  await dialog.getByRole('button', { name: 'Run in B' }).click();
+  await expect(dialog.locator('li[data-phase]').last()).toHaveAttribute('data-phase', 'ran');
+  await expect(page).toHaveURL(/CRASH/);
+});

@@ -4,10 +4,11 @@
  * isolation level, absent for `REPEATABLE READ`; `ab.v=1` runs them on versions (plan.md §29.5 N2), absent for locks. Types only from the engine: this ships with the Playground, the
  * engine's `runSessions` with the lazy dialog. `startersFor` is the boxes' first text.
  *
- * `ab` is a JSON array of `[session, sql]` pairs, URL-encoded: `ab=[["A","BEGIN"],["B","SELECT 1"]]`.
+ * `ab` is a JSON array of `[session, sql]` pairs, URL-encoded: `ab=[["A","BEGIN"],["B","SELECT 1"]]`. A machine step
+ * (plan.md §29.5 N4) is `["machine","CHECKPOINT"]` or `["machine","CRASH"]`.
  */
 
-import type { SessionName, SessionStep } from '../engine/sessions.ts';
+import type { SessionName, SessionStep, StepActor } from '../engine/sessions.ts';
 import type { IsolationLevel } from '../engine/transactionControl.ts';
 import type { Database } from '../engine/types.ts';
 
@@ -32,7 +33,9 @@ export interface SessionsLink {
 
 export const NO_SESSIONS: SessionsLink = { script: [], level: DEFAULT_SESSIONS_LEVEL, versions: false };
 
-const isSession = (v: unknown): v is SessionName => v === 'A' || v === 'B';
+const isActor = (v: unknown): v is StepActor => v === 'A' || v === 'B' || v === 'machine';
+/** The machine's steps: exactly what `machineOpOf` reads (kept here as text, so the link does not load the engine). */
+const MACHINE_SQL = /^\s*(CHECKPOINT|CRASH)\s*;?\s*$/i;
 
 /** The script and level a query string carries, or null when it has no `ab` (or one that does not read as a script). */
 export function readSessionsParam(search: string): SessionsLink | null {
@@ -50,7 +53,8 @@ export function readSessionsParam(search: string): SessionsLink | null {
   for (const item of parsed.slice(0, MAX_SESSION_STEPS)) {
     if (!Array.isArray(item) || item.length !== 2) return null;
     const [session, sql] = item as unknown[];
-    if (!isSession(session) || typeof sql !== 'string' || sql.trim() === '' || sql.length > MAX_SQL) return null;
+    if (!isActor(session) || typeof sql !== 'string' || sql.trim() === '' || sql.length > MAX_SQL) return null;
+    if (session === 'machine' && !MACHINE_SQL.test(sql)) return null;
     script.push({ session, sql });
   }
   const code = params.get('ab.level');

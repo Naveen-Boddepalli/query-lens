@@ -20,7 +20,7 @@ the current one. This page is for building one by hand.
 | `l` | Assignment lock — `l=1` seals the trace at step `s` until its prediction is answered (no skip, no scrubbing ahead); forces `x=1` | `l=1` |
 | `d` | Custom row data, only present when the seed rows have been edited | *(generated, not hand-written — see below)* |
 | `d.<table>` | The same, for one of a multi-table preset's other tables — `d.orders` on `shop` | *(generated — see below)* |
-| `ab` | The Playground's **Two sessions** script: every step run in *A* or *B*, in order, as a URL-encoded JSON array of `[session, sql]` pairs, up to 60. Present opens the dialog and replays it on the link's own data; absent, or empty, there is one session. A malformed value is ignored | `ab=[["A","BEGIN"],["B","SELECT 1"]]` |
+| `ab` | The Playground's **Two sessions** script: every step run in *A* or *B*, in order, as a URL-encoded JSON array of `[session, sql]` pairs, up to 60; the machine's steps are `["machine","CHECKPOINT"]` and `["machine","CRASH"]`. Present opens the dialog and replays it on the link's own data; absent, or empty, there is one session. A malformed value is ignored | `ab=[["A","BEGIN"],["B","SELECT 1"]]` |
 | `ab.level` | The two sessions' isolation level — `ru`, `rc` or `s`. Absent means `REPEATABLE READ` | `ab.level=s` |
 | `ab.v` | `1` runs the two sessions on **versions** — a snapshot per statement or transaction, old versions on the heap, `VACUUM` — instead of locks alone. Absent, or anything else, means locks | `ab.v=1` |
 | `present` | `present=1` opens **presenter mode** — a full-viewport view of the current stage for a lecture hall, keyboard-driven, with prediction suppressed. `Esc` leaves it | `present=1` |

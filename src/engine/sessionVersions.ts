@@ -495,6 +495,18 @@ export function runVersionedSessions(
   }
 
   script.forEach((s, index) => {
+    if (s.session === 'machine') {
+      // Versions keep no log (above): there is nothing for a crash to recover from, or a checkpoint to force.
+      records.push({
+        index,
+        session: 'machine',
+        sql: s.sql,
+        phase: 'ran',
+        error: 'Versions keep no log, so the machine has nothing to checkpoint and nothing a crash could recover: crash and recover on Locks.',
+        notes: ['No effect.'],
+      });
+      return;
+    }
     const step: Pending = { index, session: s.session, sql: s.sql };
     if (blocked.has(s.session)) {
       queued[s.session].push(step);

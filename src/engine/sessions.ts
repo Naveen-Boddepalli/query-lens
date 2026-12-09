@@ -23,6 +23,12 @@
  * A statement outside `BEGIN … COMMIT` is a transaction of its own, committed when it ends (autocommit) — unlike the
  * one-session Playground, which leaves a lone write open for the *Durability* dialog. A statement that fails changes
  * nothing and leaves its transaction open.
+ *
+ * N4 (plan.md §29.5): the script also has the machine's steps. `CHECKPOINT` takes a fuzzy checkpoint, forcing the log;
+ * `CRASH` stops the machine with both sessions as they are — open transactions, a waiting statement, the pool's dirty
+ * pages and the log buffer all lost — and restarts it at once with ARIES's analysis, redo and undo, the engine log's
+ * own (`engineLogOps.ts`). Every open transaction whose records reached the durable log is a loser, and undo walks all
+ * of them back together, newest record first. Nothing runs while it does: the sessions start again, with nothing open.
  */
 
 import { passes } from './exec/evaluate.ts';
@@ -33,7 +39,9 @@ import type { Expr } from './parser/index.ts';
 import { exprToSql } from './planner/index.ts';
 import { parseCellKey } from './recovery/engineLog.ts';
 import type { EngineLog } from './recovery/engineLog.ts';
-import { databaseOfLog, engineLogKit, openEngineLog } from './recovery/engineLogOps.ts';
+import { applyLogOp, databaseOfLog, engineLogKit, openEngineLog } from './recovery/engineLogOps.ts';
+import type { LogOp, LogOpResult } from './recovery/engineLogOps.ts';
+import type { RecoveryReport } from './recovery/wal.ts';
 import { runQuery } from './runQuery.ts';
 import { opaque, plural, targetOf } from './sessionsTarget.ts';
 import { runVersionedSessions } from './sessionVersions.ts';
@@ -43,22 +51,32 @@ import type { Database, EngineOptions, Row, RunResult } from './types.ts';
 
 export type SessionName = 'A' | 'B';
 export const SESSIONS: readonly SessionName[] = ['A', 'B'];
+/** Who runs a step: a session, or the machine itself — `CHECKPOINT` or `CRASH` (plan.md §29.5 N4). */
+export type StepActor = SessionName | 'machine';
+export type MachineOp = 'checkpoint' | 'crash';
 
 export interface SessionStep {
-  session: SessionName;
+  session: StepActor;
   sql: string;
+}
+
+/** The machine's step a text names: `CHECKPOINT` or `CRASH`, a trailing semicolon allowed, any case. */
+export function machineOpOf(sql: string): MachineOp | null {
+  const text = sql.trim().replace(/;\s*$/, '').toUpperCase();
+  return text === 'CHECKPOINT' ? 'checkpoint' : text === 'CRASH' ? 'crash' : null;
 }
 
 /**
  * What became of one step. `queued`: it arrived behind its session's waiting statement. `waiting`: it needs a lock
- * the other session holds. `resumed`: it ran after waiting. `victim`: a deadlock rolled its transaction back.
+ * the other session holds. `resumed`: it ran after waiting. `victim`: a deadlock rolled its transaction back. `lost`: it
+ * was waiting, or queued, when the machine crashed (plan.md §29.5 N4), and never ran.
  */
-export type SessionPhase = 'ran' | 'queued' | 'waiting' | 'resumed' | 'victim';
+export type SessionPhase = 'ran' | 'queued' | 'waiting' | 'resumed' | 'victim' | 'lost';
 
 export interface SessionRecord {
   /** The step's position in the script. */
   index: number;
-  session: SessionName;
+  session: StepActor;
   sql: string;
   phase: SessionPhase;
   /** The engine's run of a statement, or of `BEGIN`/`COMMIT`/`ROLLBACK` on the log. Absent for queued and waiting. */
@@ -67,7 +85,12 @@ export interface SessionRecord {
   notes: string[];
   /** For `waiting`: the lock it asked for, in words, and the session holding it. */
   waitingFor?: { lock: string; holder: SessionName };
+  /** For a `CRASH`: what the restart did — analysis, redo and undo. */
+  recovery?: RecoveryReport;
 }
+
+/** Each thing done to the log, in order: a statement's or `BEGIN`/`COMMIT`/`ROLLBACK`'s run, or a machine operation. */
+export type LoggedEvent = { kind: 'run'; run: RunResult } | { kind: 'op'; op: LogOp; result: LogOpResult };
 
 export interface SessionsChoice {
   steal: boolean;
@@ -79,6 +102,8 @@ export interface SessionsChoice {
    * lock, an update writes a new version on the heap, and there is no log. Off: N1's locks on the engine log.
    */
   versions?: boolean;
+  /** Told of each thing done to the log, as it is done — for a test to replay them on the four-page model. */
+  observe?: (event: LoggedEvent) => void;
 }
 
 /** One version on a versioned heap, for the dialog to draw (plan.md §29.5 N2). */
@@ -122,6 +147,12 @@ interface Pending {
   need?: Need;
 }
 
+interface MachineStep {
+  index: number;
+  session: 'machine';
+  sql: string;
+}
+
 interface Predicate {
   session: SessionName;
   key: string;
@@ -149,7 +180,8 @@ export function runSessions(script: readonly SessionStep[], db: Database, option
   const waitingRecord: SessionsResult['waiting'] = { A: null, B: null };
   const other = (s: SessionName): SessionName => (s === 'A' ? 'B' : 'A');
 
-  const record = (step: Pending, phase: SessionPhase, parts: Partial<SessionRecord> = {}): SessionRecord => {
+  const observe = choice.observe ?? (() => undefined);
+  const record = (step: Pending | MachineStep, phase: SessionPhase, parts: Partial<SessionRecord> = {}): SessionRecord => {
     const r: SessionRecord = { index: step.index, session: step.session, sql: step.sql, phase, notes: [], ...parts };
     records.push(r);
     return r;
@@ -159,6 +191,7 @@ export function runSessions(script: readonly SessionStep[], db: Database, option
   function control(kind: 'begin' | 'commit' | 'rollback', session: SessionName): RunResult {
     const lent: EngineLog = { ...log, session: open[session]?.txn ?? null };
     const run = runQuery(kind.toUpperCase(), database, options, { engineLog: { log: lent, kit: engineLogKit } });
+    observe({ kind: 'run', run });
     if (run.engineLog) log = { ...run.engineLog, session: null };
     if (run.transaction?.database) database = run.transaction.database;
     return run;
@@ -382,6 +415,7 @@ export function runSessions(script: readonly SessionStep[], db: Database, option
       }
       const lent: EngineLog = { ...log, session: open[session]?.txn ?? null };
       run = runQuery(sql, database, options, { engineLog: { log: lent, kit: engineLogKit } });
+      observe({ kind: 'run', run });
       if (run.error) {
         if (autocommit) {
           control('rollback', session);
@@ -445,7 +479,70 @@ export function runSessions(script: readonly SessionStep[], db: Database, option
     if (condition) endLocks(session, notes);
   }
 
+  // ------------------------------------------------------------------------------------------- the machine's steps
+
+  function machine(step: MachineStep): void {
+    const op = machineOpOf(step.sql);
+    if (op === null) {
+      record(step, 'ran', { error: 'The machine runs CHECKPOINT or CRASH.', notes: ['No effect.'] });
+      return;
+    }
+    const apply = (logOp: LogOp): LogOpResult => {
+      const result = applyLogOp(log, logOp, options);
+      observe({ kind: 'op', op: logOp, result });
+      log = result.log;
+      return result;
+    };
+    if (op === 'checkpoint') {
+      record(step, 'ran', { notes: apply({ op: 'checkpoint' }).notes });
+      return;
+    }
+
+    // A crash: what each session had going is gone with the machine.
+    const notes: string[] = [];
+    const running = SESSIONS.flatMap((s) => (open[s] ? [`${s}'s ${open[s].txn}`] : []));
+    notes.push(
+      running.length === 0
+        ? 'No transaction is running when the machine stops.'
+        : `${running.join(' and ')} ${running.length === 1 ? 'is' : 'are'} still running when the machine stops: a crash ends ${running.length === 1 ? 'it' : 'them'}, and recovery undoes whatever of ${running.length === 1 ? 'it' : 'them'} reached the disk or the durable log.`,
+    );
+    for (const s of SESSIONS) {
+      const waiting = waitingRecord[s];
+      const behind = queued[s];
+      if (!waiting && behind.length === 0) continue;
+      for (const r of [waiting, ...records.filter((x) => x.phase === 'queued' && x.session === s)]) {
+        if (!r) continue;
+        r.phase = 'lost';
+        r.error = 'The machine crashed before it could run.';
+      }
+      notes.push(`${s}'s waiting statement${behind.length > 0 ? ` and the ${plural(behind.length, 'step')} queued behind it` : ''} die with the machine.`);
+    }
+    notes.push(...apply({ op: 'crash' }).notes);
+    const restarted = apply({ op: 'recover' });
+    notes.push(...restarted.notes);
+    const losers = restarted.recovery?.analysis.losers ?? [];
+    if (losers.length > 1) {
+      notes.push(`Undo walks ${losers.join(' and ')} back together: each step takes the newest record any loser still has to undo, so their records come undone interleaved, newest first.`);
+    }
+    notes.push('Both sessions start again with nothing open; every lock went with the machine.');
+    database = databaseOfLog(log);
+    open.A = null;
+    open.B = null;
+    blocked.clear();
+    queued.A = [];
+    queued.B = [];
+    waitingRecord.A = null;
+    waitingRecord.B = null;
+    locks = emptyTable();
+    predicates.length = 0;
+    record(step, 'ran', { notes, ...(restarted.recovery ? { recovery: restarted.recovery } : {}) });
+  }
+
   script.forEach((s, index) => {
+    if (s.session === 'machine') {
+      machine({ index, session: 'machine', sql: s.sql });
+      return;
+    }
     const step: Pending = { index, session: s.session, sql: s.sql };
     if (blocked.has(s.session)) {
       queued[s.session].push(step);

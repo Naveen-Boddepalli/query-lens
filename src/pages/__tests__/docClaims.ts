@@ -94,8 +94,8 @@ const WHOLE_STATEMENTS: readonly Probe[] = [
   }),
   holds(() => (sourceOf('pages/PlaygroundPage.tsx').match(/<SqlEditor\b/g) ?? []).length === 1),
 ];
-/** The two-session dialog has no crash: recovery runs only in the Durability dialog, one session at a time. */
-const NO_CRASH_IN_SESSIONS = holds(() => !/\bcrash/i.test(sourceOf('engine/sessions.ts')) && !/\bcrash/i.test(sourceOf('ui/SessionsDialog.tsx')));
+/** Recovery runs whole: a crash's restart completes before the sessions' next step, and nothing runs inside it. */
+const RECOVERY_RUNS_WHOLE = holds(() => /const restarted = apply\(\{ op: 'recover' \}\);/.test(sourceOf('engine/sessions.ts')));
 
 const NO_COLUMN_SCAN = absent(/['"]ColumnScan['"]/);
 const BUSHY_ONLY_NESTED_LOOPS = holds(() =>
@@ -205,9 +205,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Logging and recovery',
-    text: 'No crash in the two-session dialog, so no concurrency during recovery; index pages are not logged but rebuilt from the heap',
+    text: 'No transaction runs during recovery: both sessions wait until it finishes; index pages are not logged but rebuilt from the heap',
     claims: [
-      { phrase: 'No crash in the two-session dialog', probes: [NO_CRASH_IN_SESSIONS] },
+      { phrase: 'No transaction runs during recovery', probes: [RECOVERY_RUNS_WHOLE] },
       {
         phrase: 'index pages are not logged but rebuilt from the heap',
         probes: [holds(() => !/\b(trees|indexPages|indexRecord)\b/.test(sourceOf('engine/recovery/engineLog.ts')))],
@@ -365,10 +365,10 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'limits: not yet',
-    text: '- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes, and the *Two sessions* dialog has no crash); and any storage but whole-page writes. There are no savepoints.',
+    text: '- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes; in the *Two sessions* dialog, both sessions wait for it); and any storage but whole-page writes. There are no savepoints.',
     claims: [
       { phrase: 'concurrent transactions *during* recovery', probes: [prose('a design: the machine is down until recovery finishes, as the dialog draws it')] },
-      { phrase: 'the *Two sessions* dialog has no crash', probes: [NO_CRASH_IN_SESSIONS] },
+      { phrase: 'both sessions wait for it', probes: [RECOVERY_RUNS_WHOLE] },
       { phrase: 'any storage but whole-page writes', probes: [prose('a design: a page goes to disk whole, so torn pages do not arise')] },
       { phrase: 'There are no savepoints', probes: [refused(['SAVEPOINT a', 'ROLLBACK TO SAVEPOINT a'])] },
     ],

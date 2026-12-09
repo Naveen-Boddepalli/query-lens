@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { runSessions, SESSIONS } from '../engine/sessions.ts';
-import type { HeapVersion, SessionName, SessionPhase, SessionRecord } from '../engine/sessions.ts';
+import type { HeapVersion, SessionName, SessionPhase, SessionRecord, StepActor } from '../engine/sessions.ts';
+import type { RecoveryReport } from '../engine/recovery/wal.ts';
 import { ISOLATION_LABELS } from '../engine/isolation.ts';
 import type { IsolationLevel } from '../engine/transactionControl.ts';
 import type { Database, EngineOptions, RunResult } from '../engine/types.ts';
@@ -19,6 +20,9 @@ import type { SessionsLink } from './sessionsLink.ts';
  *
  * N2 (plan.md §29.5): on *Versions*, PostgreSQL's way, readers take no locks and read the version their snapshot sees,
  * from the heap page; the heap's versions are listed under the boxes, and `VACUUM` takes away the dead ones.
+ *
+ * N4: on *Locks* the machine has steps of its own — *Checkpoint*, and *Crash*, which restarts it at once with ARIES —
+ * and a crash's step shows what recovery found and the order undo walked the losers back in.
  */
 
 export interface SessionsDialogProps {
@@ -39,6 +43,7 @@ const PHASE_TEXT: Record<SessionPhase, string> = {
   waiting: 'waiting',
   resumed: 'ran after waiting',
   victim: 'deadlock victim',
+  lost: 'lost in the crash',
 };
 const PHASE_CLASS: Record<SessionPhase, string> = {
   ran: 'border-edge text-ink-dim',
@@ -46,6 +51,7 @@ const PHASE_CLASS: Record<SessionPhase, string> = {
   waiting: 'border-miss/60 text-miss',
   resumed: 'border-accent/60 text-ink',
   victim: 'border-evict/60 text-evict',
+  lost: 'border-evict/60 text-evict',
 };
 
 export function SessionsDialog({ db, options, link, onChange, onShowRun, onClose }: SessionsDialogProps) {
@@ -64,7 +70,7 @@ export function SessionsDialog({ db, options, link, onChange, onShowRun, onClose
   );
   const full = script.length >= MAX_SESSION_STEPS;
 
-  const add = (session: SessionName, sql: string) => {
+  const add = (session: StepActor, sql: string) => {
     const text = sql.trim().replace(/;\s*$/, '');
     if (text === '' || full) return;
     onChange({ ...link, script: [...script, { session, sql: text }] });
@@ -82,7 +88,7 @@ export function SessionsDialog({ db, options, link, onChange, onShowRun, onClose
   });
   // A deadlock is drawn only while it is the latest thing that happened: the step just run made the cycle.
   const lastVictim = result.records.find((r) => r.index === script.length - 1 && r.phase === 'victim');
-  const deadlock = lastVictim ? { victim: lastVictim.session } : null;
+  const deadlock = lastVictim && lastVictim.session !== 'machine' ? { victim: lastVictim.session } : null;
 
   return (
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
@@ -201,6 +207,23 @@ export function SessionsDialog({ db, options, link, onChange, onShowRun, onClose
                 ))}
               </figcaption>
             </figure>
+          )}
+
+          {!versions && (
+            <section aria-label="Machine" className="flex flex-wrap items-center gap-2 rounded-xl border border-edge bg-surface-2 p-3 text-label">
+              <h3 className="font-semibold text-ink">Machine</h3>
+              <span className="text-ink-dim">
+                A checkpoint forces the log. A crash loses the pool, the log buffer and every open transaction, and recovery runs at once.
+              </span>
+              <span className="ml-auto flex gap-1.5">
+                <button type="button" disabled={full} onClick={() => { add('machine', 'CHECKPOINT'); }} className={btnSecondary}>
+                  Checkpoint
+                </button>
+                <button type="button" disabled={full} onClick={() => { add('machine', 'CRASH'); }} className={btnSecondary}>
+                  Crash
+                </button>
+              </span>
+            </section>
           )}
 
           {versions && result.heap && <HeapVersions heap={result.heap} />}
@@ -354,12 +377,43 @@ function WaitGraph({ waits, deadlock }: { waits: SessionName[]; deadlock: { vict
   );
 }
 
+/**
+ * What a restart did, in brief: who analysis found committed and who it found a loser, how many changes redo repeated,
+ * and undo's records in the order it took them — newest first across every loser, so two losers' records interleave.
+ */
+function Recovery({ report }: { report: RecoveryReport }) {
+  const winners = report.analysis.txns.filter((t) => t.status === 'committed').map((t) => t.txn);
+  const redone = report.redo.filter((x) => x.action === 'redo').length;
+  const undone = report.undo.filter((u) => u.action === 'undo');
+  return (
+    <div className="mt-2 space-y-1 rounded-lg border border-edge bg-surface-3/40 px-3 py-2" aria-label="Recovery">
+      <p>
+        <strong>Analysis</strong> from LSN {report.analysis.from}:{' '}
+        {report.analysis.losers.length === 0 ? 'no loser' : `${report.analysis.losers.length === 1 ? 'loser' : 'losers'} ${report.analysis.losers.join(' and ')}`}
+        {winners.length > 0 ? `; ${winners.join(' and ')} committed` : ''}. <strong>Redo</strong>: {redone} {redone === 1 ? 'change' : 'changes'} repeated.
+      </p>
+      {undone.length > 0 && (
+        <div className="flex flex-wrap items-baseline gap-1.5">
+          <strong>Undo, newest first:</strong>
+          <ol className="flex flex-wrap gap-1.5" aria-label="Undo order">
+            {undone.map((u) => (
+              <li key={u.lsn} data-txn={u.txn} className="rounded-full border border-edge px-2 py-0.5 font-mono" title={u.detail}>
+                LSN {u.lsn} · {u.txn}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StepRow({ record: r, onShowRun }: { record: SessionRecord; onShowRun: (sql: string, run: RunResult, who: string) => void }) {
   return (
     <li className="rounded-lg border border-edge bg-surface-2 px-3 py-2 text-label" data-phase={r.phase}>
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="font-mono text-ink-dim">{String(r.index + 1)}.</span>
-        <span className="font-semibold">{r.session}</span>
+        <span className="font-semibold">{r.session === 'machine' ? 'Machine' : r.session}</span>
         <code className="min-w-0 flex-1 break-words font-mono text-ink">{r.sql}</code>
         <span className={`rounded-full border px-2 py-0.5 ${PHASE_CLASS[r.phase]}`}>{PHASE_TEXT[r.phase]}</span>
         {r.run && (
@@ -369,7 +423,8 @@ function StepRow({ record: r, onShowRun }: { record: SessionRecord; onShowRun: (
         )}
       </div>
       {r.error && <p className="mt-1 text-evict">{r.error}</p>}
-      {r.waitingFor && <p className="mt-1 text-miss">Waits for {r.waitingFor.lock}, held by {r.waitingFor.holder}.</p>}
+      {r.waitingFor && r.phase === 'waiting' && <p className="mt-1 text-miss">Waits for {r.waitingFor.lock}, held by {r.waitingFor.holder}.</p>}
+      {r.recovery && <Recovery report={r.recovery} />}
       {r.notes.length > 0 && (
         <details className="mt-1 text-ink-dim">
           <summary className="cursor-pointer select-none">What happened</summary>

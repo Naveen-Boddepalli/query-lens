@@ -11,6 +11,14 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **A crash with two sessions open** (plan.md §29.5 N4). The *Two sessions* dialog's new *Machine* row (on *Locks*)
+  checkpoints and crashes the machine both sessions share. A crash ends both transactions and loses any waiting or
+  queued statement and every lock; ARIES restarts at once on the engine's log — analysis finds each running
+  transaction whose records reached the durable log a loser, two when both had, and undo walks them back together,
+  newest record first, so their compensation records interleave. The crash's step shows the losers, the changes
+  redone and undo's order, and the link carries the machine's steps. The four-page model is the oracle: fed every run
+  the sessions make on the log, it keeps the same log, cells and recovery on hand-written crashes and 300 fuzzed
+  interleavings. The course map's *Logging and recovery* row no longer says the dialog has no crash.
 - **Versions on the engine's heap** (plan.md §29.5 N2). The *Two sessions* dialog's new *Kept as: Versions* (`ab.v=1`)
   runs both sessions PostgreSQL's way on the engine itself: each row version carries an `xmin`/`xmax` header in a
   fixed slot of a heap page; an `UPDATE` stamps the old version and writes the new one into the next slot (a new page
