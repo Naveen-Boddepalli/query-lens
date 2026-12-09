@@ -46,3 +46,33 @@ test('a deadlock is drawn as a cycle, and the younger transaction is rolled back
   await expect(dialog.getByRole('img', { name: 'A and B wait for each other; B is rolled back' })).toBeVisible();
   await expect(dialog.locator('li[data-phase="victim"]')).toContainText('Deadlock');
 });
+
+// plan.md §29.5 N2: on versions, a reader takes no lock and reads, from the heap page, the version its snapshot sees.
+test('on versions, B’s snapshot reads the old row A replaced, and VACUUM takes it away', async ({ page }) => {
+  const script = [
+    ['B', 'BEGIN'],
+    ['B', 'SELECT balance FROM accounts_heap WHERE id = 2'],
+    ['A', 'UPDATE accounts_heap SET balance = 1 WHERE id = 2'],
+    ['B', 'SELECT balance FROM accounts_heap WHERE id = 2'],
+  ];
+  await page.goto(`/playground?t=accounts&ab=${encodeURIComponent(JSON.stringify(script))}&ab.v=1`);
+  const dialog = page.getByRole('dialog', { name: 'Two sessions' });
+  await expect(dialog.getByLabel('Kept as')).toHaveValue('versions');
+  await expect(dialog.locator('li[data-phase="waiting"]')).toHaveCount(0);
+  const heap = dialog.getByRole('region', { name: 'Heap versions' });
+  await expect(heap.locator('tr[data-state="old"]')).toHaveCount(1);
+  await expect(heap.locator('tr[data-state="live"]')).toContainText('"balance":1');
+
+  // B's second read skips the new version on its heap page: the trace says so.
+  await dialog.getByRole('button', { name: 'Trace of step 4' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Showing session B’s step 4' })).toBeVisible();
+  await page.getByRole('button', { name: 'Two sessions (4)' }).click();
+
+  // Once B ends, nobody needs the old version, and VACUUM takes it.
+  const again = page.getByRole('dialog', { name: 'Two sessions' });
+  await again.getByRole('button', { name: 'COMMIT in B' }).click();
+  await expect(again.getByTestId('heap-dead')).toHaveText(/^1 dead version/);
+  await again.getByRole('button', { name: 'VACUUM in A' }).click();
+  await expect(again.getByTestId('heap-dead')).toHaveText('no dead version');
+  await expect(page).toHaveURL(/ab\.v=1/);
+});

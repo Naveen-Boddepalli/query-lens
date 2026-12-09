@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { runSessions, SESSIONS } from '../engine/sessions.ts';
-import type { SessionName, SessionPhase, SessionRecord, SessionStep } from '../engine/sessions.ts';
+import type { HeapVersion, SessionName, SessionPhase, SessionRecord } from '../engine/sessions.ts';
 import { ISOLATION_LABELS } from '../engine/isolation.ts';
 import type { IsolationLevel } from '../engine/transactionControl.ts';
 import type { Database, EngineOptions, RunResult } from '../engine/types.ts';
 import { btnGhost, btnPrimary, btnSecondary, inputField } from './primitives.ts';
 import { MAX_SESSION_STEPS, startersFor } from './sessionsLink.ts';
+import type { SessionsLink } from './sessionsLink.ts';
 
 /**
  * plan.md §29.5 N1: a second session in the Playground. Two boxes, *A* and *B*, on one copy of the Playground's
@@ -15,14 +16,16 @@ import { MAX_SESSION_STEPS, startersFor } from './sessionsLink.ts';
  * The script — every step run here, in order — is the whole state (rule 12): it is replayed on every change, carried in
  * the link, and a step's *Trace* opens that run in the Playground's own stages. A statement that cannot get its lock is
  * *waiting*, drawn between the two boxes, and the other session's next `COMMIT` or `ROLLBACK` lets it run (rule 13).
+ *
+ * N2 (plan.md §29.5): on *Versions*, PostgreSQL's way, readers take no locks and read the version their snapshot sees,
+ * from the heap page; the heap's versions are listed under the boxes, and `VACUUM` takes away the dead ones.
  */
 
 export interface SessionsDialogProps {
   db: Database;
   options: EngineOptions;
-  script: SessionStep[];
-  level: IsolationLevel;
-  onChange: (script: SessionStep[], level: IsolationLevel) => void;
+  link: SessionsLink;
+  onChange: (link: SessionsLink) => void;
   /** Open one step's run in the Playground's stages. `who` names the step, e.g. "session B's step 3", for the line the Playground shows under its toolbar. */
   onShowRun: (sql: string, run: RunResult, who: string) => void;
   onClose: () => void;
@@ -45,7 +48,8 @@ const PHASE_CLASS: Record<SessionPhase, string> = {
   victim: 'border-evict/60 text-evict',
 };
 
-export function SessionsDialog({ db, options, script, level, onChange, onShowRun, onClose }: SessionsDialogProps) {
+export function SessionsDialog({ db, options, link, onChange, onShowRun, onClose }: SessionsDialogProps) {
+  const { script, level, versions } = link;
   const dialog = useRef<HTMLDialogElement>(null);
   const [drafts, setDrafts] = useState<Record<SessionName, string>>(() => startersFor(db));
 
@@ -54,13 +58,16 @@ export function SessionsDialog({ db, options, script, level, onChange, onShowRun
     if (el && !el.open) el.showModal();
   }, []);
 
-  const result = useMemo(() => runSessions(script, db, options, { steal: true, force: false, isolation: level }), [script, db, options, level]);
+  const result = useMemo(
+    () => runSessions(script, db, options, { steal: true, force: false, isolation: level, versions }),
+    [script, db, options, level, versions],
+  );
   const full = script.length >= MAX_SESSION_STEPS;
 
   const add = (session: SessionName, sql: string) => {
     const text = sql.trim().replace(/;\s*$/, '');
     if (text === '' || full) return;
-    onChange([...script, { session, sql: text }], level);
+    onChange({ ...link, script: [...script, { session, sql: text }] });
   };
 
   const statusOf = (s: SessionName): string => {
@@ -94,7 +101,7 @@ export function SessionsDialog({ db, options, script, level, onChange, onShowRun
             <select
               className="rounded-lg border border-edge bg-surface-3 px-2 py-1 text-ink shadow-e1"
               value={level}
-              onChange={(e) => { onChange(script, e.target.value as IsolationLevel); }}
+              onChange={(e) => { onChange({ ...link, level: e.target.value as IsolationLevel }); }}
             >
               {LEVELS.map((l) => (
                 <option key={l} value={l}>
@@ -103,20 +110,42 @@ export function SessionsDialog({ db, options, script, level, onChange, onShowRun
               ))}
             </select>
           </label>
+          <label className="flex items-center gap-2 text-label text-ink-dim">
+            Kept as
+            <select
+              className="rounded-lg border border-edge bg-surface-3 px-2 py-1 text-ink shadow-e1"
+              value={versions ? 'versions' : 'locks'}
+              onChange={(e) => { onChange({ ...link, versions: e.target.value === 'versions' }); }}
+            >
+              <option value="locks">Locks</option>
+              <option value="versions">Versions</option>
+            </select>
+          </label>
           <button type="button" onClick={onClose} className={btnGhost}>
             Close
           </button>
         </header>
 
         <div className="space-y-4 overflow-y-auto p-4">
-          <p className="text-label text-ink-dim">
-            Two sessions on one copy of this database, one buffer pool and the engine&rsquo;s log. Run a statement in either,
-            in any order. Each takes row locks — shared to read, exclusive to change — and a statement that needs a row the
-            other session holds <strong>waits</strong>, whole, until that transaction ends. Two waiting on each other is a{' '}
-            <strong>deadlock</strong>, and the younger transaction is rolled back. A statement outside{' '}
-            <code>BEGIN</code> commits when it ends. Every step is replayed from the start each time, and the link carries
-            them all.
-          </p>
+          {versions ? (
+            <p className="text-label text-ink-dim">
+              Two sessions on one copy of this database, kept as <strong>versions</strong>. An update leaves the old version on
+              its heap page, with its transaction in the old one&rsquo;s <code>xmax</code>, and writes a new one; a reader takes
+              no lock and reads, on the heap page, the version its <strong>snapshot</strong> sees — one per statement at READ
+              COMMITTED, one per transaction above. Writers of one row still <strong>wait</strong>, and under REPEATABLE READ
+              the second loses once the first commits. A rollback undoes nothing; <code>VACUUM</code> takes away the versions
+              no snapshot can see.
+            </p>
+          ) : (
+            <p className="text-label text-ink-dim">
+              Two sessions on one copy of this database, one buffer pool and the engine&rsquo;s log. Run a statement in either,
+              in any order. Each takes row locks — shared to read, exclusive to change — and a statement that needs a row the
+              other session holds <strong>waits</strong>, whole, until that transaction ends. Two waiting on each other is a{' '}
+              <strong>deadlock</strong>, and the younger transaction is rolled back. A statement outside{' '}
+              <code>BEGIN</code> commits when it ends. Every step is replayed from the start each time, and the link carries
+              them all.
+            </p>
+          )}
 
           <div className="grid gap-3 md:grid-cols-2">
             {SESSIONS.map((s) => (
@@ -144,7 +173,7 @@ export function SessionsDialog({ db, options, script, level, onChange, onShowRun
                   <button type="button" disabled={full} onClick={() => { add(s, drafts[s]); }} className={btnPrimary} aria-label={`Run in ${s}`}>
                     Run in {s}
                   </button>
-                  {(['BEGIN', 'COMMIT', 'ROLLBACK'] as const).map((word) => (
+                  {(versions ? (['BEGIN', 'COMMIT', 'ROLLBACK', 'VACUUM'] as const) : (['BEGIN', 'COMMIT', 'ROLLBACK'] as const)).map((word) => (
                     <button key={word} type="button" disabled={full} onClick={() => { add(s, word); }} className={btnSecondary} aria-label={`${word} in ${s}`}>
                       {word}
                     </button>
@@ -174,6 +203,8 @@ export function SessionsDialog({ db, options, script, level, onChange, onShowRun
             </figure>
           )}
 
+          {versions && result.heap && <HeapVersions heap={result.heap} />}
+
           <section aria-label="Steps" className="space-y-2">
             <div className="flex items-center gap-2">
               <h3 className="font-semibold">Steps</h3>
@@ -181,10 +212,10 @@ export function SessionsDialog({ db, options, script, level, onChange, onShowRun
                 {script.length} run{result.deadlocks > 0 ? ` · ${String(result.deadlocks)} deadlock${result.deadlocks === 1 ? '' : 's'}` : ''}
                 {full ? ` · the most a script holds (${String(MAX_SESSION_STEPS)})` : ''}
               </span>
-              <button type="button" disabled={script.length === 0} onClick={() => { onChange(script.slice(0, -1), level); }} className={`ml-auto ${btnSecondary}`}>
+              <button type="button" disabled={script.length === 0} onClick={() => { onChange({ ...link, script: script.slice(0, -1) }); }} className={`ml-auto ${btnSecondary}`}>
                 Undo last step
               </button>
-              <button type="button" disabled={script.length === 0} onClick={() => { onChange([], level); }} className={btnSecondary}>
+              <button type="button" disabled={script.length === 0} onClick={() => { onChange({ ...link, script: [] }); }} className={btnSecondary}>
                 Clear
               </button>
             </div>
@@ -205,6 +236,71 @@ export function SessionsDialog({ db, options, script, level, onChange, onShowRun
 }
 
 const other = (s: SessionName): SessionName => (s === 'A' ? 'B' : 'A');
+
+const STATE_TEXT: Record<HeapVersion['state'], string> = {
+  live: 'live',
+  old: 'old — a snapshot may need it',
+  dead: 'dead',
+  aborted: 'dead — rolled back',
+};
+const txn = (xid: number | null): string => (xid === null ? '—' : xid === 0 ? 'load' : `T${String(xid)}`);
+
+/**
+ * The heap of every table a write has touched, as versions: where each is, who made it (`xmin`) and who replaced or
+ * deleted it (`xmax`). A version the load made that nobody has touched is only counted, so the list is what changed.
+ */
+function HeapVersions({ heap }: { heap: HeapVersion[] }) {
+  const changed = heap.filter((v) => v.xmin !== 0 || v.xmax !== null);
+  const untouched = heap.length - changed.length;
+  const dead = heap.filter((v) => v.state === 'dead' || v.state === 'aborted').length;
+  return (
+    <section aria-label="Heap versions" className="space-y-2">
+      <div className="flex items-baseline gap-2">
+        <h3 className="font-semibold">Heap versions</h3>
+        <span className="text-label text-ink-dim" data-testid="heap-dead">
+          {dead === 0 ? 'no dead version' : `${String(dead)} dead version${dead === 1 ? '' : 's'} — VACUUM takes ${dead === 1 ? 'it' : 'them'} away`}
+        </span>
+      </div>
+      {changed.length === 0 ? (
+        <p className="text-label text-ink-dim">Nothing written yet: every version is the one the load made.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-label">
+            <thead className="text-ink-dim">
+              <tr>
+                <th className="px-2 py-1 font-medium">Table</th>
+                <th className="px-2 py-1 font-medium">Page</th>
+                <th className="px-2 py-1 font-medium">Slot</th>
+                <th className="px-2 py-1 font-medium">xmin</th>
+                <th className="px-2 py-1 font-medium">xmax</th>
+                <th className="px-2 py-1 font-medium">State</th>
+                <th className="px-2 py-1 font-medium">Row</th>
+              </tr>
+            </thead>
+            <tbody>
+              {changed.map((v) => (
+                <tr key={`${v.table}/${String(v.slot)}`} data-state={v.state} className={`border-t border-edge ${v.state === 'live' ? 'text-ink' : 'text-ink-dim'}`}>
+                  <td className="px-2 py-1 font-mono">{v.table}</td>
+                  <td className="px-2 py-1 font-mono">{v.page}</td>
+                  <td className="px-2 py-1 font-mono">{v.slot}</td>
+                  <td className="px-2 py-1 font-mono">{txn(v.xmin)}</td>
+                  <td className="px-2 py-1 font-mono">{txn(v.xmax)}</td>
+                  <td className="px-2 py-1">{STATE_TEXT[v.state]}</td>
+                  <td className="break-all px-2 py-1 font-mono">{JSON.stringify(v.row)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {untouched > 0 && changed.length > 0 && (
+        <p className="text-label text-ink-dim">
+          {untouched} other version{untouched === 1 ? '' : 's'}, made by the load, {untouched === 1 ? 'is' : 'are'} untouched.
+        </p>
+      )}
+    </section>
+  );
+}
 
 /**
  * Who waits on whom: the two sessions, and an arrow from each waiting session to the one holding its lock. A deadlock is

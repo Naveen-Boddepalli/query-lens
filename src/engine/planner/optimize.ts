@@ -970,7 +970,9 @@ const indexSelection: Rule = (input, table, rowsPerPage) => {
   const unusable = leftmostPrefixNote(table, scan.filter);
   const uniqueClause =
     chosen.unique && named.length === chosen.columns.length && !chosen.next
-      ? ' The index is UNIQUE, so the lookup returns at most one row and stops at the first entry it finds.'
+      ? table.versions
+        ? ' The index is UNIQUE, but it keeps an entry for every version of a row, so the lookup reads every entry for the key and the heap decides which version this snapshot sees.'
+        : ' The index is UNIQUE, so the lookup returns at most one row and stops at the first entry it finds.'
       : '';
   const rangeClause = chosen.next
     ? ` The next column, \`${chosen.next.column}\`, has a range (${formatRangeBounds(chosen.next.column, chosen.next.low, chosen.next.high)}), so the index narrows it within that run: one descent to where the range begins inside ${describeKeysText(keys)}, then along the leaf chain until the run ends.`
@@ -1148,7 +1150,10 @@ const rangeIndexSelection: Rule = (input, table, rowsPerPage) => {
  * earlier rules do, since an index-only result is always exactly one row and
  * there is nothing there yet worth the extra cases.
  */
-const indexOnlyScan: Rule = (input) => {
+const indexOnlyScan: Rule = (input, table) => {
+  // A table kept as versions (plan.md §29.5 N2) has no visibility map, so a leaf cannot say whether the version its
+  // entry points at is one this snapshot sees: the heap has to be read, and an index-only scan would not.
+  if (table.versions) return null;
   const { limit, rest: plan } = unwrapLimit(input);
   if (plan.op !== 'Project' || plan.columns.kind !== 'columns') return null;
   if (plan.child.op !== 'IndexScan' || plan.child.residual) return null;

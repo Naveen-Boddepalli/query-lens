@@ -9,7 +9,8 @@
 
 import type { IndexSpec, Row, SqlValue } from '../types.ts';
 import type { ExecContext } from './operators.ts';
-import { rowAt } from './operators.ts';
+import { fetchHeapPage, headerAt, rowAt } from './operators.ts';
+import { countsForUnique, txnName } from '../mvcc.ts';
 import { describeUniqueKey, emitIndexLookup, indexNameOf, indexSpecsOf, keyValuesOf, resolveClustered } from '../index/index.ts';
 import type { RowPointer } from '../index/index.ts';
 
@@ -50,6 +51,7 @@ function checkKey(ctx: ExecContext, spec: IndexSpec, values: readonly SqlValue[]
     op: statement === 'INSERT' ? 'Insert' : 'Update',
     rowsProduced: 0,
   });
+  const versioned = ctx.heap.snapshot !== undefined;
   const outcome = emitIndexLookup(
     ctx.emit,
     tree,
@@ -58,8 +60,31 @@ function checkKey(ctx: ExecContext, spec: IndexSpec, values: readonly SqlValue[]
     name,
     ctx.locks,
     false,
-    `Found ${key} — the key is already taken, so ${statement} will be rejected.`,
+    versioned
+      ? `Found entries for ${key} — but an index keeps an entry for every version, so each one's version is read on the heap to see whether it still holds the key.`
+      : `Found ${key} — the key is already taken, so ${statement} will be rejected.`,
   );
+  if (versioned && outcome.pointers.length > 0) {
+    // Under versions (plan.md §29.5 N2) an entry may lead to a version that is gone, or to this row's own old one.
+    const op = statement === 'INSERT' ? 'Insert' : 'Update';
+    const holder = outcome.pointers.find((pointer) => {
+      fetchHeapPage(ctx, pointer);
+      const header = headerAt(ctx.heap, pointer);
+      if (!header) return true;
+      const own = ctx.versions?.replacing.has(header.row) === true;
+      const counts = !own && countsForUnique(header, ctx.heap.snapshot!);
+      ctx.emit(
+        counts
+          ? `The entry leads to a version made by ${txnName(header.xmin)} that still holds ${key}, so ${statement} will be rejected.`
+          : `The entry leads to a version that does not count: ${own ? 'it is a version of the very row this statement is changing' : `made by ${txnName(header.xmin)}${header.xmax === null ? '' : ` and removed by ${txnName(header.xmax)}`}, it no longer holds the key`}.`,
+        { stage: 'execute', op, rowsProduced: 0 },
+      );
+      return counts;
+    });
+    if (holder) throw new UniqueViolation(name, spec.columns, values, holder);
+    ctx.emit(`No version still holds ${key}, so the key is free and ${statement} goes on.`, { stage: 'execute', op, rowsProduced: 0 });
+    return;
+  }
   if (outcome.pointer) {
     // On a clustered table's secondary UNIQUE index, `pointer` is a sentinel — the row that has the key needs the
     // same second descent any other match through this index would (plan.md §25.4 B3e), so the error can still say

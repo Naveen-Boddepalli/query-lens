@@ -29,13 +29,14 @@ import { passes } from './exec/evaluate.ts';
 import { ISOLATION_LABELS } from './isolation.ts';
 import { emptyTable, forget, holds, release, releaseAll, request } from './locks/lockTable.ts';
 import type { LockMode, LockTableState } from './locks/lockTable.ts';
-import { baseTableOf, parseStatement, walkExpr } from './parser/index.ts';
 import type { Expr } from './parser/index.ts';
 import { exprToSql } from './planner/index.ts';
 import { parseCellKey } from './recovery/engineLog.ts';
 import type { EngineLog } from './recovery/engineLog.ts';
 import { databaseOfLog, engineLogKit, openEngineLog } from './recovery/engineLogOps.ts';
 import { runQuery } from './runQuery.ts';
+import { opaque, plural, targetOf } from './sessionsTarget.ts';
+import { runVersionedSessions } from './sessionVersions.ts';
 import { controlKindOf, isolationLevelOf } from './transactionControl.ts';
 import type { IsolationLevel } from './transactionControl.ts';
 import type { Database, EngineOptions, Row, RunResult } from './types.ts';
@@ -73,12 +74,31 @@ export interface SessionsChoice {
   force: boolean;
   /** The level a transaction runs at unless its own `BEGIN ISOLATION LEVEL …` says otherwise. */
   isolation?: IsolationLevel;
+  /**
+   * Rows as versions and snapshots instead of read locks (plan.md §29.5 N2, `sessionVersions.ts`): a reader takes no
+   * lock, an update writes a new version on the heap, and there is no log. Off: N1's locks on the engine log.
+   */
+  versions?: boolean;
+}
+
+/** One version on a versioned heap, for the dialog to draw (plan.md §29.5 N2). */
+export interface HeapVersion {
+  table: string;
+  slot: number;
+  page: number;
+  row: Row;
+  xmin: number;
+  xmax: number | null;
+  /** `live`: its row's newest version. `dead`: no snapshot will see it again, so `VACUUM` can take it. `old`: replaced or deleted, but a snapshot still open may see it. `aborted`: made by a transaction that rolled back. */
+  state: 'live' | 'old' | 'dead' | 'aborted';
 }
 
 export interface SessionsResult {
   records: SessionRecord[];
-  /** The log every step left, shared by both sessions. */
-  log: EngineLog;
+  /** The log every step left, shared by both sessions. Absent under versions, which keep no log. */
+  log?: EngineLog;
+  /** Under versions: every version on the heap of each table a write has touched, in slot order. */
+  heap?: HeapVersion[];
   /** What the shared database holds now, uncommitted changes included. */
   database: Database;
   locks: LockTableState;
@@ -110,29 +130,9 @@ interface Predicate {
   text: string;
 }
 
-/** The table a statement reads or changes and what it filters on — `schedule.ts`'s `targetOf`, to lock the same rows. */
-function targetOf(sql: string): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined; lock?: 'update' | 'share' } | null {
-  const parsed = parseStatement(sql);
-  if (!parsed.ok) return null;
-  const ast = parsed.ast;
-  if (ast.kind === 'select') return { table: baseTableOf(ast.from), kind: 'select', where: ast.where, ...(ast.lock ? { lock: ast.lock.mode } : {}) };
-  if (ast.kind === 'insert') return { table: baseTableOf(ast.into), kind: 'insert', where: undefined };
-  if (ast.kind === 'update') return { table: baseTableOf(ast.table), kind: 'update', where: ast.where };
-  if (ast.kind === 'delete') return { table: baseTableOf(ast.from), kind: 'delete', where: ast.where };
-  return null;
-}
-
-/** True when `where` holds a subquery, which has no value until it has run: treated as matching every row. */
-function opaque(where: Expr | undefined): boolean {
-  let found = false;
-  if (where) walkExpr(where, (e) => { if ((e.kind === 'in' && e.subquery) || e.kind === 'exists') found = true; });
-  return found;
-}
-
-const plural = (n: number, word: string) => `${String(n)} ${word}${n === 1 ? '' : 's'}`;
-
 /** Replays `script` — both sessions' steps, in the order they ran — on `db`, under one engine log. Pure. */
 export function runSessions(script: readonly SessionStep[], db: Database, options: EngineOptions, choice: SessionsChoice): SessionsResult {
+  if (choice.versions) return runVersionedSessions(script, db, options, choice.isolation ?? 'repeatable-read');
   const defaultIsolation = choice.isolation ?? 'repeatable-read';
   let log = openEngineLog(db, options, { steal: choice.steal, force: choice.force });
   let database = databaseOfLog(log);

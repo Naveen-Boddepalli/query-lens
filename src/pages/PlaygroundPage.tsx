@@ -28,9 +28,8 @@ import { ReportStepLink } from '../ui/ReportStepLink.tsx';
 import type { Moment } from '../ui/stepReport.ts';
 import { PipelineTracker } from '../ui/PipelineTracker.tsx';
 import type { Durability } from '../ui/DurabilityDialog.tsx';
-import { readSessionsParam, sessionsQuery, DEFAULT_SESSIONS_LEVEL } from '../ui/sessionsLink.ts';
-import type { SessionStep } from '../engine/sessions.ts';
-import type { IsolationLevel } from '../engine/transactionControl.ts';
+import { readSessionsParam, sessionsQuery, NO_SESSIONS } from '../ui/sessionsLink.ts';
+import type { SessionsLink } from '../ui/sessionsLink.ts';
 import { PlaybackControls } from '../ui/PlaybackControls.tsx';
 import { SqlEditor } from '../ui/SqlEditor.tsx';
 import { DataEditor } from '../ui/DataEditor.tsx';
@@ -190,8 +189,7 @@ export function PlaygroundPage() {
   // Two sessions (plan.md §29.5 N1): the script is the whole state, kept here so the link carries it and the dialog
   // reopens where it was. Off until opened (rule 10).
   const [sessionsOpen, setSessionsOpen] = useState(SESSIONS_INITIAL !== null && SESSIONS_INITIAL.script.length > 0);
-  const [sessionScript, setSessionScript] = useState<SessionStep[]>(SESSIONS_INITIAL?.script ?? []);
-  const [sessionLevel, setSessionLevel] = useState<IsolationLevel>(SESSIONS_INITIAL?.level ?? DEFAULT_SESSIONS_LEVEL);
+  const [sessions, setSessions] = useState<SessionsLink>(SESSIONS_INITIAL ?? NO_SESSIONS);
   const [editingData, setEditingData] = useState(false);
   // The tables whose rows differ from the preset's seed (plan.md §27.5 S2) — by an edit, a write statement or a link.
   // A link carries exactly these; a single-table preset only ever has its one table here.
@@ -382,7 +380,7 @@ export function PlaygroundPage() {
   // `encodeShareState` so a copied link still opens the presenter.
   // `detail` (plan.md §27.5 L2) is one too: how the moment is told, not which moment it is.
   useAddressBarQuery(
-    [shareQuery, sessionsQuery({ script: sessionScript, level: sessionLevel }), presenting ? 'present=1' : '', detail === 'standard' ? '' : `detail=${detail}`]
+    [shareQuery, sessionsQuery(sessions), presenting ? 'present=1' : '', detail === 'standard' ? '' : `detail=${detail}`]
       .filter(Boolean)
       .join('&'),
   );
@@ -767,7 +765,7 @@ export function PlaygroundPage() {
               {durability?.log.session && <span className="ml-1 font-mono text-ink-dim">· {durability.log.session} open</span>}
             </button>
             <button type="button" onClick={() => { setSessionsOpen(true); }} className={btnSecondary}>
-              Two sessions{sessionScript.length > 0 ? ` (${String(sessionScript.length)})` : ''}
+              Two sessions{sessions.script.length > 0 ? ` (${String(sessions.script.length)})` : ''}
             </button>
             <label className="ml-auto flex items-center gap-2 text-label text-ink-dim">
               Eviction
@@ -1050,12 +1048,8 @@ export function PlaygroundPage() {
           <SessionsDialog
             db={db}
             options={options}
-            script={sessionScript}
-            level={sessionLevel}
-            onChange={(script, level) => {
-              setSessionScript(script);
-              setSessionLevel(level);
-            }}
+            link={sessions}
+            onChange={setSessions}
             onShowRun={(runSql, run, who) => {
               // One step's run, in the Playground's own stages. Its rows are the session's, not the Playground's,
               // and the editor keeps its own query — so say whose run this is.

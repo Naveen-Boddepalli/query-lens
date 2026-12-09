@@ -11,6 +11,18 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Versions on the engine's heap** (plan.md §29.5 N2). The *Two sessions* dialog's new *Kept as: Versions* (`ab.v=1`)
+  runs both sessions PostgreSQL's way on the engine itself: each row version carries an `xmin`/`xmax` header in a
+  fixed slot of a heap page; an `UPDATE` stamps the old version and writes the new one into the next slot (a new page
+  when the heap is full), with an entry in every index; a scan reads and skips each version its snapshot cannot see,
+  saying why, and an index lookup that lands on one still pays for the heap page — so dead versions cost real reads in
+  the executor's buffer pool, where the schedules page still prices them with a reference string. Readers take no
+  locks; writers wait for each other, first committer wins at `REPEATABLE READ`, and `SERIALIZABLE` checks its reads
+  at `COMMIT`. A `UNIQUE` check reads each entry's version and waits for another session adding the same key.
+  `ROLLBACK` undoes nothing; `VACUUM` (or `VACUUM t`) takes away what no open snapshot sees. The dialog lists every
+  version a write touched and counts the dead. `/tools/schedule`'s versions are the oracle and agree on every
+  two-transaction Hermitage schedule at every level and on 900 fuzzed scripts. A unique index on a versioned table
+  no longer stops at its first entry, and index-only scans are not used there (there is no visibility map).
 - **Two sessions in the Playground** (plan.md §29.5 N1). A *Two sessions* button opens two SQL boxes, *A* and *B*, on
   one copy of the Playground's database, one buffer pool and the engine's log, with the engine's lock table deciding:
   a statement that needs a row the other session holds waits, whole, drawn as an arrow to the session holding it, and

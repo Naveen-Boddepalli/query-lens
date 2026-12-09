@@ -38,6 +38,7 @@ import {
   reorderJoinsIfCheaper,
 } from './planner/index.ts';
 import type { CompoundMember, Plan } from './planner/index.ts';
+import { VersionWriter, nextRowOf } from './exec/versions.ts';
 import { buildHeap, createBufferPool, PoolExhausted } from './storage/index.ts';
 import type { LogRefusal, StatementLog } from './recovery/engineLog.ts';
 import type { LoggedRun } from './recovery/engineLogOps.ts';
@@ -66,7 +67,7 @@ import { hasDerived, resolveDerived } from './derived.ts';
 import type { DerivedNote } from './derived.ts';
 import { createTracer } from './trace.ts';
 import { DEFAULT_ENGINE_OPTIONS } from './types.ts';
-import type { Database, EngineOptions, QueryError, Row, RunResult, StepEventBody, Table } from './types.ts';
+import type { Database, EngineOptions, QueryError, Row, RunResult, StepEventBody, Table, VersionedHeap } from './types.ts';
 
 /** The error a rejected `INSERT` or `UPDATE` reports: which key is taken, by which row, and that nothing changed. */
 function uniqueError(violation: UniqueViolation, heap: Heap, span: { from: number; to: number }): QueryError {
@@ -302,6 +303,18 @@ export function runQuery(
     };
   }
 
+  // VACUUM (plan.md §29.5 N2) has versions to take away only where there are versions: the Two sessions dialog.
+  if (/^\s*VACUUM\b/i.test(sql)) {
+    return {
+      events: drain(),
+      rows: [],
+      error: {
+        message: '`VACUUM` runs in the Playground’s Two sessions dialog, kept as Versions: one session overwrites its rows in place and leaves no old version to take away.',
+        hint: 'Open Two sessions, choose Kept as: Versions, and run VACUUM in either box.',
+      },
+    };
+  }
+
   const parsed = parseStatement(sql);
   if (!parsed.ok) {
     return { events: drain(), rows: [], error: parsed.error };
@@ -424,12 +437,28 @@ export function runQuery(
     }
   }
   // Laid out as the stored table: an alias reads that table's own pages (plan.md §27.5 S7).
-  const heap = logged ? logged.heap() : buildHeap(storedTable(table, db), options.rowsPerPage);
-  const trees = buildIndexes(heap, indexSpecsOf(table), undefined, logged?.firstIndexPage(), options.indexBuild, table.clusteredKey);
+  const heap = logged ? logged.heap() : buildHeap(storedTable(table, db), options.rowsPerPage, 0, db.snapshot);
+  // A write to a table kept as versions (plan.md §29.5 N2) adds and stamps versions. When the heap runs out it grows
+  // onto new pages right after its last one — as many as the table's rows could need — so a new page keeps the number
+  // the next statement's heap gives it, and this statement's index pages start past them.
+  const versionedWrite = !logged && heap.snapshot !== undefined && (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete');
+  const newPages = versionedWrite ? Math.ceil(table.rows.length / options.rowsPerPage) + 1 : 0;
+  const heapRoom = heap.pages.length + newPages;
+  const trees = buildIndexes(heap, indexSpecsOf(table), undefined, logged?.firstIndexPage() ?? heapRoom, options.indexBuild, table.clusteredKey);
   const locks = createLockManager(emit);
+  const writer = versionedWrite
+    ? new VersionWriter(heap, heap.snapshot!, options.rowsPerPage, nextRowOf(storedTable(table, db).versions ?? []))
+    : undefined;
+  const vers = writer ? { versions: writer } : {};
+  /** What a versioned write leaves: the rows its transaction now sees, and the whole heap. */
+  const versionedRows = (fallback: Row[]): { rows: Row[]; versioned?: VersionedHeap } => {
+    if (!writer) return { rows: fallback };
+    const versioned = writer.result(heap.snapshot!);
+    return { rows: versioned.rows, versioned };
+  };
   /** A write's pool: on a logged write, the log's own, warm, over every heap page the log has and this table's index. */
   const writePool = (pageCount: number) => {
-    if (!logged) return poolFor(pageCount);
+    if (!logged) return poolFor(Math.max(pageCount, heapRoom));
     const count = Math.max(logged.firstIndexPage(), ...Object.values(trees).map((t) => t.nextPageId));
     const pool = createBufferPool(count, options, emit, hooks.rehearsedReferences, 'query', logged.machine.attachment());
     logged.bind(pool);
@@ -450,7 +479,7 @@ export function runQuery(
 
     let inserted: Row;
     try {
-      inserted = executeInsert(row, { emit, pool, locks, heap, trees, table, options, ...log }).row;
+      inserted = executeInsert(row, { emit, pool, locks, heap, trees, table, options, ...log, ...vers }).row;
     } catch (e) {
       if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);
       if (e instanceof UniqueViolation) {
@@ -461,7 +490,7 @@ export function runQuery(
       throw e;
     }
     hooks.afterWrite?.(trees);
-    const rows = [...table.rows, inserted];
+    const { rows, versioned } = versionedRows([...table.rows, inserted]);
     const left = leave('insert', rows);
 
     emit(
@@ -477,6 +506,7 @@ export function runQuery(
       events: drain(),
       rows: [inserted],
       write: { kind: 'insert', table: table.name, insertedCount: 1, rows },
+      ...(versioned ? { versioned } : {}),
       ...(left.engineLog ? { engineLog: left.engineLog } : {}),
     };
   }
@@ -493,14 +523,14 @@ export function runQuery(
 
     let deleted: Row[];
     try {
-      deleted = executeDelete(plan, { emit, pool, locks, heap, trees, table, options, ...log }).deleted;
+      deleted = executeDelete(plan, { emit, pool, locks, heap, trees, table, options, ...log, ...vers }).deleted;
     } catch (e) {
       if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);
       throw e;
     }
     hooks.afterWrite?.(trees);
     const removed = new Set(deleted);
-    const rows = table.rows.filter((r) => !removed.has(r));
+    const { rows, versioned } = versionedRows(table.rows.filter((r) => !removed.has(r)));
     const left = leave('delete', rows);
 
     emit(
@@ -516,6 +546,7 @@ export function runQuery(
       events: drain(),
       rows: deleted,
       write: { kind: 'delete', table: table.name, deletedCount: deleted.length, rows },
+      ...(versioned ? { versioned } : {}),
       ...(left.engineLog ? { engineLog: left.engineLog } : {}),
     };
   }
@@ -532,7 +563,7 @@ export function runQuery(
 
     let changed: ReturnType<typeof executeUpdate>;
     try {
-      changed = executeUpdate(plan, updateAst.set.assignments, { emit, pool, locks, heap, trees, table, options, ...log });
+      changed = executeUpdate(plan, updateAst.set.assignments, { emit, pool, locks, heap, trees, table, options, ...log, ...vers });
     } catch (e) {
       if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);
       if (e instanceof UniqueViolation) {
@@ -545,7 +576,7 @@ export function runQuery(
     const { before, after } = changed;
     hooks.afterWrite?.(trees);
     const replacements = new Map(before.map((row, i) => [row, after[i]!]));
-    const rows = table.rows.map((r) => replacements.get(r) ?? r);
+    const { rows, versioned } = versionedRows(table.rows.map((r) => replacements.get(r) ?? r));
     const left = leave('update', rows);
 
     emit(
@@ -559,6 +590,7 @@ export function runQuery(
       events: drain(),
       rows: after,
       write: { kind: 'update', table: table.name, updatedCount: after.length, rows },
+      ...(versioned ? { versioned } : {}),
       ...(left.engineLog ? { engineLog: left.engineLog } : {}),
     };
   }
@@ -612,7 +644,7 @@ export function runQuery(
     const store = storedTable(joinTables[name]!, db);
     let jHeap = heapsByStore.get(store.name);
     if (!jHeap) {
-      jHeap = buildHeap(store, options.rowsPerPage, pageBase);
+      jHeap = buildHeap(store, options.rowsPerPage, pageBase, db.snapshot);
       heapsByStore.set(store.name, jHeap);
       pageBase += jHeap.pages.length;
     }
@@ -836,7 +868,7 @@ function runCompound(
   const place = (scopedTable: Table): void => {
     const t = storedTable(scopedTable, db);
     if (placed.has(t.name)) return;
-    const heap = buildHeap(t, options.rowsPerPage, pageBase);
+    const heap = buildHeap(t, options.rowsPerPage, pageBase, db.snapshot);
     const heapEnd = pageBase + heap.pages.length;
     const trees = buildIndexes(heap, indexSpecsOf(t), undefined, heapEnd, options.indexBuild, t.clusteredKey);
     pageBase = Math.max(heapEnd, ...Object.values(trees).map((tree) => tree.nextPageId));

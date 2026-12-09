@@ -1,7 +1,7 @@
 /**
  * The Playground's two sessions in a link (plan.md §29.5 N1, rule 12): the script — every step of *A* and *B*, in the
  * order it ran — is the whole state, so `ab` carries it and opening the link replays it. `ab.level` is the default
- * isolation level, absent for `REPEATABLE READ`. Types only from the engine: this ships with the Playground, the
+ * isolation level, absent for `REPEATABLE READ`; `ab.v=1` runs them on versions (plan.md §29.5 N2), absent for locks. Types only from the engine: this ships with the Playground, the
  * engine's `runSessions` with the lazy dialog. `startersFor` is the boxes' first text.
  *
  * `ab` is a JSON array of `[session, sql]` pairs, URL-encoded: `ab=[["A","BEGIN"],["B","SELECT 1"]]`.
@@ -26,7 +26,11 @@ const LEVEL_CODES: Record<IsolationLevel, string> = {
 export interface SessionsLink {
   script: SessionStep[];
   level: IsolationLevel;
+  /** On versions, PostgreSQL's way (plan.md §29.5 N2), rather than on locks alone. */
+  versions: boolean;
 }
+
+export const NO_SESSIONS: SessionsLink = { script: [], level: DEFAULT_SESSIONS_LEVEL, versions: false };
 
 const isSession = (v: unknown): v is SessionName => v === 'A' || v === 'B';
 
@@ -51,15 +55,16 @@ export function readSessionsParam(search: string): SessionsLink | null {
   }
   const code = params.get('ab.level');
   const level = (Object.entries(LEVEL_CODES).find(([, c]) => c === code)?.[0] as IsolationLevel | undefined) ?? DEFAULT_SESSIONS_LEVEL;
-  return { script, level };
+  return { script, level, versions: params.get('ab.v') === '1' };
 }
 
-/** `ab=…[&ab.level=…]` for a script, or '' for an empty one — so a Playground with one session keeps its old links. */
+/** `ab=…[&ab.level=…][&ab.v=1]` for a script, or '' for an empty one — so a Playground with one session keeps its old links. */
 export function sessionsQuery(link: SessionsLink): string {
   if (link.script.length === 0) return '';
   const pairs = link.script.slice(0, MAX_SESSION_STEPS).map((s) => [s.session, s.sql]);
   const parts = [`ab=${encodeURIComponent(JSON.stringify(pairs))}`];
   if (link.level !== DEFAULT_SESSIONS_LEVEL) parts.push(`ab.level=${LEVEL_CODES[link.level]}`);
+  if (link.versions) parts.push('ab.v=1');
   return parts.join('&');
 }
 

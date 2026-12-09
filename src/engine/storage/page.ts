@@ -4,7 +4,7 @@
  * realistic one you cannot. The disclaimer banner covers the difference.
  */
 
-import type { Row, Table } from '../types.ts';
+import type { Row, Snapshot, Table, TupleHeader } from '../types.ts';
 import { compareValues } from '../value.ts';
 
 function compareRows(a: Row, b: Row, columns: readonly string[]): number {
@@ -24,6 +24,8 @@ export interface Page {
    * its slot empty. Absent on the engine's ordinary heap, where a row's slot is its place in `rows`.
    */
   rids?: number[];
+  /** Each row's version header, parallel to `rows`, on a versioned table's heap (plan.md §29.5 N2). */
+  versions?: TupleHeader[];
 }
 
 export interface Heap {
@@ -31,9 +33,12 @@ export interface Heap {
   pages: Page[];
   /** Row index (into the table) of the first row on each page. */
   firstRowIndex: number[];
+  /** On a versioned table (plan.md §29.5 N2): the reading statement's snapshot, which decides each version's fate. */
+  snapshot?: Snapshot;
 }
 
-export function buildHeap(table: Table, rowsPerPage: number, firstPageId = 0): Heap {
+export function buildHeap(table: Table, rowsPerPage: number, firstPageId = 0, snapshot?: Snapshot): Heap {
+  if (table.slots) return slottedHeap(table, table.slots, rowsPerPage, firstPageId, snapshot);
   const pages: Page[] = [];
   const firstRowIndex: number[] = [];
 
@@ -58,6 +63,32 @@ export function buildHeap(table: Table, rowsPerPage: number, firstPageId = 0): H
   }
 
   return { table: table.name, pages, firstRowIndex };
+}
+
+/**
+ * A heap whose rows keep fixed slots (plan.md §29.5 N2): slot `s` on page `⌊s / rowsPerPage⌋`, an empty slot left
+ * empty. A versioned table is laid out this way, every version where it was written, each with its header.
+ */
+function slottedHeap(table: Table, slots: readonly number[], rowsPerPage: number, firstPageId: number, snapshot?: Snapshot): Heap {
+  const count = Math.max(1, ...slots.map((s) => Math.floor(s / rowsPerPage) + 1));
+  const pages: Page[] = Array.from({ length: count }, (_, i) => ({
+    pageId: firstPageId + i,
+    table: table.name,
+    rows: [],
+    rids: [],
+    ...(table.versions ? { versions: [] } : {}),
+  }));
+  const firstRowIndex: number[] = pages.map(() => 0);
+  const order = slots.map((slot, i) => ({ slot, i })).sort((a, b) => a.slot - b.slot);
+  for (const { slot, i } of order) {
+    const at = Math.floor(slot / rowsPerPage);
+    const page = pages[at]!;
+    if (page.rows.length === 0) firstRowIndex[at] = i;
+    page.rows.push(table.rows[i]!);
+    page.rids!.push(slot);
+    if (table.versions) page.versions!.push(table.versions[i]!);
+  }
+  return { table: table.name, pages, firstRowIndex, ...(snapshot && table.versions ? { snapshot } : {}) };
 }
 
 /** Which page holds the row at `rowIndex`. */

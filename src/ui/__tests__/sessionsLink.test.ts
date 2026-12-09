@@ -12,21 +12,29 @@ const script: SessionStep[] = [
 
 describe('sessionsLink', () => {
   it('round-trips a script at the default level, with no ab.level', () => {
-    const q = sessionsQuery({ script, level: DEFAULT_SESSIONS_LEVEL });
+    const q = sessionsQuery({ script, level: DEFAULT_SESSIONS_LEVEL, versions: false });
     expect(q).not.toContain('ab.level');
-    expect(readSessionsParam(`?${q}`)).toEqual({ script, level: DEFAULT_SESSIONS_LEVEL });
+    expect(q).not.toContain('ab.v');
+    expect(readSessionsParam(`?${q}`)).toEqual({ script, level: DEFAULT_SESSIONS_LEVEL, versions: false });
   });
 
   it('round-trips every other level', () => {
     for (const level of ['read-uncommitted', 'read-committed', 'serializable'] as const) {
-      const q = sessionsQuery({ script, level });
+      const q = sessionsQuery({ script, level, versions: false });
       expect(q).toContain('ab.level=');
-      expect(readSessionsParam(`?${q}&t=shop`)).toEqual({ script, level });
+      expect(readSessionsParam(`?${q}&t=shop`)).toEqual({ script, level, versions: false });
     }
   });
 
+  it('round-trips versions as ab.v=1, and reads anything else as locks (plan.md §29.5 N2)', () => {
+    const q = sessionsQuery({ script, level: 'read-committed', versions: true });
+    expect(q).toContain('ab.v=1');
+    expect(readSessionsParam(`?${q}`)).toEqual({ script, level: 'read-committed', versions: true });
+    expect(readSessionsParam(`?${q.replace('ab.v=1', 'ab.v=yes')}`)?.versions).toBe(false);
+  });
+
   it('writes nothing for an empty script, so a one-session link is unchanged', () => {
-    expect(sessionsQuery({ script: [], level: 'serializable' })).toBe('');
+    expect(sessionsQuery({ script: [], level: 'serializable', versions: true })).toBe('');
   });
 
   it('reads no ab as null, and anything malformed as null, without throwing', () => {
@@ -42,7 +50,7 @@ describe('sessionsLink', () => {
 
   it('cuts a long script at the most a link holds', () => {
     const long = Array.from({ length: MAX_SESSION_STEPS + 5 }, (_, i): SessionStep => ({ session: i % 2 ? 'B' : 'A', sql: 'SELECT 1' }));
-    expect(readSessionsParam(`?${sessionsQuery({ script: long, level: DEFAULT_SESSIONS_LEVEL })}`)?.script).toHaveLength(MAX_SESSION_STEPS);
+    expect(readSessionsParam(`?${sessionsQuery({ script: long, level: DEFAULT_SESSIONS_LEVEL, versions: false })}`)?.script).toHaveLength(MAX_SESSION_STEPS);
   });
 });
 

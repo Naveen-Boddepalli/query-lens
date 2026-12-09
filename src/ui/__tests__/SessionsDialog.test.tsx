@@ -3,25 +3,30 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { DATASETS } from '../../engine/datasets.ts';
 import type { SessionStep } from '../../engine/sessions.ts';
-import type { IsolationLevel } from '../../engine/transactionControl.ts';
 import { DEFAULT_ENGINE_OPTIONS } from '../../engine/types.ts';
 import type { Database, RunResult } from '../../engine/types.ts';
 import { SessionsDialog } from '../SessionsDialog.tsx';
+import type { SessionsLink } from '../sessionsLink.ts';
 
 /** The Playground holds the script; this holds it the same way, so a click replays the whole of it. */
-function Harness({ db, initial = [], onShowRun = vi.fn() }: { db: Database; initial?: SessionStep[]; onShowRun?: (sql: string, run: RunResult, who: string) => void }) {
-  const [script, setScript] = useState<SessionStep[]>(initial);
-  const [level, setLevel] = useState<IsolationLevel>('repeatable-read');
+function Harness({
+  db,
+  initial = [],
+  versions = false,
+  onShowRun = vi.fn(),
+}: {
+  db: Database;
+  initial?: SessionStep[];
+  versions?: boolean;
+  onShowRun?: (sql: string, run: RunResult, who: string) => void;
+}) {
+  const [link, setLink] = useState<SessionsLink>({ script: initial, level: 'repeatable-read', versions });
   return (
     <SessionsDialog
       db={db}
       options={DEFAULT_ENGINE_OPTIONS}
-      script={script}
-      level={level}
-      onChange={(s, l) => {
-        setScript(s);
-        setLevel(l);
-      }}
+      link={link}
+      onChange={setLink}
       onShowRun={onShowRun}
       onClose={vi.fn()}
     />
@@ -105,10 +110,31 @@ describe('SessionsDialog', () => {
 
   it('clears the script, and changes level for every step', () => {
     render(<Harness db={DATASETS.shop.make()} initial={[{ session: 'A', sql: 'BEGIN' }]} />);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'serializable' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Isolation' }), { target: { value: 'serializable' } });
     expect(status('A')).toBe('T1 open at SERIALIZABLE');
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     expect(steps()).toHaveLength(0);
     expect(status('A')).toBe('no transaction open');
+  });
+
+  it('on versions, B reads the old version without waiting, the heap lists both, and VACUUM takes the dead one', () => {
+    const A = (sql: string): SessionStep => ({ session: 'A', sql });
+    render(<Harness db={DATASETS.accounts.make()} initial={[A('BEGIN'), A('UPDATE accounts_heap SET balance = 1 WHERE id = 2')]} />);
+    // On locks there is no heap list; switching keeps the script and replays it on versions.
+    expect(screen.queryByRole('region', { name: 'Heap versions' })).toBeNull();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Kept as' }), { target: { value: 'versions' } });
+    const heap = screen.getByRole('region', { name: 'Heap versions' });
+    expect([...heap.querySelectorAll('tr[data-state]')].map((tr) => tr.getAttribute('data-state'))).toEqual(['old', 'live']);
+
+    fireEvent.change(screen.getByLabelText('Session B SQL'), { target: { value: 'SELECT balance FROM accounts_heap WHERE id = 2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run in B' }));
+    expect(steps().at(-1)).toHaveAttribute('data-phase', 'ran');
+    expect(status('B')).toBe('no transaction open');
+
+    fireEvent.click(screen.getByRole('button', { name: 'COMMIT in A' }));
+    expect(screen.getByTestId('heap-dead')).toHaveTextContent('1 dead version');
+    fireEvent.click(screen.getByRole('button', { name: 'VACUUM in B' }));
+    expect(screen.getByTestId('heap-dead')).toHaveTextContent('no dead version');
+    expect([...heap.querySelectorAll('tr[data-state]')].map((tr) => tr.getAttribute('data-state'))).toEqual(['live']);
   });
 });

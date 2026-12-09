@@ -9,6 +9,7 @@
  */
 
 import type { StatementLog } from '../recovery/engineLog.ts';
+import type { VersionWriter } from './versions.ts';
 import type { Emit } from '../trace.ts';
 import type { EngineOptions, Row, SqlValue, Table } from '../types.ts';
 import type { Expr } from '../parser/index.ts';
@@ -20,6 +21,9 @@ import type { LockManager } from '../locks/index.ts';
 import type { BPlusTree, RowPointer } from '../index/index.ts';
 import { columnsOfIndex, emitIndexLookup, emitRangeStart, nextInRange, pageCountFor, resolveClustered } from '../index/index.ts';
 import { compare, equalityKeyOf, evaluateValue, passes } from './evaluate.ts';
+import { hiddenBecause, sees, txnName } from '../mvcc.ts';
+import type { Page } from '../storage/page.ts';
+import type { TupleHeader } from '../types.ts';
 import { externalMergeSort } from './sort.ts';
 
 export interface Operator {
@@ -33,6 +37,8 @@ export interface ExecContext {
   emit: Emit;
   /** A logged write's hold on the write-ahead log (plan.md §28.5 I2): each row it changes is logged before it is made. */
   log?: StatementLog;
+  /** A write to a table kept as versions (plan.md §29.5 N2): it stamps and adds versions instead of changing rows. */
+  versions?: VersionWriter;
   pool: BufferPool;
   locks: LockManager;
   /** The `FROM` table — or a `Join`'s left side, when the plan has one. */
@@ -111,6 +117,7 @@ function seqScan(plan: Extract<Plan, { op: 'SeqScan' }>, ctx: ExecContext): Oper
   let pinnedFrame: number | null = null;
   let lockedPage: number | null = null;
   let skipped = 0;
+  let returned = 0;
   // The scan's own claim on the pool (plan.md §25.4 F7). Made on the first `open` and kept across a nested-loop join's
   // rescans, as PostgreSQL keeps its strategy across a rescan, so every pass reuses the same few frames.
   let ring: ScanRing | undefined;
@@ -170,11 +177,20 @@ function seqScan(plan: Extract<Plan, { op: 'SeqScan' }>, ctx: ExecContext): Oper
         }
         rowIndex += 1;
 
+        // A version this statement's snapshot cannot see is still on the page, and the scan reads it to find out
+        // (plan.md §29.5 N2): its cost is the page it takes up.
+        const hidden = hiddenVersion(ctx.heap, page, rowIndex - 1);
+        if (hidden) {
+          ctx.emit(`SeqScan reads ${hidden.where} and skips it: ${hidden.why}.`, { stage: 'execute', op: 'SeqScan', rowsProduced: returned, table: plan.table });
+          continue;
+        }
+
         if (!passes(plan.filter, row)) {
           skipped += 1;
           continue;
         }
 
+        returned += 1;
         produced(
           `SeqScan returns a row from page ${page.pageId}${
             skipped > 0 ? ` (${skipped} row${skipped === 1 ? '' : 's'} rejected so far)` : ''
@@ -235,6 +251,41 @@ export function rowAt(ctx: ExecContext, pointer: RowPointer, heap: Heap = ctx.he
   return page?.rows[pointer.slot] ?? null;
 }
 
+/** The version header of the row at `pointer`, on a versioned table's heap (plan.md §29.5 N2). */
+export function headerAt(heap: Heap, pointer: RowPointer): TupleHeader | undefined {
+  return heap.pages.find((p) => p.pageId === pointer.pageId)?.versions?.[pointer.slot];
+}
+
+/** A version on `page` the heap's snapshot does not see: where it is and why, in words — or null when it is seen. */
+export function hiddenVersion(heap: Heap, page: Page, at: number): { where: string; why: string } | null {
+  const header = page.versions?.[at];
+  if (!header || !heap.snapshot || sees(header, heap.snapshot)) return null;
+  const slot = page.rids?.[at] ?? at;
+  return {
+    where: `the version in slot ${String(slot)} of page ${String(page.pageId)} (made by ${txnName(header.xmin)}${header.xmax === null ? '' : `, removed by ${txnName(header.xmax)}`})`,
+    why: hiddenBecause(header, heap.snapshot),
+  };
+}
+
+/**
+ * The row an index entry points at, if this statement's snapshot sees it (plan.md §29.5 N2). An index keeps an entry
+ * for every version and knows nothing of who sees which, so the heap page is fetched either way, and a version the
+ * snapshot cannot see is found there and skipped.
+ */
+export function visibleRowAt(ctx: ExecContext, pointer: RowPointer, op: string, heap: Heap = ctx.heap): Row | null {
+  const page = heap.pages.find((p) => p.pageId === pointer.pageId);
+  const hidden = page ? hiddenVersion(heap, page, pointer.slot) : null;
+  if (hidden) {
+    ctx.emit(`The index entry leads to ${hidden.where}, which this snapshot does not see: ${hidden.why}. The heap page was read for nothing, and the entry is skipped.`, {
+      stage: 'execute',
+      op,
+      rowsProduced: 0,
+    });
+    return null;
+  }
+  return rowAt(ctx, pointer, heap);
+}
+
 /**
  * An equality lookup. The index may hold several entries for the value (a
  * non-unique column, plan.md §25.4 B3), so this pulls one row per entry: the
@@ -281,7 +332,7 @@ function indexScan(plan: Extract<Plan, { op: 'IndexScan' }>, ctx: ExecContext): 
         }
         if (!resolved) continue;
 
-        const row = rowAt(ctx, resolved);
+        const row = visibleRowAt(ctx, resolved, 'IndexScan');
         if (!row) continue;
 
         if (!passes(plan.residual, row)) {
@@ -392,7 +443,7 @@ function indexRangeScan(plan: Extract<Plan, { op: 'IndexRangeScan' }>, ctx: Exec
         cursorIndex = found.nextIndex;
 
         fetchHeapPage(ctx, found.pointer);
-        const row = rowAt(ctx, found.pointer);
+        const row = visibleRowAt(ctx, found.pointer, 'IndexRangeScan');
         if (!row) continue;
 
         if (!rangeHolds(row, plan) || !passes(plan.residual, row)) continue;
@@ -1481,7 +1532,7 @@ function indexNestedLoopJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecConte
               // The lookup itself fetched the first entry's heap page; each later one is fetched only if it is needed.
               if (at > 0) fetchHeapPage(ctx, pointer);
               fetched = at + 1;
-              const rightRow = rowAt(ctx, pointer, joinRight.heap);
+              const rightRow = visibleRowAt(ctx, pointer, 'Join', joinRight.heap);
               if (!rightRow) continue;
               if (compare('=', key, rightRow[plan.rightColumn] ?? null) !== true) continue;
               found = residualHolds(plan, row, rightRow);
@@ -1537,7 +1588,7 @@ function indexNestedLoopJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecConte
         cursor += 1;
         // The lookup itself fetched the first match's heap page; each later one is fetched as its row is pulled.
         if (at > 0) fetchHeapPage(ctx, pointer);
-        const rightRow = rowAt(ctx, pointer, joinRight.heap);
+        const rightRow = visibleRowAt(ctx, pointer, 'Join', joinRight.heap);
         if (!rightRow) continue;
         if (compare('=', leftJoinValue(leftRow!, plan.leftTable, plan.leftColumn), rightRow[plan.rightColumn] ?? null) !== true) continue;
 

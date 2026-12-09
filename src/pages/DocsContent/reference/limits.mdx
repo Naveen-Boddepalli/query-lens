@@ -543,6 +543,20 @@ index entries of the rows it touches.
   Playground's stages; the Playground's own rows are not changed. The schedules page below is its oracle: given the
   same script, both make the same steps wait, resume and die in a deadlock, and leave the same rows. A schedule is a list of statements, each tagged with the session that runs it, in an order you choose;
   two sessions, `A` and `B`, share one `accounts` table (up to 40 steps).
+- **On *Versions*** (plan.md §29.5 N2, *Kept as* in the dialog, `ab.v=1` in its link) the two sessions run PostgreSQL's
+  way on the engine's own heap. Every row version has a header — `xmin`, the transaction that made it, and `xmax`,
+  the one that replaced or deleted it — and keeps a fixed slot on a heap page. An `UPDATE` stamps its transaction
+  into the old version's `xmax` and writes the new version into the next free slot, on a new page when the heap is
+  full, and every index gets an entry for it beside the old one's (no HOT updates). A reader takes no lock: a scan
+  **reads** each version on its page and skips one its snapshot cannot see, saying why, and an index entry that leads
+  to such a version still costs its heap page — so dead versions cost what they cost, in the executor's own buffer
+  pool. A `UNIQUE` check reads each entry's version too, and waits for a writer still adding the same key. Writers
+  take row locks; first committer wins at `REPEATABLE READ`, and `SERIALIZABLE` adds the commit-time read check.
+  `ROLLBACK` undoes nothing, and `VACUUM` (all tables, or `VACUUM t`) takes away what no open snapshot can see. The
+  dialog lists every version a write has touched, with its page, slot, `xmin`, `xmax` and state, and counts the
+  dead. Its oracle is the schedules page's own versions: on the same script both make the same steps wait, resume
+  and die, every read returns the same rows, and the tables end the same — on every two-transaction Hermitage
+  schedule at every level and on fuzzed scripts with `VACUUM` among them.
 - **With no locking** a statement sees and changes whatever the table holds, another session's
   uncommitted changes included. `ROLLBACK` is real: each transaction keeps an undo log of the rows it
   changed and puts them back, newest first. The page names what that lets through — a *dirty read* (a
@@ -685,13 +699,17 @@ index entries of the rows it touches.
 - **A row another open transaction has deleted or re-keyed** keeps its old image, still locked, until that
   transaction ends — otherwise a lookup for the old key finds nothing, touches no page, takes no lock, and
   reads a change nobody committed.
-- **Not yet:** the scan that measures the dead versions' cost is a reference string of their pages, not the
-  executor reading them (it does not skip invisible tuples, and the index has no entries for dead versions),
-  and a wait for another session's uncommitted row on a `UNIQUE` key — a duplicate is rejected at once, where a
-  real engine would wait to find out whether the other insert commits. The predicate lock is a *toy*: it
+- **Not yet:** on the schedules page, the scan that measures the dead versions' cost is a reference string of their
+  pages, not the executor reading them — the *Two sessions* dialog on *Versions* has the executor read them — and,
+  under locks, a wait for another session's uncommitted row on a `UNIQUE` key — a duplicate is rejected at once,
+  where a real engine would wait to find out whether the other insert commits. The predicate lock is a *toy*: it
   matches a `WHERE` against the rows a write would add, which is enough for these tables; next-key locks are the
   real thing, and replace it where they are on. An upgrade from S to X is granted to a sole holder ahead of anyone
   queued for X, where InnoDB queues it and may call the pair a deadlock.
+- **Not yet, on *Versions*:** the versions keep no log — they run beside the engine's write-ahead log, not on it,
+  so there is nothing to recover; a slot `VACUUM` empties stays empty, with no free-space map to hand it to the next
+  insert; there is no visibility map, so a versioned table is never read by an index-only scan; and a clustered
+  table is read as loaded, a write to it refused.
 - A statement outside `BEGIN … COMMIT` is its own transaction. A statement that fails changes nothing and
   leaves the transaction open, as MySQL does; PostgreSQL would instead refuse everything until
   `ROLLBACK`. There are no savepoints.

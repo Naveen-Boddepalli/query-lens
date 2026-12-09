@@ -339,18 +339,28 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'limits: not yet',
-    text: "- **Not yet:** the scan that measures the dead versions' cost is a reference string of their pages, not the executor reading them (it does not skip invisible tuples, and the index has no entries for dead versions), and a wait for another session's uncommitted row on a `UNIQUE` key — a duplicate is rejected at once, where a real engine would wait to find out whether the other insert commits. The predicate lock is a *toy*: it matches a `WHERE` against the rows a write would add, which is enough for these tables; next-key locks are the real thing, and replace it where they are on. An upgrade from S to X is granted to a sole holder ahead of anyone queued for X, where InnoDB queues it and may call the pair a deadlock.",
+    text: "- **Not yet:** on the schedules page, the scan that measures the dead versions' cost is a reference string of their pages, not the executor reading them — the *Two sessions* dialog on *Versions* has the executor read them — and, under locks, a wait for another session's uncommitted row on a `UNIQUE` key — a duplicate is rejected at once, where a real engine would wait to find out whether the other insert commits. The predicate lock is a *toy*: it matches a `WHERE` against the rows a write would add, which is enough for these tables; next-key locks are the real thing, and replace it where they are on. An upgrade from S to X is granted to a sole holder ahead of anyone queued for X, where InnoDB queues it and may call the pair a deadlock.",
     claims: [
       {
         phrase: 'a reference string of their pages, not the executor reading them',
-        probes: [holds(() => !/\b(isVisible|visibleTo|skipInvisible)\b/.test(sourceOf('engine/exec/operators.ts')))],
+        probes: [holds(() => /\brunBufferTrace\(/.test(sourceOf('pages/tools/ScheduleToolPage.tsx')))],
       },
       {
         phrase: 'a duplicate is rejected at once',
-        probes: [prose('how the schedule tool’s model answers a duplicate key; N1 makes a second session wait on one in the engine and rewrites this')],
+        probes: [prose('how the schedule tool’s locks answer a duplicate key, held by its own tests; its versions and the dialog’s wait instead')],
       },
       { phrase: 'The predicate lock is a *toy*', probes: [prose('a description of a model beside the engine, with its reason')] },
       { phrase: 'An upgrade from S to X is granted to a sole holder', probes: [prose('a rule of the schedule tool’s lock manager, held by its own tests')] },
+    ],
+  },
+  {
+    where: 'limits: not yet',
+    text: "- **Not yet, on *Versions*:** the versions keep no log — they run beside the engine's write-ahead log, not on it, so there is nothing to recover; a slot `VACUUM` empties stays empty, with no free-space map to hand it to the next insert; there is no visibility map, so a versioned table is never read by an index-only scan; and a clustered table is read as loaded, a write to it refused.",
+    claims: [
+      { phrase: 'the versions keep no log', probes: [holds(() => !/\b(engineLog|EngineLog|StatementLog)\b/.test(sourceOf('engine/sessionVersions.ts')))] },
+      { phrase: 'no free-space map', probes: [absent(/\b(freeSpaceMap|FreeSpaceMap|fsmPage)\b/)] },
+      { phrase: 'there is no visibility map', probes: [absent(/\b(visibilityMap|VisibilityMap|allVisible)\b/)] },
+      { phrase: 'a write to it refused', probes: [holds(() => /clustered table/.test(sourceOf('engine/sessionVersions.ts')))] },
     ],
   },
   {

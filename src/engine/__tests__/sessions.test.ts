@@ -60,7 +60,7 @@ describe('a second session waits on the first (plan.md §29.5 N1)', () => {
     expect(waited.waitingFor).toEqual({ lock: 'the row of customers with id = 1', holder: 'A' });
     expect(rowsOf(r.database, 'customers').find((c) => c.id === 1)?.city).toBe('Rome');
     // Both transactions are in the one log, A's committed first.
-    const commits = r.log.log.filter((rec) => rec.type === 'commit').map((rec) => rec.txn);
+    const commits = r.log!.log.filter((rec) => rec.type === 'commit').map((rec) => rec.txn);
     expect(commits).toEqual(['T1', 'T2']);
   });
 
@@ -116,7 +116,7 @@ describe('deadlocks (plan.md §29.5 N1)', () => {
     const victim = r.records.find((x) => x.phase === 'victim')!;
     expect(victim.session).toBe('B');
     expect(victim.error).toMatch(/^Deadlock: /);
-    expect(r.log.log.some((rec) => rec.type === 'clr')).toBe(true);
+    expect(r.log!.log.some((rec) => rec.type === 'clr')).toBe(true);
     const rows = rowsOf(r.database, 'accounts_heap');
     expect(rows.find((c) => c.id === 1)?.balance).toBe(1);
     expect(rows.find((c) => c.id === 2)?.balance).toBe(1);
