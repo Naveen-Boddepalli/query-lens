@@ -64,6 +64,33 @@ describe('SchemaEditor', () => {
     });
   });
 
+  it('declares a clustered table, adding the key’s UNIQUE index when it is not listed (plan.md §29.5 V2)', () => {
+    const { onApply } = setup();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add table' }));
+    fireEvent.change(screen.getByPlaceholderText('reviews'), { target: { value: 'reviews' } });
+    fireEvent.change(screen.getByPlaceholderText('id, rating, comment'), { target: { value: 'id, rating' } });
+    fireEvent.change(screen.getByLabelText(/Clustered on/), { target: { value: 'id' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add table' }));
+    expect(screen.getByText(/clustered on \(id\) · unique \(id\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Apply/ }));
+    expect(onApply).toHaveBeenCalledWith({
+      tables: {
+        ...DB.tables,
+        reviews: { name: 'reviews', columns: ['id', 'rating'], rows: [], indexes: [{ columns: ['id'], unique: true }], clusteredKey: ['id'] },
+      },
+    });
+  });
+
+  it('refuses a clustering key on a column the table does not have', () => {
+    setup();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add table' }));
+    fireEvent.change(screen.getByPlaceholderText('reviews'), { target: { value: 'reviews' } });
+    fireEvent.change(screen.getByPlaceholderText('id, rating, comment'), { target: { value: 'id, rating' } });
+    fireEvent.change(screen.getByLabelText(/Clustered on/), { target: { value: 'nope' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add table' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('"nope"');
+  });
+
   it('declares an index on the new table when one is picked', () => {
     const { onApply } = setup();
     fireEvent.click(screen.getByRole('button', { name: '+ Add table' }));

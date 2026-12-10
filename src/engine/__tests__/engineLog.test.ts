@@ -476,7 +476,7 @@ describe('transactions in the SQL box (plan.md §28.5 I3)', () => {
     s.run('BEGIN');
     const log = s.log;
     expect(s.run('BEGIN').error?.message).toMatch(/^T1 is already open, and transactions do not nest/);
-    expect(s.run('BEGIN ISOLATION LEVEL SERIALIZABLE').error?.message).toMatch(/^The Playground is one session/);
+    expect(s.run('BEGIN ISOLATION LEVEL SERIALIZABLE').error?.message).toMatch(/^An isolation level is chosen in the Playground’s Two sessions dialog/);
     expect(s.run('SAVEPOINT a').error?.message).toMatch(/no savepoints/);
     expect(s.log).toBe(log);
     s.op({ op: 'crash' });

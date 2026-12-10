@@ -77,7 +77,9 @@ export function buildIndex(
     tree = createTree(maxKeys, firstPageId, true);
     for (const { key, pointer } of entries) insert(tree, key, pointer);
   }
-  if (typeof index !== 'string' && index.unique) tree.unique = true;
+  // On a table kept as versions (plan.md §29.5 N2) a UNIQUE index holds an entry for every version of a row, so a
+  // lookup must read every entry for the key, not stop at the first.
+  if (typeof index !== 'string' && index.unique && !heap.pages.some((p) => p.versions)) tree.unique = true;
   if (clusteredKey && !isClusteringIndex(clusteredKey, columns)) tree.clusteredVia = indexNameOf(clusteredKey);
   return tree;
 }

@@ -1,7 +1,7 @@
 # Project Plan: QueryLens — Interactive Database Internals Visualizer
 
-**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28
-**Last Updated**: 2026-12-04
+**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28 · v5 in progress on `version/v5` — §29; its 5.0 and 5.1 released as **5.0.0** (2026-12-10)
+**Last Updated**: 2026-12-10
 
 ## Executive Summary
 QueryLens is a 100% client-side, interactive database internals visualizer built for educational purposes. It executes real SQL queries inside the browser (zero server), rendering step-by-step visualizations of parsing, query planning, B+Tree index traversal, buffer pool eviction, locking, and execution. Designed specifically for students and educators, QueryLens focuses on pedagogical clarity over enterprise performance.
@@ -3362,6 +3362,268 @@ Costs are against the modules that exist today (paths checked 2026-11-25).
 - **No second Playground session.** Two sessions on one table are `/tools/schedule`'s; I3 is one session.
 - **No savepoints**, and no log shipping to disk — the log lives in the tab.
 - **No real threads, no real network.** I5 and R run scripted schedules in D's and E's pure-function shape.
+- **No Raft membership changes or snapshots, no Paxos, no 3PC, no sloppy quorums.**
+- **No bundled or local LLM, no accounts, no telemetry, no graded submission** — §25.10 unchanged.
+- **No Rust / WASM rewrite.**
+
+## 29. QueryLens v5 — Two Sessions, One Disk
+
+> Added 2026-12-07, after 4.0.0 was released (PR #51, tag `v4.0.0` on `d675fdd`), on the owner's request to plan the
+> next version. This section plans **product v5** as five releases, 5.0–5.4, milestones **M32–M36**, on
+> `version/v5`, cut from `main` at `a557b79`. Item IDs use new letters — **N**, **K**, **V**, **W** — so none collides
+> with §25's A–H, §27's S, T, P, X and L, or §28's I, Q, R and U. Evidence, all in the repository: the course map's
+> *What is missing* column and *The biggest holes* (`src/pages/DocsContent/study/course-map.mdx`),
+> `reference/limits.mdx`'s *Transactions*, *Durability* and *What's out of scope entirely*, and §28.9's open triggers.
+
+### 29.1 Where v4 leaves off
+
+v4 built every item §28 planned except U3 and U4, which are the owner's. The Playground now logs its writes on the
+engine's own pool, takes `BEGIN`/`COMMIT`/`ROLLBACK`, runs bushy plans and correlated subqueries, and replication
+has a tool. Read the *What is missing* column again and v4's phrase, "beside the engine", has mostly gone. Two new
+ones have taken its place: **one session**, and **rebuilt for every statement**.
+
+| Course-map row | What is missing (the map's or `limits.mdx`'s own words) | Kind of gap |
+|---|---|---|
+| Memory management: the buffer pool | "Pin/unpin contention between real concurrent queries" | One session |
+| Index concurrency | "Concurrent queries in the Playground still never contest a latch" | One session |
+| Logging and recovery | "One Playground session, so no concurrency during recovery; index pages are not logged but rebuilt from the heap" | One session; rebuilt per statement |
+| Concurrency-control theory, MVCC | "SSI's refinements: page- and table-level marks, read-only safe snapshots, and refusing the pivot before its commit"; `limits.mdx`: the dead-version scan "is a reference string of their pages, not the executor reading them" | An approximation; beside the engine |
+| Storage: heap files and pages | "Variable-length overflow, free-space maps" | Not modelled |
+| Tree indexes | "Declaring a clustered table in the app: the engine has them, but no preset or editor field sets one" | Built, unreachable |
+| Cost models and join ordering | "Multi-column most-common values (`mcv`) … bushy plans run only under nested loops" | Half built |
+| Joins | "Bushy plans run only when every join is a nested loop" | Half built |
+| Sorting and aggregation | "Parallel and replacement-selection sorts" (I5 built the parallel one) | Half built; the row has drifted |
+| SQL | "Correlated `IN (subquery)`, window functions, recursive CTEs, DDL" | One subquery form left; the rest declined |
+| Filters, tries, vector indexes | "Tries; vector indexes at real dimensionality and scale" | A sub-topic not covered |
+| Storage models and compression | "the sandbox models columnar storage standalone, not wired into `EXPLAIN`/the Playground" | Beside the engine (`ColumnScan` declined 2026-10-05) |
+| Distributed databases | "Sloppy quorums and hinted handoff; Raft's membership changes and snapshots; three-phase commit; Paxos" | Declined in §28.10 |
+
+Four more facts, none of them a feature:
+
+1. **The docs drifted again, past the test U2 built.** `courseMap.test.ts` holds the SQL row and every link, but not
+   prose. *The biggest holes* still says "Replication is not here" (R1 built `/tools/replication`), and
+   `limits.mdx`'s *What's out of scope entirely* still says "no transactions in the Playground (they exist only in
+   Transaction schedules)" (I3 built them). The *Sorting and aggregation* row still lists the parallel sort I5
+   built. Three stale claims since U2's audit: a test that reads only the SQL row is not enough.
+2. **Every index is rebuilt for every statement.** It is why I2 logs no index page (§28.9, declined for v4 with a
+   trigger), why an `INSERT`'s split is never redone by recovery, and why a B+Tree's page count in the Playground is
+   always a fresh bulk load's. The engine has a disk for heap pages since I2, but not for trees.
+3. **The launch has been open since v2.** L4 — the domain (`querylens.org`), the launch post, the npm organisation —
+   was planned in §25 (A5, H3), carried in §27 and §28 (U4), and is still the owner's. Four versions have shipped to
+   a live site that nobody has been told about. Without readers, nothing can trip §28.9's triggers, which are mostly
+   "a course adoption that asks".
+4. **The §9 decision is due 2026-12-31** (U3, §25.6). It is the first verdict on whether stepping through the engine
+   teaches better than reading about it, and v5 deepens the engine again — so v5 should not get far ahead of it.
+
+### 29.2 The thesis
+
+1. **Two sessions.** A transaction is only interesting next to another one. The Playground has one session, so
+   its locks never wait, its latches never contend, its pins never collide, and its recovery never has two losers;
+   all of that lives in `/tools/schedule`, `/tools/latch-crabbing` and `/tools/recovery`, each beside the engine. A
+   second session in the same SQL box, on the same pool and log, is v4's thesis carried one step further: the
+   schedule tool's model becomes the engine's oracle (rule 11), as the four-page log became I2's.
+2. **One disk.** The heap lasts between statements; the indexes do not. Keeping B+Trees on the engine's disk makes
+   inserts split real pages, lets the log record a split, and lets recovery redo one — the textbook lesson
+   §28.9 declined for v4 because it had no index page to log.
+3. **Close what is half built.** Clustered tables nobody can declare, bushy plans that run under one join algorithm,
+   dependencies with no `mcv`, SSI without its refinements, the last subquery form: each is days, each has a
+   published answer or an oracle, and each takes a phrase out of the *missing* column.
+4. **Reach before breadth.** Ship to readers before widening again: the launch and the §9 verdict gate v5's last
+   release, not its first.
+
+So the order is **honest again → two sessions → one disk → exact → reach**, with the learning layer moving with each
+item (U5's rule, kept as §29.6's rule 5).
+
+### 29.3 The filter — §28.3's ten, plus one
+
+§20.1's four, §22.1's fifth, §25.2's Q6–Q8, §27.3's Q9 and §28.3's Q10 apply unchanged. One more, earned by §29.1's
+first fact:
+
+11. **Does a test hold the claim?** Every phrase a docs page uses to say something is missing, or covered, is either
+    held by a test that fails when the code moves under it, or rewritten until it can be. A claim no test can hold
+    (a sentence about pedagogy, say) is fine; a claim about what the engine does is not.
+
+### 29.4 Release plan
+
+| Release | Milestone | Theme | Scope (item IDs, §29.5) | Est. | Gate |
+|---|---|---|---|---|---|
+| **5.0** | **M32** | Honest again | W1, V1, V2 | 1–2 wk | none — start now (V1 needs the owner's yes, §29.9) |
+| **5.1** | **M33** | Two sessions | N0–N4 | 6–8 wk | N0's spike decides N1's shape; N3 is cut if the spike says so |
+| **5.2** | **M34** | One disk | K1–K3 | 4–5 wk | K2 needs K1; K2 reverses an owner decline (§28.9) and needs the owner's yes |
+| **5.3** | **M35** | Exact where it is half built | V3–V7 | 4–5 wk | none; can run beside 5.1 and 5.2 where files do not overlap |
+| **5.4** | **M36** | Reach | W2–W4 | parallel track | W2 on 2026-12-31; W3 is the owner's |
+
+Estimates are ceilings in §25.3's units. v3's twenty items were estimated at 17–23 weeks and built in three days; v4's
+were estimated at 15–20 weeks and built in nine. The risk is still pinned numbers and design (§29.7), not typing —
+and in 5.1 for the first time a change to how the engine runs, not only what it runs.
+
+### 29.5 The item catalogue
+
+Costs are against the modules that exist today (paths checked 2026-12-07).
+
+#### W. Honest again, and reach
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **W1** | 5.0 | **Docs claims, held by a test** — **built, 2026-12-07** (`src/pages/__tests__/docClaims.ts` + `docClaims.test.ts`: 24 places, each kept word for word with a probe per claim — `refused` SQL, `absent` code with comments stripped, `no-route`, `holds`, or `prose` with a reason; `sitePages.ts` shared with `courseMap.test.ts`, whose SQL *missing* checks moved here. Four stale claims, not three: the *Joins* row's "hash join over morsels" was I5's too) | Fix the three stale claims in §29.1 (*The biggest holes*' replication sentence, *What's out of scope entirely*'s Playground transactions and concurrency, the *Sorting* row's parallel sort). Then widen `courseMap.test.ts` into `docClaims.test.ts`: a small registry (`src/pages/__tests__/docClaims.ts`) maps each *missing* or *out of scope* phrase in the course map, *The biggest holes* and `limits.mdx`'s *What's out of scope entirely* to a probe — SQL that must still be refused, a route that must not exist, an engine option that must be absent. A phrase with no probe fails the test unless it is listed as prose. Building something that a page calls missing then fails the test until the page is updated. | 3–4 days |
+| **W2** | 5.4 | **The §9 decision** (carries U3; owner's people) | On 2026-12-31, read §25.6's table with the n that exists and record the verdict and its n in §25.9; inconclusive is a result. Then reread §29.2: a verdict that stepping through the engine does *not* help reopens 5.2 and 5.3 before they start. | — |
+| **W3** | 5.4 | **The launch** (carries U4 and L4; owner's) | The domain (`querylens.org`), the launch post, the npm organisation (then `@querylens/engine`, the CLI and `@querylens/mcp` publish through trusted publishing, already wired), and H6's manual screen-reader pass. | — |
+| **W4** | 5.4 | **A lesson, a challenge and a text view per item; the course map and `limits.mdx` move with each** | As U5: in each item's own commit; `toolCoverage.test.ts` already fails a tool without them, and W1's test now fails a page that lags. | per item |
+
+#### N. Two sessions
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **N0** | 5.1 | **A spike: can a statement pause?** — **done, 2026-12-07** (`scripts/spikes/n0-pause.ts`; statement-level waits chosen, measurements in §29.9; N3 cut) | Today `runQuery` runs a statement to the end in one synchronous call. Two sessions need a statement that stops when it meets a lock another session holds, and resumes when it is released, holding everything it already did. Measure two shapes on the longest preset traces: (a) the executors as generators, with `runQuery` a wrapper that drains one; (b) statement-level waits only — a statement takes all its locks before it writes, or is refused and retried whole. Record speed, bundle cost and what each can show (only (a) can show a latch or a pin contended mid-statement). The spike decides N1's shape and whether N3 is built. No product change. | 3–4 days |
+| **N1** | 5.1 | **A second session in the Playground** — **done, 2026-12-08** (`src/engine/sessions.ts`: `runSessions` replays *A*'s and *B*'s steps as one script on one engine log and the engine's lock table, at row granularity; a statement waits whole, holding the locks it got, and runs again when they are granted; a deadlock rolls the younger back through the log. Its own transaction outside `BEGIN` commits at once. `/tools/schedule` agrees step for step on 300 fuzzed scripts at each level and on 600 interleaved transactions, 23 of them deadlocks. The Playground half: `src/ui/SessionsDialog.tsx`, lazy, behind a *Two sessions* button — two boxes, a wait-for drawing (an arrow per wait, a cycle for a deadlock), a step list with each step's *Trace*, the script in the link as `ab`/`ab.level` (`src/ui/sessionsLink.ts`); the Playground's own rows are not changed. The docs' one-session claims now say what stays missing — nothing waits mid-statement) | Two SQL boxes, *A* and *B*, on one database, one buffer pool and I2/I3's one log; the visitor runs a statement in either, in any order, and the order is part of the link. Each session has its own `BEGIN`/`COMMIT`/`ROLLBACK` and isolation level. The engine's lock manager decides: a conflicting statement **waits**, drawn as waiting on the other session's lock, and runs when that transaction ends; a cycle is a **deadlock**, and the younger transaction is aborted through I3's rollback. **Off by default** (rule 10). Oracle (rule 11): `/tools/schedule`'s model, given the same schedule as a script, gives the same waits, aborts and final rows. | 2–3 wk |
+| **N2** | 5.1 | **Versions on the engine's heap** — **done, 2026-12-09** (`src/engine/sessionVersions.ts`, `exec/versions.ts`: on *Versions* the two sessions keep every row version with an `xmin`/`xmax` header in a fixed heap slot; an update stamps the old one and writes the new one into the next slot, every index getting an entry for it; SeqScan reads and skips what its snapshot cannot see, an index entry to such a version still pays its heap page, a `UNIQUE` check reads each entry's version. `VACUUM` removes what no open snapshot sees; slots stay empty (no free-space map). Runs beside the engine log, not on it. `/tools/schedule`'s versions agree on phases, every read, deadlocks and final rows on every two-transaction Hermitage schedule at every level, 300 free-form scripts with `VACUUM` and 600 interleaved transactions (149 waits, 77 victims, 6 deadlocks); the Hermitage matrix is unchanged. Dialog: *Kept as: Versions*, `ab.v=1`, a heap-versions table and a dead count) | Under `REPEATABLE READ` and `SERIALIZABLE` with versions, an update writes a new version on the engine's heap page and leaves the old one for the snapshots that still see it; the scan *reads* the dead versions it skips, so their cost is the executor's, not a reference string (`limits.mdx`, *Not yet*). A `VACUUM` statement reclaims what no snapshot sees. Oracle: the schedule tool's versioned model, and every Hermitage cell unchanged. | 2 wk |
+| **N3** | 5.1 | **Contention you can see** (only if N0 chooses generators) — **cut by N0, 2026-12-07** (§29.9) | Interleave the two sessions' statements at page-access granularity: a session that wants a page the other has pinned exclusively waits for the pin; a B+Tree descent that meets the other's latch waits by crabbing's rules. The Buffer Pool and Index panels draw the other session's pins and latches. Oracle: `/tools/latch-crabbing`'s model, given the same interleaving. | 1–2 wk |
+| **N4** | 5.1 | **Recovery with two sessions** — **done, 2026-12-10** (`src/engine/sessions.ts`: the script has the machine's own steps, `CHECKPOINT` and `CRASH`; a crash ends both sessions' transactions, loses their waiting and queued statements and every lock, and restarts at once with the engine log's ARIES — analysis finds each transaction whose records reached the durable log a loser, and undo walks them back together, newest record first. The dialog's *Machine* row on *Locks* has *Checkpoint* and *Crash*; a crash's step shows the losers, the changes redone and undo's order; the link carries `["machine",…]`. Versions refuse it: they keep no log. Oracle: `wal.ts`, fed every logged run through `runSessions`'s `observe`, keeps the same log, cells and recoveries on hand-written crashes, under force and no-steal, and on 300 fuzzed interleavings (78 crashes with a loser, 11 with two). The course map's *Logging and recovery* row now misses only concurrency during recovery and logged index pages) | Crash from the *Durability* dialog with both sessions open: analysis finds two losers, or a winner and a loser, and undo interleaves their records newest first. The four-page model, given the same script, agrees. Takes "one Playground session" out of the *Logging and recovery* row. | 3–4 days |
+
+#### K. One disk
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **K1** | 5.2 | **Indexes that last** | With the log on (and only then, rule 10), a table's B+Trees live on the engine's disk beside I2's heap pages, kept between statements and updated by each write — a real insert splits a real leaf, a delete leaves it under-full — instead of bulk-loaded from the heap each time. Oracle: after every statement of a fuzzed script, the kept tree holds exactly the entries a tree built from the heap holds, and passes the existing B+Tree invariants. | 1–2 wk |
+| **K2** | 5.2 | **Logged index pages** (reverses §28.9's decline; owner's call) | Index inserts and deletes are logged per page, like I2's heap records, and a split is logged as a *nested top action* that is never undone once complete, while the key's insert is undone logically. Recovery redoes a split and undoes an uncommitted key. Oracle: after any crash and recovery, K1's kept tree equals the tree built from the recovered heap. | 2 wk |
+| **K3** | 5.2 | **A free-space map** | I2 leaves a deleted row's slot empty for good, and an insert always takes the next slot. A free-space map records each heap page's free slots, an insert takes the first page with room, and the map itself is a page the log keeps. Variable-length rows and overflow pages stay out (§29.10): the engine's page holds a fixed number of rows, and making it hold bytes would move every pinned page count. | 3–4 days |
+
+#### V. Exact where it is half built
+
+| ID | Rel. | Item | Shape | Cost |
+|---|---|---|---|---|
+| **V1** | 5.0 | **Correlated `IN (subquery)`** (owner's call, as Q3/Q4 were) — **built, 2026-12-07** (not through Q4's apply but `exists.ts`'s semi-join: `correlatedIn.ts` rewrites `x IN (SELECT y FROM t WHERE p)` into `EXISTS (… WHERE t.y = x AND p)` and `x NOT IN` into `NOT EXISTS (… AND (t.y = x OR t.y IS NULL OR x IS NULL))` — the anti-join's residual is NOT IN's NULL rule, exact in three-valued logic. A correlated NOT IN needs an equality of its own, since that residual cannot be the key. Placed as EXISTS is, refused elsewhere. Oracle: `existsArb` also makes a correlated `[NOT] IN`; differential and the NoREC reference (SQL's own IN, row by row) agree; floors 85/9/15 measured; dropping the NULL rule fails 7 tests. Shop presets *Correlated NOT IN* and *… as NOT EXISTS*) | `x IN (SELECT … WHERE inner.k = outer.k)` and `NOT IN`, through Q4's apply-or-unnest machinery as a semi- or anti-join; `NOT IN`'s `NULL` rule (one `NULL` in the subquery empties the answer) shown beside `NOT EXISTS`, which ignores it. Oracle: SQLite, with an `oracle/coverage.test.ts` floor. The SQL row's missing cell is then only the three declined constructs. | 3–4 days |
+| **V2** | 5.0 | **Clustered tables you can declare** — **built, 2026-12-07** (preset `accounts`: `accounts` clustered on `id` and `accounts_heap`, the same 120 rows inserted as `37i mod 120`; `id BETWEEN 41 AND 56` reads 13 pages against 26, a lookup by `email` 9 against 6, pinned in `clusteredTable.test.ts`. *Clustered on* in `SchemaEditor.tsx`, `parseClusteredKey`/`validateClusteredKey` in `customDatabase.ts`; a stored table's key must be one of its `UNIQUE` indexes. W1's test failed on the course map's *Tree indexes* row the moment the preset existed, as it should. No new lesson: the B+Tree concept page's *Clustered tables* section is its reading, and its five preset queries are the exercise) | The Custom schema editor gets a *Clustered on* field, and one new preset is a clustered table, so B3e's index-organized table is reachable without code. No existing preset changes, so no pinned number moves; the new preset's are pinned when it lands. | 2 days |
+| **V3** | 5.3 | **`mcv` in `CREATE STATISTICS`** | Q1's statement gains `mcv`: the most common value *pairs* of two columns, so the estimate for a pair asked for together is read, not assumed from a dependency. Oracle: a pair in the list is estimated exactly (its count over the table), and a pair outside it falls back as PostgreSQL's documentation describes; `EXPLAIN` prints the three estimates (none, dependencies, mcv) side by side. | 4–5 days |
+| **V4** | 5.3 | **Bushy plans under hash joins** | I4 runs a bushy plan only when every join is a nested loop, the one algorithm T4 prices. Price and run bushy shapes with hash joins: a materialized inner becomes a build side. Oracle: SQLite for the answer; T4's explorer for the price. | 1 wk |
+| **V5** | 5.3 | **SSI's refinements** | Q2's SSI gains read-only safe snapshots (a read-only transaction that waits for a safe snapshot is never aborted) and refusing a pivot when its second edge forms, not at commit. Page- and table-level marks stay out — the matrix's tables are a few rows. Oracle: Ports & Grittner (VLDB 2012)'s examples, every Hermitage cell unchanged, and the 600 fuzzed schedules of `ssi.test.ts` abort no more than before. | 1 wk |
+| **V6** | 5.3 | **Replacement selection** | `/tools/sort`'s run generation gains replacement selection beside load-sort-store: runs about twice the memory on random input, one run on sorted input, and the merge passes that saves. Oracle: the sorted output, and Knuth's expected run length on random input within a tolerance. | 3–4 days |
+| **V7** | 5.3 | **Tries** | A radix-tree tool, `/tools/trie`: a plain trie beside an adaptive radix tree (ART's node sizes 4, 16, 48, 256, and path compression), a lookup and an insert that grows a node, memory per key compared. The *Filters, tries, vector indexes* row loses "Tries". A model beside the engine, allowed by Q10 because no engine index is a trie. | 1 wk |
+
+### 29.6 Engineering rules for v5
+
+§25.5's seven rules, §27.6's 8–9 and §28.6's 10–11 stand. Two more:
+
+12. **The engine stays a pure function of its inputs.** Two sessions are one script — the statements of *A* and *B*
+    in the order they ran — and the engine replays it from the database, as the schedule tool replays a schedule.
+    No session state lives outside the script and the log; a link reopens the same interleaving, and a test holds
+    any contention a visitor saw.
+13. **A wait is a state, not a freeze.** A statement that cannot go on returns *waiting*, with what it waits for;
+    nothing blocks the tab, and a statement that would wait for ever (the other session never ends) waits, visibly,
+    until the visitor ends one.
+
+### 29.7 Risks specific to v5
+
+| Risk | Why it matters | Mitigation |
+|---|---|---|
+| **The executors become resumable** | N0's generator shape touches every operator and the hottest loop in the app | N0 measures before N1 commits to it; statement-level waits are the fallback, and N3 is cut with them |
+| **Pinned-number churn** | K1 changes every B+Tree page count a lesson pins | Rule 10: kept trees only with the log on, which is opt-in; the default stays the bulk-loaded tree |
+| **Two oracles disagree** | N1's schedule model and N2's versioned model were written for a different granularity (cells, not pages) | Map at the row: a schedule's cell is a row; a disagreement the mapping cannot explain is a bug in one of them, found and named |
+| **Deadlock UI** | Two boxes, two waits and a victim is a lot on one screen | The victim is always the younger transaction, named in both boxes; the dependency is drawn once, between them |
+| **Bundle** | The Playground is the heaviest route and would gain a second editor | Session *B* is a lazy chunk, loaded when it is opened, as the *Durability* dialog is; budget rows as measured + 3 |
+| **Building ahead of the verdict** | v5 deepens the engine again, three weeks before §9's verdict | W2 gates 5.2 and 5.3, not 5.0 and 5.1; a negative verdict reopens §29.2 |
+| **Docs drift, a third time** | U2's test missed prose; W1's could miss a page it does not read | W1 reads every page that says *missing* or *out of scope*; a new such page joins the registry in the commit that adds it |
+
+### 29.8 Definition of done
+
+**5.0 — Honest again**
+- [x] No course-map row, *The biggest holes* or `limits.mdx`'s *What's out of scope entirely* claims something missing
+  that is built; `docClaims.test.ts` holds each such phrase with a probe or lists it as prose. *(2026-12-07, W1: 24
+  places, `limits.mdx`'s **Not** bullets included.)*
+- [x] If the owner approves V1: the SQL row's missing cell names only window functions, recursive CTEs and DDL;
+  `NOT IN` with a `NULL` returns SQLite's answer. *(V1.)*
+- [x] A clustered table can be made in the Custom editor, and one preset is one. *(2026-12-07, V2: `accounts`.)*
+
+**5.1 — Two sessions**
+- [x] N0's measurements and its choice are recorded in §29.9.
+- [x] In the Playground: session *A* updates a row, session *B*'s update of the same row waits, *A* commits, *B* runs
+  — and `/tools/schedule`, given the same script, agrees. A deadlock aborts the younger transaction. *(2026-12-08, N1:
+  `e2e/sessions.spec.ts`, `sessions.test.ts`.)*
+- [x] A snapshot in session *B* reads the old version of a row *A* changed, from the engine's heap page, and the
+  scan's cost counts the dead version. *(2026-12-09, N2: `sessionVersions.test.ts`, `e2e/sessions.spec.ts`.)*
+- [x] *Index concurrency* and *Memory management* lose their missing items, or N0 records why they keep them. *(N3 —
+  cut; N0 records why, §29.9.)*
+- [x] A crash with both sessions open recovers to what committed; the *Logging and recovery* row loses "one
+  Playground session". *(2026-12-10, N4: `sessionsCrash.test.ts`, `e2e/sessions.spec.ts`.)*
+
+**5.2 — One disk**
+- [ ] With the log on, an `INSERT` splits a kept leaf, and a fuzzed script's kept trees always equal trees built from
+  the heap. *(K1.)*
+- [ ] If the owner approves K2: a crash after an uncommitted insert that split a leaf recovers to a tree with the
+  split redone and the key undone; the *Logging and recovery* row's missing cell is empty. *(K2.)*
+- [ ] An insert after a delete reuses the freed slot through the free-space map. *(K3.)*
+
+**5.3 — Exact where it is half built**
+- [ ] `employees`' estimate for a listed department–office pair is exact with `mcv`, beside the dependency's. *(V3.)*
+- [ ] A bushy plan with a hash join runs, its answer SQLite's. *(V4.)*
+- [ ] A read-only transaction under SSI is never aborted, over the fuzzed schedules. *(V5.)*
+- [ ] Replacement selection's runs on random input average within 10% of twice the memory. *(V6.)*
+- [ ] The *Filters, tries, vector indexes* row no longer says "Tries". *(V7.)*
+
+**5.4 — Reach**
+- [ ] The §9 verdict and its n are recorded in §25.9. *(W2, owner's.)*
+- [ ] QueryLens is on its domain, announced, and its packages are published. *(W3, owner's.)*
+
+### 29.9 Decision log
+
+| Item | Verdict | Earliest | Trigger to revisit |
+|---|---|---|---|
+| **The v5 plan (§29)** | **Decided, 2026-12-07 (owner)** — "Start 5.0"; on `version/v5`, cut from `main` at `a557b79`; one item per commit, as v3 and v4 were. N1, K2 and V1 stay the owner's calls | now | — |
+| **Release `5.0.0`** | **Cut, 2026-12-10 (owner: "release the new versions")** — 5.0 and 5.1 in one version, both built before either was cut; cut on `release/5.0.0` from `a9e62d9`, the last 5.1 commit, while K1 (5.2) was under way on `version/v5`; 5.2–5.4 follow as minor versions | now | — |
+| A second Playground session (N1–N4) | **Decided, 2026-12-07 (owner)** — "Start 5.1"; reverses §28.10's "no second Playground session", whose trigger was circular. N3 is cut by N0 (next row) | 5.1 | — |
+| Generators or statement-level waits (N0) | **Decided, 2026-12-07 — statement-level waits (b)**, by N0's measurements (below). N3 is cut with generators; N1 builds on the engine's lock table at row granularity | 5.1 | A lesson that needs a pin or latch contended mid-statement in the Playground, not `/tools/latch-crabbing` |
+| Kept indexes (K1) | **Proposed** — opt-in with the log, so no pinned number moves | 5.2 | — |
+| Logged index pages (K2) | **Declined for v4 (owner, 2026-12-04); proposed for v5** — K1 removes the reason it was declined (no index page outlived a statement) | after K1 | The owner's yes |
+| Correlated `IN (subquery)` (V1) | **Decided, 2026-12-07 (owner)** — "Build V1 too"; built as a rewrite into `[NOT] EXISTS`, the semi-join S1 already plans, rather than through Q4's apply | 5.0 | — |
+| Variable-length rows, overflow pages | **Declined for v5** — a page of bytes, not rows, moves every pinned page count in the app | — | A lesson that needs a row larger than a page |
+| `ColumnScan` in `EXPLAIN` | **Still declined** (2026-10-05) | — | A course asking for column storage in the engine, not the sandbox |
+| Web Worker (C6's deferred half) | **Still deferred** (U6, 2026-12-02) — N0 chose statement-level waits, which make no step slower | — | U6's triggers, or an interaction past 100 ms with two sessions |
+| Raft membership changes and snapshots, 3PC, Paxos, sloppy quorums | **Still declined** (§28.10) | — | A course adoption that asks |
+| Window functions, recursive CTEs, DDL | **Still declined** (§4, §25.10, §27.10, §28.10) | — | A course adoption that asks for them |
+| Relational division | **Still declined** — a double `NOT EXISTS` runs | — | A course adoption that asks |
+| Vector indexes at real scale | **Declined** — F6's index is a teaching size; real dimensionality is a benchmark, not a lesson | — | A course adoption that asks |
+| i18n (H5) | **Conditional** | — | A named locale maintainer |
+| In-app LLM explainer | **Still declined** (§25.6's kill criteria) | — | — |
+
+**N0's measurements (2026-12-07).** `scripts/spikes/n0-pause.ts` (`node --experimental-strip-types`), on node 24, Apple
+silicon; medians of 15 runs.
+
+1. *Speed doesn't decide it.* The slowest catalogue presets run in 0.5–6.7 ms (`transactions`' *EXPLAIN ANALYZE*: 4,343
+   events, 88,504 `next()` calls, 2,242 page accesses). A generator resume costs 20–24 ns over a `next()` closure, and
+   a pause at a page fetch 34–41 ns per plan level it climbs (two runs). Projected onto the heaviest presets, (a) adds
+   0.001–2.9 ms: under 3 % on the point and range lookups, 34–47 % on the eviction-storm scans, and an upper bound of
+   +2.9 ms on *Orders per customer*, where the operators' row counts include a nested loop's re-scans. (b) runs a
+   two-session script through `runSchedule` with row locks in 1.9 ms at 6 steps and 8.9 ms at 48 (5–6.5× the same
+   statements through `runQuery` alone), and a link replays the whole script (rule 12). Both stay far inside an
+   interaction's 100 ms.
+2. *Bundle.* (b) needs `schedule.ts`'s lock planning beside the lock table: its chunk is 12.8 kB gzip today, and it
+   can load lazily with session *B* (§29.7). (a) changes the shape of the engine chunk (65.5 kB gzip), not its size;
+   that is an estimate, not a measurement.
+3. *What each can show.* Reads are Volcano iterators already (`open`/`next`/`close`), so a read can stop *between*
+   rows today. Stopping *inside* `next()`, at a page fetch or a lock request, needs (a): every operator in `exec/`
+   (3,299 lines) and the write paths rewritten as generators, the hottest loop in the app. Only (a) can show a pin
+   or latch contended mid-statement (N3), or a statement holding half its row locks while it waits for the rest.
+   (b) shows every row, predicate and next-key lock wait between statements, a deadlock across statements and its
+   victim, at exactly the granularity of `/tools/schedule`'s cells, which is N1's oracle.
+4. *Who chooses the interleaving.* In the Playground the visitor's unit of action is a statement: two boxes, a *Run*
+   button each. Page-level interleaving would need the app to choose a schedule the visitor cannot see or steer, and
+   two runs of the same pair of statements could differ in where they met. `/tools/latch-crabbing` and the
+   buffer-pool tool already show contention at steps the visitor picks.
+
+**Choice: (b).** N1 decides waits per statement on the engine's own lock table (`locks/lockTable.ts`) at row
+granularity, through the Playground's own path (the engine's pool, I2's log, I3's `BEGIN`/`COMMIT`/`ROLLBACK`).
+`/tools/schedule` stays its oracle: they share only the lock table, so the session driver, the storage path and the
+rollback are checked independently. N3 is cut, and *Index concurrency* and *Memory management* keep their missing
+items, for reason 4.
+
+### 29.10 What v5 deliberately does not add
+
+- **No third session.** Two are enough for every anomaly the matrix names and for a deadlock; more is
+  `/tools/schedule`'s.
+- **No savepoints, no `SET TRANSACTION` mid-transaction**, and no log shipping to disk — the log lives in the tab.
+- **No variable-length rows or overflow pages** — a page holds a fixed number of rows (§29.9).
+- **No window functions, no recursive CTEs, no DDL** — §4's reasoning stands.
+- **No real threads, no real network.** Two sessions are one script, replayed (rule 12).
 - **No Raft membership changes or snapshots, no Paxos, no 3PC, no sloppy quorums.**
 - **No bundled or local LLM, no accounts, no telemetry, no graded submission** — §25.10 unchanged.
 - **No Rust / WASM rewrite.**

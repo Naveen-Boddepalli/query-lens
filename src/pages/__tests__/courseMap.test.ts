@@ -1,46 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { CHALLENGES } from '../challenges/challenges.tsx';
-import { SCRIPT_CHALLENGES } from '../challenges/scriptChallenges.tsx';
-import { SETTINGS_CHALLENGES } from '../challenges/settingsChallenges.tsx';
-import { LESSONS } from '../learn/lessons.tsx';
 import { DATASETS } from '../../engine/datasets.ts';
 import { runQuery } from '../../engine/runQuery.ts';
-import appSource from '../../App.tsx?raw';
+import { DOCS, PAGES } from './sitePages.ts';
 
 /**
  * plan.md §28.5 U2: the course map is the page a student reads to decide what to trust, and it drifted — rows
  * listed outer joins, join order and clustered tables as missing long after they were built, and nothing failed.
  * This holds the half of it a test can check: every link resolves to a page, lesson, challenge or heading that
- * exists, every construct the SQL row claims runs, and every one its "What is missing" cell names is still
- * refused — so building one fails here until the row is updated.
+ * exists, and every construct the SQL row claims runs. What every row says is *missing* is held in
+ * `docClaims.test.ts` (plan.md §29.5 W1).
  */
 
-/** Every docs page's source, by path under `DocsContent/`, without its extension. */
-const DOCS: Record<string, string> = Object.fromEntries(
-  Object.entries(
-    import.meta.glob<string>('../DocsContent/**/*.mdx', { query: '?raw', import: 'default', eager: true }),
-  ).map(([path, source]) => [path.replace('../DocsContent/', '').replace(/\.mdx$/, ''), source]),
-);
 const MAP = DOCS['study/course-map'] ?? '';
 
 // ---------------------------------------------------------------------------------------------------- links
-
-const keysOf = (table: string) => {
-  const start = appSource.indexOf(`const ${table}:`);
-  const body = appSource.slice(start, appSource.indexOf('\n};', start));
-  // Quoted where the key needs it (`'2pc'`, `'study/course-map'`), bare where it does not (`lsm`, `compare`).
-  return [...body.matchAll(/^ {2}'?([a-z0-9/-]+)'?:/gm)].map((m) => m[1]!);
-};
-
-const PAGES = new Set([
-  '/',
-  ...[...appSource.matchAll(/<Route path="([a-z-]+)"/g)].map((m) => `/${m[1]!}`),
-  ...keysOf('PAGES').map((k) => `/${k}`),
-  ...keysOf('TOOL_PAGES').map((k) => `/tools/${k}`),
-  ...keysOf('DOC_PAGES').map((k) => `/docs/${k}`),
-  ...LESSONS.map((l) => `/learn/${l.id}`),
-  ...[...CHALLENGES, ...SCRIPT_CHALLENGES, ...SETTINGS_CHALLENGES].map((c) => `/challenges/${c.id}`),
-]);
 
 /** github-slugger's rule, which `rehype-slug` applies to every docs heading, for the headings these pages have. */
 const slug = (heading: string) =>
@@ -79,7 +52,6 @@ describe('the course map’s links', () => {
 const sqlRow = MAP.split('\n').find((line: string) => line.startsWith('| SQL |'));
 const cells = sqlRow?.split(' | ') ?? [];
 const claimed = cells[2] ?? '';
-const missing = (cells[3] ?? '').replace(/\s*\|\s*$/, '');
 
 const shop = () => DATASETS.shop.make();
 
@@ -105,7 +77,11 @@ const CLAIMS: Record<string, string[]> = {
     'SELECT customers.id, products.id FROM customers CROSS JOIN products',
     'SELECT customers.id, products.id FROM customers, products',
   ],
-  'an uncorrelated `IN (subquery)`': ['SELECT name FROM customers WHERE id IN (SELECT customerId FROM orders)'],
+  "`IN (subquery)` — correlated too, as a semi- or anti-join that keeps `NOT IN`'s NULL rule": [
+    'SELECT name FROM customers WHERE id IN (SELECT customerId FROM orders)',
+    'SELECT c.name FROM customers c WHERE c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)',
+    'SELECT o.id FROM orders o WHERE o.customerId NOT IN (SELECT p.customerId FROM orders p WHERE p.productId = o.productId AND p.id <> o.id)',
+  ],
   '`UNION [ALL]` / `INTERSECT` / `EXCEPT`': [
     'SELECT city FROM customers UNION ALL SELECT name FROM products',
     'SELECT id FROM customers INTERSECT SELECT customerId FROM orders',
@@ -133,36 +109,15 @@ const CLAIMS: Record<string, string[]> = {
   '`EXPLAIN [ANALYZE]`': ['EXPLAIN SELECT * FROM customers WHERE id = 1', 'EXPLAIN ANALYZE SELECT * FROM customers WHERE id = 1'],
 };
 
-/** One statement per item of the row's *What is missing* cell — each must still be refused. */
-const MISSING: Record<string, string[]> = {
-  'Correlated `IN (subquery)`': ['SELECT c.name FROM customers c WHERE c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)'],
-  'window functions': ['SELECT name, ROW_NUMBER() OVER (ORDER BY id) FROM customers'],
-  'recursive CTEs': ['WITH RECURSIVE r AS (SELECT * FROM orders) SELECT * FROM r'],
-  DDL: ['CREATE TABLE t (id INT)', 'DROP TABLE orders'],
-};
-
 describe('the course map’s SQL row', () => {
-  it('is found, with its practise and missing cells', () => {
+  it('is found, with its practise cell', () => {
     expect(claimed).toContain('INSERT');
-    expect(missing.length).toBeGreaterThan(0);
   });
 
   for (const [phrase, statements] of Object.entries(CLAIMS)) {
     it(`claims ${phrase}, and it runs`, () => {
       expect(claimed, `the row no longer says ${phrase}: update CLAIMS with it`).toContain(phrase);
       for (const sql of statements) expect(runQuery(sql, shop()).error, sql).toBeUndefined();
-    });
-  }
-
-  it('names nothing missing that this test has no statement for', () => {
-    expect(missing.split(', ').sort()).toEqual(Object.keys(MISSING).sort());
-  });
-
-  for (const [item, statements] of Object.entries(MISSING)) {
-    it(`lists ${item} as missing, and it is still refused`, () => {
-      for (const sql of statements) {
-        expect(runQuery(sql, shop()).error, `${sql} now runs: move it out of the SQL row's missing cell`).toBeDefined();
-      }
     });
   }
 });

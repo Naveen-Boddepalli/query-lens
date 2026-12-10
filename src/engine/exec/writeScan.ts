@@ -12,7 +12,7 @@ import type { Row } from '../types.ts';
 import type { Plan } from '../planner/index.ts';
 import { lookupKeysOf } from '../planner/index.ts';
 import type { ExecContext } from './operators.ts';
-import { fetchHeapPage, rangeHolds, rowAt } from './operators.ts';
+import { fetchHeapPage, rangeHolds, visibleRowAt } from './operators.ts';
 import { passes } from './evaluate.ts';
 import { emitIndexLookup, emitRangeStart, nextInRange, resolveClustered } from '../index/index.ts';
 import type { RowPointer } from '../index/index.ts';
@@ -66,7 +66,7 @@ export function indexLookupMatches(ctx: ExecContext, plan: Extract<Plan, { op: '
     const real = clusterKey && clusteredTree ? resolveClustered(ctx.emit, clusteredTree, tree.clusteredVia!, clusterKey, ctx.pool, ctx.locks) : pointer;
     if (!real) return;
     if (!clusterKey && at > 0) fetchHeapPage(ctx, pointer);
-    const row = rowAt(ctx, real);
+    const row = visibleRowAt(ctx, real, 'IndexScan');
     if (!row) return;
     if (!passes(plan.residual, row)) {
       rejected(ctx, verb, 'IndexScan', matched.length);
@@ -105,7 +105,7 @@ export function indexRangeMatches(ctx: ExecContext, plan: Extract<Plan, { op: 'I
     index = found.nextIndex;
 
     fetchHeapPage(ctx, found.pointer);
-    const row = rowAt(ctx, found.pointer);
+    const row = visibleRowAt(ctx, found.pointer, 'IndexRangeScan');
     if (!row || !rangeHolds(row, plan)) continue;
     if (!passes(plan.residual, row)) {
       rejected(ctx, verb, 'IndexRangeScan', matched.length);

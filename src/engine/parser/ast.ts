@@ -77,7 +77,11 @@ export type Expr =
    * what it found in `resolved`, keeping the node (as `IN (subquery)` keeps its `subquery`) so the plan can still
    * say what ran.
    */
-  | { kind: 'exists'; subquery: ExistsSubquery; resolved?: boolean; span: Span }
+  /**
+   * `written` is set when the EXISTS is not what was typed but what a correlated `[NOT] IN (subquery)` became (plan.md
+   * §29.5 V1, `correlatedIn.ts`): the conjunct as written, for the plan's narration.
+   */
+  | { kind: 'exists'; subquery: ExistsSubquery; resolved?: boolean; written?: Expr; span: Span }
   /**
    * `(SELECT one_column FROM …)` used as a value (plan.md §27.5 S6): `price > (SELECT AVG(price) FROM products)`.
    * Uncorrelated by construction — `select` is a whole query of its own, parsed in its own scope, so like `exists`
@@ -127,6 +131,11 @@ export interface SemiJoinClause {
   residual?: Expr;
   /** The `EXISTS` (or `NOT EXISTS`) as written, for the plan's narration. */
   source: Expr;
+  /**
+   * Set when what was written was a correlated `IN` or `NOT IN` (plan.md §29.5 V1, `correlatedIn.ts`), which `source`
+   * then is: the narration says what it was rewritten into, and for `NOT IN` why the anti-join has a NULL rule.
+   */
+  written?: 'in' | 'not-in';
 }
 
 /**
@@ -260,6 +269,12 @@ export interface InSubquery {
   column: { name: string; span: Span };
   from: TableRef;
   where?: Expr;
+  /**
+   * Its `WHERE` names a table of the query around it (plan.md §29.5 V1): it cannot run once, first, and is rewritten
+   * into a correlated `[NOT] EXISTS` (`correlatedIn.ts`), which the planner runs as a semi- or anti-join. Its own
+   * columns keep whatever qualifier they were written with; the outer ones always have theirs.
+   */
+  correlated?: true;
   span: Span;
 }
 

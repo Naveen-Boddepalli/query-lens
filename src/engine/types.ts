@@ -342,6 +342,48 @@ export interface Table {
    * them off the live rows, as it does every column's statistics. The caller persists this the way it does `stats`.
    */
   statistics?: ExtendedStatisticsDef[];
+  /**
+   * A table kept as row versions (plan.md §29.5 N2), one header per entry of `rows`, in the same order: `rows` then
+   * holds every version still on the heap — the ones a reader cannot see included — and the reading statement's
+   * snapshot (`Database.snapshot`) decides which it sees. Absent on every table outside the Playground's *Two sessions*
+   * dialog with versions on.
+   */
+  versions?: TupleHeader[];
+  /**
+   * Each row's fixed slot on the heap, parallel to `rows`: slot `s` is on page `⌊s / rowsPerPage⌋`. A slot `VACUUM`
+   * emptied stays empty, so a version keeps its page. Absent, a row's slot is its place in `rows`.
+   */
+  slots?: number[];
+}
+
+/** A row version's header, as on a heap page (plan.md §29.5 N2): the transaction that made it and the one that removed it. */
+export interface TupleHeader {
+  /** The transaction that made this version. 0 is the data as loaded, committed before anyone began. */
+  xmin: number;
+  /** The transaction that deleted or replaced it, or null while nothing has. */
+  xmax: number | null;
+  /** The logical row this is a version of: every version of one row shares it. */
+  row: number;
+}
+
+/**
+ * What a reading statement may see of a versioned table (plan.md §29.5 N2). A version exists for it when the
+ * transaction that made it had committed when the snapshot was taken (or is the reader), and is gone when the one
+ * that removed it had (or is the reader) — `mvcc.ts`'s rule, which the executor asks for every version it reads.
+ */
+export interface Snapshot {
+  /** The reading transaction; a write stamps its versions with it. */
+  xid: number;
+  /** The transactions committed when the snapshot was taken. */
+  sees: readonly number[];
+  /** The transactions committed now, and those rolled back: a `UNIQUE` index asks these, not the snapshot. */
+  committed: readonly number[];
+  aborted: readonly number[];
+  /**
+   * Whether a `UNIQUE` check also counts a key committed since the snapshot. Off for a statement's trial run, which
+   * learns what it would touch; on for its real run, holding its locks, as a unique index does not read a snapshot.
+   */
+  uniqueNow: boolean;
 }
 
 /** The kinds of extended statistics QueryLens builds — two of PostgreSQL's three (no `mcv`). */
@@ -466,6 +508,8 @@ export function isReplacementPolicyName(value: unknown): value is ReplacementPol
 
 export interface Database {
   tables: Record<string, Table>;
+  /** The reading statement's snapshot, for tables kept as versions (plan.md §29.5 N2). Absent everywhere else. */
+  snapshot?: Snapshot;
 }
 
 /** How indexes are built — see `EngineOptions.indexBuild`. */
@@ -585,6 +629,8 @@ export interface RunResult {
    * a write has any effect beyond its own trace.
    */
   write?: WriteOutcome;
+  /** A write to a versioned table (plan.md §29.5 N2): the heap it leaves, which the caller keeps as it keeps `write.rows`. */
+  versioned?: VersionedHeap;
   /**
    * Present only for a successful `ANALYZE` (plan.md §25.4 C1). The caller persists `stats` onto the table the
    * same way `write.rows` replaces its rows — nothing in the engine holds state between calls, so an `ANALYZE`
@@ -614,6 +660,18 @@ export type WriteOutcome =
   | { kind: 'delete'; table: string; deletedCount: number; rows: Row[] }
   | { kind: 'insert'; table: string; insertedCount: number; rows: Row[] }
   | { kind: 'update'; table: string; updatedCount: number; rows: Row[] };
+
+/**
+ * A write to a versioned table (plan.md §29.5 N2) leaves `rows` as the rows its own transaction now sees, and the
+ * whole heap here: every version, old ones stamped, new ones in slots of their own.
+ */
+export interface VersionedHeap {
+  rows: Row[];
+  /** Every version's row image, in slot order — parallel to `versions` and `slots`. */
+  images: Row[];
+  versions: TupleHeader[];
+  slots: number[];
+}
 
 /**
  * The stages this build of the engine actually executes. Everything else in

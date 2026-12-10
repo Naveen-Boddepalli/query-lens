@@ -86,8 +86,11 @@ concept explanation.
   split and move rows between pages, the clustering key never does — so an equality lookup through one
   costs a second, real descent, through the clustered index itself; a covering query still costs only
   one. A range scan and an index-nested-loop join never choose a clustered table's secondary index, and
-  fall back to a plan that does not need one. Not yet exposed in the Custom database editor — a seeded
-  database can set it, the engine and its tests do not otherwise distinguish it from any other table.
+  fall back to a plan that does not need one. The `accounts` preset is one: its `accounts` table is
+  clustered on `id` and `accounts_heap` holds the same 120 rows as they were inserted, out of order, so
+  `id BETWEEN 41 AND 56` reads 13 pages on the first and 26 on the second, and a lookup by `email` 9 against 6.
+  The Custom editor's *Clustered on* field declares one, and adds the key's `UNIQUE` index if it is not
+  listed (plan.md §29.5 V2).
 - **Fan-out**: each node holds at most **4 keys** (5 children) before splitting; adjustable 3–6 in
   the [standalone sandbox](/tools/btree).
 - Supported operations: **insert**, **delete** (borrow/merge/root-collapse), **point lookup**, and
@@ -196,17 +199,22 @@ concept explanation.
   `JOIN`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`DISTINCT`/an aggregate — none of those could change
   *which* values end up in the set `IN` tests membership against, since the result always collapses to
   one column's distinct values.
-- **Always uncorrelated.** The subquery's own `WHERE`, if it has one, can only name a column on its own
-  `FROM` table — the same "no table name needed" rule a bare single-table query already enforces — so
-  there is no path for it to read a value from the outer query's own row. A correlated subquery is
-  `EXISTS`'s (below); one that stands for a single value is a scalar subquery (below).
-- **Runs exactly once, as its own complete sub-run of the engine** — its own buffer pool, its own real
+- **Uncorrelated, it runs exactly once, as its own complete sub-run of the engine** — its own buffer pool, its own real
   disk reads — before the outer query is planned at all, the same way `EXPLAIN`'s own inner query does.
   Its result becomes an ordinary literal list from that point on: the cost model, the executor, and every
   rewrite rule in the optimizer see exactly the same shape a hand-written `IN (1, 2, 3)` always produced,
   never a subquery. The WHERE clause's own narration says how many distinct values it found.
 - **Works in `SELECT`, `DELETE` and `UPDATE`'s `WHERE`** — resolved the same way regardless of which
   statement names it.
+- **Correlated, it becomes an `EXISTS`** (plan.md §29.5 V1). A subquery whose `WHERE` names a column of the outer
+  query (`c.id IN (SELECT o.customerId FROM orders o WHERE o.qty > c.id)`) has a different set for every outer row,
+  so it cannot run first. `x IN (SELECT y FROM t WHERE p)` is rewritten into `EXISTS (SELECT * FROM t WHERE t.y = x
+  AND p)` — a semi-join, keyed on that equality when `x` is a column. `x NOT IN (…)` is *not* `NOT EXISTS`: it
+  becomes `NOT EXISTS (… AND (t.y = x OR t.y IS NULL OR x IS NULL))`, an anti-join whose residual is NOT IN's NULL
+  rule — a NULL `x`, or a NULL in the set, drops the row unless the set is empty. That residual cannot be a join
+  key, so a correlated `NOT IN` needs an equality of its own between the subquery and the outer query
+  (`p.productId = o.productId`); one without is refused. Only as a condition a SELECT's `WHERE` joins with `AND`
+  (or a `NOT` around one), as `EXISTS` — not in the select list, `HAVING`, `DELETE` or `UPDATE`.
 - **The NULL trap applies exactly as sharply.** `x NOT IN (SELECT …)` is never TRUE for any row once
   that subquery's result contains even one NULL — the identical three-valued-logic trap a literal
   `NOT IN (1, 2, NULL)` already has, since resolution produces the exact same shape.
@@ -500,10 +508,11 @@ index entries of the rows it touches.
 
 - **Page-level**, coarse-grained: one shared read lock per page, taken and released as a scan or
   descent visits it, upgraded to exclusive for the page a write actually changes.
-- **Visual only in the Playground** — it runs exactly one query at a time, so no lock ever actually waits
-  on another there. The panel draws what a real engine's lock manager would be doing. The enforced
-  version is the [locks sandbox](/tools/locks) (two transactions placing lock requests directly) and
-  [Transaction schedules](/tools/schedule) (the same lock table applied to real statements).
+- **Visual only in a single Playground run** — one query runs to its end, so no lock ever actually waits on
+  another there. The panel draws what a real engine's lock manager would be doing. The enforced version is the
+  [locks sandbox](/tools/locks) (two transactions placing lock requests directly), [Transaction
+  schedules](/tools/schedule) (the same lock table applied to real statements) and the Playground's *Two sessions*
+  dialog (that lock table, on the engine's own log; see [Transactions](#transactions)).
 
 - **Five modes over a hierarchy** (plan.md §27.5 T2) in the enforced lock table: `IS`, `IX`, `S`, `SIX` and `X` on
   a table → page → row hierarchy. In [Transaction schedules](/tools/schedule) every page or row lock sits under an
@@ -522,10 +531,32 @@ index entries of the rows it touches.
 
 ## Transactions
 
-- **Two transactions sharing a table run in [Transaction schedules](/tools/schedule).** The Playground is one
-  session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the engine's write-ahead log (below), one transaction at a
-  time. A schedule is a list of statements, each tagged with the session that runs it, in an order you choose;
+- **Two transactions sharing a table run in [Transaction schedules](/tools/schedule), and in the Playground's *Two
+  sessions* dialog.** The Playground's SQL box is one session: its `BEGIN`, `COMMIT` and `ROLLBACK` run on the
+  engine's write-ahead log (below), one transaction at a time. *Two sessions* (plan.md §29.5 N1, off until opened)
+  gives it a second: boxes `A` and `B` on one copy of the Playground's database, one buffer pool, the engine's log
+  and its lock table, at row granularity, under one isolation level. A statement takes its locks one by one and keeps
+  those it got; one it cannot get makes it **wait whole** — nothing of it runs — and it runs again from the start
+  when that lock is granted, so nothing is ever paused part-way through a statement. A deadlock rolls the younger
+  transaction back through the log, compensation records and all. The script is the whole state: every step is
+  replayed on each change, up to 60, and the link carries them (`ab`). A step's *Trace* opens its run in the
+  Playground's stages; the Playground's own rows are not changed. The schedules page below is its oracle: given the
+  same script, both make the same steps wait, resume and die in a deadlock, and leave the same rows. A schedule is a list of statements, each tagged with the session that runs it, in an order you choose;
   two sessions, `A` and `B`, share one `accounts` table (up to 40 steps).
+- **On *Versions*** (plan.md §29.5 N2, *Kept as* in the dialog, `ab.v=1` in its link) the two sessions run PostgreSQL's
+  way on the engine's own heap. Every row version has a header — `xmin`, the transaction that made it, and `xmax`,
+  the one that replaced or deleted it — and keeps a fixed slot on a heap page. An `UPDATE` stamps its transaction
+  into the old version's `xmax` and writes the new version into the next free slot, on a new page when the heap is
+  full, and every index gets an entry for it beside the old one's (no HOT updates). A reader takes no lock: a scan
+  **reads** each version on its page and skips one its snapshot cannot see, saying why, and an index entry that leads
+  to such a version still costs its heap page — so dead versions cost what they cost, in the executor's own buffer
+  pool. A `UNIQUE` check reads each entry's version too, and waits for a writer still adding the same key. Writers
+  take row locks; first committer wins at `REPEATABLE READ`, and `SERIALIZABLE` adds the commit-time read check.
+  `ROLLBACK` undoes nothing, and `VACUUM` (all tables, or `VACUUM t`) takes away what no open snapshot can see. The
+  dialog lists every version a write has touched, with its page, slot, `xmin`, `xmax` and state, and counts the
+  dead. Its oracle is the schedules page's own versions: on the same script both make the same steps wait, resume
+  and die, every read returns the same rows, and the tables end the same — on every two-transaction Hermitage
+  schedule at every level and on fuzzed scripts with `VACUUM` among them.
 - **With no locking** a statement sees and changes whatever the table holds, another session's
   uncommitted changes included. `ROLLBACK` is real: each transaction keeps an undo log of the rows it
   changed and puts them back, newest first. The page names what that lets through — a *dirty read* (a
@@ -668,13 +699,17 @@ index entries of the rows it touches.
 - **A row another open transaction has deleted or re-keyed** keeps its old image, still locked, until that
   transaction ends — otherwise a lookup for the old key finds nothing, touches no page, takes no lock, and
   reads a change nobody committed.
-- **Not yet:** the scan that measures the dead versions' cost is a reference string of their pages, not the
-  executor reading them (it does not skip invisible tuples, and the index has no entries for dead versions),
-  and a wait for another session's uncommitted row on a `UNIQUE` key — a duplicate is rejected at once, where a
-  real engine would wait to find out whether the other insert commits. The predicate lock is a *toy*: it
+- **Not yet:** on the schedules page, the scan that measures the dead versions' cost is a reference string of their
+  pages, not the executor reading them — the *Two sessions* dialog on *Versions* has the executor read them — and,
+  under locks, a wait for another session's uncommitted row on a `UNIQUE` key — a duplicate is rejected at once,
+  where a real engine would wait to find out whether the other insert commits. The predicate lock is a *toy*: it
   matches a `WHERE` against the rows a write would add, which is enough for these tables; next-key locks are the
   real thing, and replace it where they are on. An upgrade from S to X is granted to a sole holder ahead of anyone
   queued for X, where InnoDB queues it and may call the pair a deadlock.
+- **Not yet, on *Versions*:** the versions keep no log — they run beside the engine's write-ahead log, not on it,
+  so there is nothing to recover; a slot `VACUUM` empties stays empty, with no free-space map to hand it to the next
+  insert; there is no visibility map, so a versioned table is never read by an index-only scan; and a clustered
+  table is read as loaded, a write to it refused.
 - A statement outside `BEGIN … COMMIT` is its own transaction. A statement that fails changes nothing and
   leaves the transaction open, as MySQL does; PostgreSQL would instead refuse everything until
   `ROLLBACK`. There are no savepoints.
@@ -762,9 +797,16 @@ index entries of the rows it touches.
   abort record and undoes each change newest first, each as a **compensation record** logged before the page changes
   back; each undo is a step of the `ROLLBACK`'s trace, through the same pool, so a page no longer in memory is read
   back in. The rows are then what they were before `BEGIN`. One transaction at a time: a second `BEGIN` is refused,
-  as are `COMMIT` and `ROLLBACK` with none open, an isolation level (there is no other session to isolate it from),
-  savepoints and `END`. A statement that fails inside it changes nothing and leaves it open, as SQLite does. A crash
-  ends it with the rest: if any of its records reached the durable log, recovery finds it a loser and undoes it. The
+  as are `COMMIT` and `ROLLBACK` with none open, an isolation level typed in `BEGIN` (the SQL box has no other session to isolate
+  it from; the *Two sessions* dialog chooses one for both), savepoints and `END`. A statement that fails inside it changes nothing and leaves it open, as SQLite does. A crash
+  ends it with the rest: if any of its records reached the durable log, recovery finds it a loser and undoes it.
+  With two sessions open (plan.md §29.5 N4), the *Two sessions* dialog's *Machine* row checkpoints and crashes the
+  machine they share: a crash ends both sessions' transactions, and the statements waiting or queued are lost with
+  it; ARIES restarts at once, its analysis finding each running transaction whose records reached the durable log a
+  loser — two, when both had — and undo walks every loser back together, newest record first, so their compensation
+  records interleave. The dialog shows the losers, the changes redone and undo's order, and the sessions start again
+  with nothing open. The four-page model is its oracle too: given the same script it keeps the same log, cells and
+  recovery, on hand-written crashes and on fuzzed interleavings with checkpoints and crashes among them. The
   same scripts are run on SQLite (`oracle/transactions.test.ts`, which must accept and refuse the same statements and
   hold the same table after every step) and on the four-page model of `/tools/wal`, which must keep the same log.
 - **A row keeps its slot for as long as the log runs.** A row is a cell of its page, named by its slot (its *rid*); a
@@ -781,8 +823,9 @@ index entries of the rows it touches.
   wait; a database that is edited, reloaded or switched is not the one the log holds, and writes are not logged until
   you start the log again from it; and the pool's size and page size are the log's own once it starts, so changing them
   refuses writes until it is started again.
-- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes);
-  a second Playground session; and any storage but whole-page writes. There are no savepoints.
+- **Not yet, and not modelled:** concurrent transactions *during* recovery (the machine is down until it finishes;
+  in the *Two sessions* dialog, both sessions wait for it); and any storage but whole-page writes. There are no
+  savepoints.
 
 ## SQL
 
@@ -844,12 +887,13 @@ The number is measured. The longest trace any preset, lesson or challenge makes 
 
 ## What's out of scope entirely
 
-Subqueries in four places only: `IN (SELECT …)` (uncorrelated, plan.md §25.4 C3), `[NOT] EXISTS` (plan.md §27.5
+Subqueries in four places only: `IN (SELECT …)` (plan.md §25.4 C3, and correlated in a SELECT's `WHERE`, §29.5 V1), `[NOT] EXISTS` (plan.md §27.5
 S1 — correlated through one equality, as a semi- or anti-join), a scalar subquery used as a value (S6, and
 correlated through one equality in a SELECT's list or `WHERE`, §28.5 Q4), and a subquery in `FROM` or a `WITH` query
-(§28.5 Q3, not recursive). No correlated `IN (subquery)`. A SELECT list may not name one column twice (`SELECT n, n`): a result row is
-keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join, no transactions in
-the Playground (they exist only in [Transaction schedules](/tools/schedule)), no real
-concurrency there (the Locks panel is visual only). `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.
+(§28.5 Q3, not recursive). A SELECT list may not name one column twice (`SELECT n, n`): a result row is
+keyed by column name, so the second would overwrite the first. No `USING` or `NATURAL` join. The Playground's
+*Two sessions* dialog waits a whole statement at a time, so a statement is never paused part-way: no pin or latch
+is contested mid-statement (that lives in [Latch crabbing](/tools/latch-crabbing)), and the Locks panel of a single
+run is visual only. `INTERSECT ALL` and `EXCEPT ALL` are also not accepted.
 These are deliberate exclusions for this release, not bugs — see the parser's own error messages in
 [Supported SQL](/docs/reference/sql) for exactly which keywords are recognised and rejected.

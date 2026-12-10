@@ -88,6 +88,15 @@ See [plan.md](plan.md) for the full design and [RESEARCH.md](RESEARCH.md) for th
 - Playback is an index into an array
 - The engine is worker-ready but runs on the main thread (see plan.md §5)
 
+## Claims the docs make
+
+When a page says something is *missing*, *not modelled* or *out of scope* — a course-map row's last column, its
+*Biggest holes*, a `limits.mdx` bullet that begins **Not**, or *What's out of scope entirely* — `docClaims.test.ts`
+holds it. `src/pages/__tests__/docClaims.ts` keeps each such passage word for word, with a probe for every thing it
+names: SQL that must still be refused, code that must not exist yet, a route that must not be served. Build one of
+those things and its probe fails until the page says so; reword a passage and the test asks for its entry. A claim no
+test can hold (a design, or what a scripted model leaves out) is listed as prose, with why.
+
 ## Bundle budgets
 
 `pnpm budget` prices **each route by what a visitor to it downloads** — the entry chunk, that route's own lazy

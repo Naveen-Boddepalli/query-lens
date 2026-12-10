@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-10
+
+The first two releases of the **v5** plan (plan.md §29) — 5.0, *Honest again* (W1, V1, V2), and 5.1, *Two sessions*
+(N0–N2, N4; N3 cut by N0's spike) — built on `version/v5` before either was cut, so they share one version. 5.2–5.4
+are still to build and are not in this release.
+
+### Added
+
+- **A crash with two sessions open** (plan.md §29.5 N4). The *Two sessions* dialog's new *Machine* row (on *Locks*)
+  checkpoints and crashes the machine both sessions share. A crash ends both transactions and loses any waiting or
+  queued statement and every lock; ARIES restarts at once on the engine's log — analysis finds each running
+  transaction whose records reached the durable log a loser, two when both had, and undo walks them back together,
+  newest record first, so their compensation records interleave. The crash's step shows the losers, the changes
+  redone and undo's order, and the link carries the machine's steps. The four-page model is the oracle: fed every run
+  the sessions make on the log, it keeps the same log, cells and recovery on hand-written crashes and 300 fuzzed
+  interleavings. The course map's *Logging and recovery* row no longer says the dialog has no crash.
+- **Versions on the engine's heap** (plan.md §29.5 N2). The *Two sessions* dialog's new *Kept as: Versions* (`ab.v=1`)
+  runs both sessions PostgreSQL's way on the engine itself: each row version carries an `xmin`/`xmax` header in a
+  fixed slot of a heap page; an `UPDATE` stamps the old version and writes the new one into the next slot (a new page
+  when the heap is full), with an entry in every index; a scan reads and skips each version its snapshot cannot see,
+  saying why, and an index lookup that lands on one still pays for the heap page — so dead versions cost real reads in
+  the executor's buffer pool, where the schedules page still prices them with a reference string. Readers take no
+  locks; writers wait for each other, first committer wins at `REPEATABLE READ`, and `SERIALIZABLE` checks its reads
+  at `COMMIT`. A `UNIQUE` check reads each entry's version and waits for another session adding the same key.
+  `ROLLBACK` undoes nothing; `VACUUM` (or `VACUUM t`) takes away what no open snapshot sees. The dialog lists every
+  version a write touched and counts the dead. `/tools/schedule`'s versions are the oracle and agree on every
+  two-transaction Hermitage schedule at every level and on 900 fuzzed scripts. A unique index on a versioned table
+  no longer stops at its first entry, and index-only scans are not used there (there is no visibility map).
+- **Two sessions in the Playground** (plan.md §29.5 N1). A *Two sessions* button opens two SQL boxes, *A* and *B*, on
+  one copy of the Playground's database, one buffer pool and the engine's log, with the engine's lock table deciding:
+  a statement that needs a row the other session holds waits, whole, drawn as an arrow to the session holding it, and
+  runs again when that transaction ends; a deadlock is drawn as a cycle and rolls the younger transaction back through
+  the log. Each session has its own `BEGIN`/`COMMIT`/`ROLLBACK`, under one isolation level chosen in the dialog. The
+  script is the whole state — replayed on every change, carried in the link (`ab`, `ab.level`), undone a step at a
+  time — and a step's *Trace* opens its run in the Playground's stages. The engine half, `runSessions`, takes
+  isolation levels as `/tools/schedule` does, which is its oracle and agrees on every fuzzed script. Off until
+  opened; the dialog is its own chunk. The docs' "the Playground is one session" claims are rewritten to what is
+  still missing — nothing waits part-way through a statement — and held by new probes.
+- **The docs' claims, held by a test** (plan.md §29.5 W1). `docClaims.test.ts` reads every place a docs page says
+  something is missing — each course-map row's *What is missing*, its *Biggest holes*, `limits.mdx`'s **Not** bullets
+  and *What's out of scope entirely* — and holds each claim to a probe in `docClaims.ts`: SQL that must still be
+  refused, code (comments stripped) that must not exist, a route that must not be served. Building a missing thing
+  fails the test until the page is updated, and a reworded passage fails until its entry is. The SQL row's checks
+  moved here from `courseMap.test.ts`, which keeps the links and what the row says runs.
+- **Clustered tables you can reach** (plan.md §29.5 V2). A new preset, `accounts`, holds the same 120 rows twice,
+  inserted out of `id` order: `accounts` is clustered on `id`, `accounts_heap` keeps them as they came. The same range
+  reads 13 pages on the first and 26 on the second, and a lookup by `email` costs 9 against 6 — the second descent a
+  clustered table's secondary index pays. The Custom editor's new *Clustered on* field declares a clustered table and
+  adds the key's `UNIQUE` index when it is not listed; a stored custom database keeps it. No existing preset changed,
+  so no pinned number moved.
+- **Correlated `[NOT] IN (subquery)`** (plan.md §29.5 V1). A subquery after `IN` may now name the outer query's
+  columns: `x IN (SELECT y FROM t WHERE p)` runs as the semi-join `EXISTS (… WHERE t.y = x AND p)`, and `x NOT IN`
+  as an anti-join whose residual, `t.y = x OR t.y IS NULL OR x IS NULL`, is NOT IN's NULL rule — so it returns what
+  SQLite returns, not what `NOT EXISTS` would. The plan narrates the rewrite. A correlated NOT IN needs an equality of
+  its own to join on; like `EXISTS`, it goes only in a SELECT's `WHERE` as a condition joined by `AND`. The oracle
+  generates both, and two `shop` presets set a correlated NOT IN beside its `NOT EXISTS`.
+
+### Fixed
+
+- **Four docs claims the code had outgrown** (W1). *The biggest holes* said replication was not here (§28.5 R1 built
+  it); `limits.mdx` said the Playground has no transactions (§28.5 I3); the course map's *Sorting* row listed a
+  parallel sort and its *Joins* row a hash join over morsels, both built by §28.5 I5. Each page now says what is built,
+  with a link.
+
 ## [4.0.0] - 2026-12-04
 
 Every buildable item of the **v4** plan (plan.md §28) — its releases 4.0–4.3 and U6 of 4.4, built on `version/v4`
@@ -2126,7 +2190,8 @@ the plan for what comes next is §25. (The tag marks the deployed commit; this v
 - Tested CSP security headers
 - 326 unit tests, 14 end-to-end tests
 
-[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.0.0...HEAD
+[5.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.0.0
 [4.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v4.0.0
 [3.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v3.0.0
 [2.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v2.0.0

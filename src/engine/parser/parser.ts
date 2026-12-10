@@ -1216,7 +1216,10 @@ function parseInSubquery(c: Cursor): { subquery: InSubquery; close: Token } {
       'IN needs every matching value, not just some of them.',
     );
   }
-  checkJoinValidity({ kind: 'columns', items: [columnItem], span: columnItem.span }, [], where, from);
+  // A column of another table is the outer query's (plan.md §29.5 V1): a correlated IN, checked by that query once its
+  // own FROM is read. Here only the subquery's own columns are.
+  const correlated = where !== undefined && hasOuterRefs(where, from);
+  checkJoinValidity({ kind: 'columns', items: [columnItem], span: columnItem.span }, [], correlated ? withoutOuterRefs(where, from) : where, from);
 
   const close = c.peek();
   if (close.type !== 'rparen') {
@@ -1230,10 +1233,75 @@ function parseInSubquery(c: Cursor): { subquery: InSubquery; close: Token } {
       column: { name: tail.name, span: { from: tail.from, to: tail.to } },
       from,
       ...(where ? { where } : {}),
+      ...(correlated ? { correlated: true as const } : {}),
       span: { from: selectToken.from, to: close.from },
     },
     close,
   };
+}
+
+/** Whether `where` names a table other than `from` — the query around it. */
+function hasOuterRefs(where: Expr, from: TableRef): boolean {
+  let found = false;
+  walkExpr(where, (e) => {
+    if (e.kind === 'column' && e.table !== undefined && e.table !== from.name) found = true;
+  });
+  return found;
+}
+
+/** The outer query's columns a correlated IN's subquery names (plan.md §29.5 V1). */
+function outerRefsOfIn(e: Extract<Expr, { kind: 'in' }>): Extract<Expr, { kind: 'column' }>[] {
+  const refs: Extract<Expr, { kind: 'column' }>[] = [];
+  if (!e.subquery?.correlated || !e.subquery.where) return refs;
+  const own = e.subquery.from.name;
+  walkExpr(e.subquery.where, (ref) => {
+    if (ref.kind === 'column' && ref.table !== undefined && ref.table !== own) refs.push(ref);
+  });
+  return refs;
+}
+
+const CORRELATED_IN_HINT =
+  'A correlated IN runs as a semi-join, which keeps or drops whole rows: it has to be one of the conditions a SELECT’s WHERE joins with AND — `NOT IN (…)` is fine. Elsewhere, an IN subquery runs once, on its own, and may name only its own table.';
+
+/**
+ * Each correlated `[NOT] IN (subquery)` in a SELECT's `WHERE` (plan.md §29.5 V1) must be one of its `AND`ed conditions,
+ * as `EXISTS` must, and name only tables that query has — checked once its `FROM` is known.
+ */
+function checkCorrelatedIns(where: Expr, known: readonly string[]): void {
+  const placed = new Set<Expr>();
+  for (const part of conjunctsOf(where)) {
+    const node = part.kind === 'not' ? part.operand : part;
+    if (node.kind === 'in') placed.add(node);
+  }
+  walkExpr(where, (e) => {
+    if (e.kind !== 'in' || !e.subquery?.correlated) return;
+    const refs = outerRefsOfIn(e);
+    if (!placed.has(e)) {
+      throw new ParseError(`A subquery that reads the outer query’s \`${refs[0]!.table!}\` has to be one of the conditions WHERE joins with AND.`, e.span, CORRELATED_IN_HINT);
+    }
+    const inner = e.subquery.from;
+    for (const ref of refs) {
+      if (known.includes(ref.table!)) continue;
+      throw new ParseError(
+        `There is no table called \`${ref.table!}\` in this subquery or the query around it.`,
+        ref.span,
+        inner.source === ref.table
+          ? `In this subquery \`${ref.table!}\` is called \`${inner.name}\` — write \`${inner.name}.${ref.name}\`.`
+          : `It can see ${[inner.name, ...known].map((t) => `\`${t}\``).join(', ')}.`,
+      );
+    }
+  });
+}
+
+/** A correlated IN anywhere but a SELECT's WHERE (plan.md §29.5 V1) is refused, saying where. */
+function refuseCorrelatedIns(expr: Expr | undefined, where: string): void {
+  if (!expr) return;
+  walkExpr(expr, (e) => {
+    if (e.kind !== 'in') return;
+    const ref = outerRefsOfIn(e)[0];
+    if (!ref) return;
+    throw new ParseError(`A subquery that reads the outer query’s \`${ref.table!}\` is not supported in ${where}.`, ref.span, CORRELATED_IN_HINT);
+  });
 }
 
 /**
@@ -1733,6 +1801,8 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
     c.allowExists = false;
   }
   if (where) checkExistsSubqueries(where, [...known]);
+  if (where) checkCorrelatedIns(where, [...known]);
+  for (const e of selectExprs(select)) refuseCorrelatedIns(e, 'a SELECT’s column list');
   let groupBy = parseGroupBy(c);
   // Qualifiers first, so `GROUP BY name` in a join is told it needs a table name rather than that `authors.name`
   // is not grouped. A correlated subquery's WHERE may name the query around it (plan.md §28.5 Q4), which checks them.
@@ -1762,6 +1832,7 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
       else if (e.kind === 'aggregate' && e.arg.kind === 'column') checkColumnQualifier(e.arg, joins, from);
     });
     refuseCorrelatedScalars(having, 'HAVING');
+    refuseCorrelatedIns(having, 'HAVING');
     if (!hasJoin) having = unqualifyOwn(having, from.name);
     checkHavingValidity(having, select, groupBy, havingToken);
   }
@@ -2122,6 +2193,7 @@ function parseDeleteBody(c: Cursor): DeleteStatement {
   const from = parseTableRef(c);
   const where = parseOptionalWhere(c);
   refuseCorrelatedScalars(where, 'a DELETE');
+  refuseCorrelatedIns(where, 'a DELETE');
   expectStatementEnd(c);
 
   const end = where?.span.to ?? from.span.to;
@@ -2212,6 +2284,8 @@ function parseUpdateBody(c: Cursor): UpdateStatement {
   const where = parseOptionalWhere(c);
   refuseCorrelatedScalars(where, 'an UPDATE');
   for (const a of set.assignments) refuseCorrelatedScalars(a.value, 'an UPDATE');
+  refuseCorrelatedIns(where, 'an UPDATE');
+  for (const a of set.assignments) refuseCorrelatedIns(a.value, 'an UPDATE');
   expectStatementEnd(c);
 
   const end = where?.span.to ?? set.span.to;

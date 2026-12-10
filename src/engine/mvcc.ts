@@ -16,7 +16,7 @@
  * Where a writer is refused when the row has changed — the default — this changes nothing.
  */
 
-import type { Database, Row } from './types.ts';
+import type { Database, Row, Snapshot, TupleHeader } from './types.ts';
 
 export interface Version {
   /** The logical row this is a version of; every version of one row shares it, and so does its lock. */
@@ -32,7 +32,7 @@ export interface Version {
 }
 
 /** Whether `version` is visible to a reader whose snapshot holds `committed`, running as transaction `self`. */
-export function isVisible(version: Version, committed: ReadonlySet<number>, self: number): boolean {
+export function isVisible(version: Pick<Version, 'xmin' | 'xmax'>, committed: ReadonlySet<number>, self: number): boolean {
   const created = version.xmin === self || committed.has(version.xmin);
   if (!created) return false;
   if (version.xmax === null) return true;
@@ -108,4 +108,49 @@ export function explainVisibility(
   }
 
   return { visible: isVisible(version, committed, self), created, removed };
+}
+
+// ------------------------------------------------------------------------------------- versions on the engine's heap
+
+/** A snapshot's lists as sets, made once per snapshot: the executor asks for every version it reads. */
+const setsOf = new WeakMap<Snapshot, { sees: Set<number>; committed: Set<number>; aborted: Set<number> }>();
+function sets(snapshot: Snapshot) {
+  let found = setsOf.get(snapshot);
+  if (!found) {
+    found = { sees: new Set(snapshot.sees), committed: new Set(snapshot.committed), aborted: new Set(snapshot.aborted) };
+    setsOf.set(snapshot, found);
+  }
+  return found;
+}
+
+/** A transaction by name: `T3`, or the data as loaded. */
+export const txnName = (xid: number): string => (xid === 0 ? 'the load' : `T${String(xid)}`);
+
+/** Whether the statement reading under `snapshot` sees this version of a row on the engine's heap (plan.md §29.5 N2). */
+export function sees(header: TupleHeader, snapshot: Snapshot): boolean {
+  return isVisible(header, sets(snapshot).sees, snapshot.xid);
+}
+
+/** Why `snapshot` does not see a version it does not see, in words. */
+export function hiddenBecause(header: TupleHeader, snapshot: Snapshot): string {
+  const { sees: seen, aborted } = sets(snapshot);
+  const made = txnName(header.xmin);
+  if (aborted.has(header.xmin)) return `${made} made it and rolled back`;
+  if (header.xmin !== snapshot.xid && !seen.has(header.xmin)) return `${made} made it and had not committed when this snapshot was taken`;
+  const removed = txnName(header.xmax ?? 0);
+  if (header.xmax === snapshot.xid) return 'this transaction replaced or deleted it itself';
+  return `${removed} replaced or deleted it and had committed when this snapshot was taken`;
+}
+
+/**
+ * Whether a `UNIQUE` index must count this version's key against a new one (plan.md §29.5 N2). What the snapshot sees
+ * counts; and once the statement holds its locks (`uniqueNow`), so does a version committed since and not removed by
+ * a committed transaction — an index does not read a snapshot. Another transaction's key still in flight is not
+ * counted here: the writer waits for it on a lock instead.
+ */
+export function countsForUnique(header: TupleHeader, snapshot: Snapshot): boolean {
+  if (sees(header, snapshot)) return true;
+  if (!snapshot.uniqueNow) return false;
+  const { committed } = sets(snapshot);
+  return committed.has(header.xmin) && (header.xmax === null || !committed.has(header.xmax));
 }

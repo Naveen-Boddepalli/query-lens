@@ -18,6 +18,19 @@ export interface DatasetCatalogueEntry {
 const SHOP_NOT_EXISTS = 'SELECT name\nFROM customers\nWHERE NOT EXISTS (SELECT * FROM orders WHERE orders.customerId = customers.id);';
 
 export const DATASET_CATALOGUE: Record<DatasetId, DatasetCatalogueEntry> = {
+  // plan.md §29.5 V2: a clustered table beside the same rows stored as they arrived, so B3e shows without code.
+  accounts: {
+    label: 'accounts',
+    blurb: 'The same 120 rows twice, inserted out of order: accounts is clustered on id, accounts_heap keeps them as they came.',
+    starterSql: 'SELECT *\nFROM accounts\nWHERE id BETWEEN 41 AND 56;',
+    presets: [
+      { label: 'Range, clustered', sql: 'SELECT *\nFROM accounts\nWHERE id BETWEEN 41 AND 56;' },
+      { label: 'Range, as inserted', sql: 'SELECT *\nFROM accounts_heap\nWHERE id BETWEEN 41 AND 56;' },
+      { label: 'By email, clustered', sql: "SELECT *\nFROM accounts\nWHERE email = 'user50@bank.test';" },
+      { label: 'By email, as inserted', sql: "SELECT *\nFROM accounts_heap\nWHERE email = 'user50@bank.test';" },
+      { label: 'EXPLAIN ANALYZE', sql: 'EXPLAIN ANALYZE\nSELECT *\nFROM accounts\nWHERE id BETWEEN 41 AND 56;' },
+    ],
+  },
   users: {
     label: 'users',
     blurb: '48 rows, indexed on id — the baseline: a 12-page scan against 8 buffer frames.',
@@ -102,6 +115,10 @@ export const DATASET_CATALOGUE: Record<DatasetId, DatasetCatalogueEntry> = {
       { label: 'EXISTS', sql: 'SELECT name\nFROM customers\nWHERE EXISTS (SELECT * FROM orders WHERE orders.customerId = customers.id);' },
       { label: 'NOT EXISTS', sql: SHOP_NOT_EXISTS },
       { label: 'NOT IN meets a NULL', sql: 'SELECT name\nFROM customers\nWHERE id NOT IN (SELECT customerId FROM orders);' },
+      // plan.md §29.5 V1: orders by a customer with no other order of that product — correlated, so an anti-join; the
+      // guests' NULLs drop their own orders and every order beside them, which the NOT EXISTS beside it keeps.
+      { label: 'Correlated NOT IN', sql: 'SELECT o.id\nFROM orders AS o\nWHERE o.customerId NOT IN (\n  SELECT p.customerId FROM orders AS p\n  WHERE p.productId = o.productId AND p.id <> o.id);' },
+      { label: '… as NOT EXISTS', sql: 'SELECT o.id\nFROM orders AS o\nWHERE NOT EXISTS (\n  SELECT * FROM orders AS p\n  WHERE p.productId = o.productId AND p.id <> o.id AND p.customerId = o.customerId);' },
       // plan.md §27.5 S3: the same three customers, by set difference.
       { label: 'EXCEPT', sql: 'SELECT id\nFROM customers\nEXCEPT\nSELECT customerId\nFROM orders;' },
       // plan.md §27.5 S4: every customer and every order, each unmatched row once; then every pair.
