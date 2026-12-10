@@ -146,3 +146,15 @@ test('a crash in the middle of a BEGIN makes its transaction a loser, and recove
   await run(page, 'COMMIT');
   await expect(page.getByText('No transaction is open, so there is nothing to commit.').first()).toBeVisible();
 });
+
+// plan.md §29.5 K1: with the log on, a write's B+Tree is the one the last write left, kept with the log.
+test('with the log on, the second write runs on the B+Tree the first one left', async ({ page }) => {
+  await page.goto('/playground');
+  await logOn(page);
+  await run(page, "INSERT INTO users VALUES (49, 'zed', 'zed@example.com', 30)");
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByText(/Its B\+Tree was built from its heap, as this is .users.'s first write/).first()).toBeVisible();
+  await run(page, "INSERT INTO users VALUES (50, 'ann', 'ann@example.com', 31)");
+  await page.getByLabel('Scrub to step').press('End');
+  await expect(page.getByText(/Its B\+Tree is the one the log kept from the last write to .users./).first()).toBeVisible();
+});

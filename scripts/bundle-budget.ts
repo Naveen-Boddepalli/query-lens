@@ -537,6 +537,9 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /tools/page 210 → 215, /tools/planner 235 → 239, /tools/isolation 220 → 224, /tools/concurrency 225 → 228,
  *    /tools/schedule 235 → 239, /tools/join-order 207 → 212, /tools/histograms 215 → 219, /tools/latch-crabbing 212 →
  *    216, /docs/concepts/btree 230 → 235, /docs/concepts/buffer-pool 210 → 214 and the SessionsDialog opt-in 27 → 31.
+ *  - 2026-12-10, plan.md §29.5 K1: a logged write asks the log for its kept B+Trees instead of building them, a few
+ *    lines in `runQuery` (the trees themselves, `keptIndexes.ts`, load with the log's own files). /practice, which ran
+ *    0.2 under its budget, went 0.2 over: 215 → 219, measured + 3, rounded up.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 207, note: 'the landing page' },
@@ -550,7 +553,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/compare', roots: [P('ComparePage')], kb: 222, note: 'index vs scan, policy vs policy, hash vs sort, join algorithms, B+Tree vs. LSM, apply vs. unnest' },
   { route: '/trace', roots: [P('TracePage')], kb: 211, note: 'the trace inspector' },
   { route: '/progress', roots: [P('ProgressPage')], kb: 122, note: 'the progress dashboard' },
-  { route: '/practice', roots: [P('PracticePage')], kb: 215, note: 'generated questions with engine-computed answers, and a Leitner schedule' },
+  { route: '/practice', roots: [P('PracticePage')], kb: 219, note: 'generated questions with engine-computed answers, and a Leitner schedule' },
   { route: '/challenges', roots: [P('ChallengesPage')], kb: 234, note: 'challenge index' },
   { route: '/challenges/:id', roots: [P('ChallengePage')], kb: 354, note: 'one challenge' },
   { route: '/settings', roots: [P('SettingsPage')], kb: 117, note: 'preferences' },

@@ -3484,7 +3484,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 
 | ID | Rel. | Item | Shape | Cost |
 |---|---|---|---|---|
-| **K1** | 5.2 | **Indexes that last** | With the log on (and only then, rule 10), a table's B+Trees live on the engine's disk beside I2's heap pages, kept between statements and updated by each write — a real insert splits a real leaf, a delete leaves it under-full — instead of bulk-loaded from the heap each time. Oracle: after every statement of a fuzzed script, the kept tree holds exactly the entries a tree built from the heap holds, and passes the existing B+Tree invariants. | 1–2 wk |
+| **K1** | 5.2 | **Indexes that last** — **done, 2026-12-10** (`src/engine/recovery/keptIndexes.ts`: `EngineLog.indexes` keeps each table's trees, their entries pointing at physical slots; a statement's view translates them to its heap's positions and back, a gone row's separator keeping its place with a half position; `StatementLog.indexes` hands `runQuery` the kept trees, `finish` keeps what the write left; a rollback's compensation records undo index entries logically; a crash drops the trees and the next write rebuilds them. `keptIndexes.test.ts` is the oracle, on fuzzed scripts with rollbacks, checkpoints and crashes) | With the log on (and only then, rule 10), a table's B+Trees live on the engine's disk beside I2's heap pages, kept between statements and updated by each write — a real insert splits a real leaf, a delete leaves it under-full — instead of bulk-loaded from the heap each time. Oracle: after every statement of a fuzzed script, the kept tree holds exactly the entries a tree built from the heap holds, and passes the existing B+Tree invariants. | 1–2 wk |
 | **K2** | 5.2 | **Logged index pages** (reverses §28.9's decline; owner's call) | Index inserts and deletes are logged per page, like I2's heap records, and a split is logged as a *nested top action* that is never undone once complete, while the key's insert is undone logically. Recovery redoes a split and undoes an uncommitted key. Oracle: after any crash and recovery, K1's kept tree equals the tree built from the recovered heap. | 2 wk |
 | **K3** | 5.2 | **A free-space map** | I2 leaves a deleted row's slot empty for good, and an insert always takes the next slot. A free-space map records each heap page's free slots, an insert takes the first page with room, and the map itself is a page the log keeps. Variable-length rows and overflow pages stay out (§29.10): the engine's page holds a fixed number of rows, and making it hold bytes would move every pinned page count. | 3–4 days |
 
@@ -3547,7 +3547,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
   Playground session". *(2026-12-10, N4: `sessionsCrash.test.ts`, `e2e/sessions.spec.ts`.)*
 
 **5.2 — One disk**
-- [ ] With the log on, an `INSERT` splits a kept leaf, and a fuzzed script's kept trees always equal trees built from
+- [x] With the log on, an `INSERT` splits a kept leaf, and a fuzzed script's kept trees always equal trees built from
   the heap. *(K1.)*
 - [ ] If the owner approves K2: a crash after an uncommitted insert that split a leaf recovers to a tree with the
   split redone and the key undone; the *Logging and recovery* row's missing cell is empty. *(K2.)*
@@ -3571,7 +3571,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 | **The v5 plan (§29)** | **Decided, 2026-12-07 (owner)** — "Start 5.0"; on `version/v5`, cut from `main` at `a557b79`; one item per commit, as v3 and v4 were. N1, K2 and V1 stay the owner's calls | now | — |
 | A second Playground session (N1–N4) | **Decided, 2026-12-07 (owner)** — "Start 5.1"; reverses §28.10's "no second Playground session", whose trigger was circular. N3 is cut by N0 (next row) | 5.1 | — |
 | Generators or statement-level waits (N0) | **Decided, 2026-12-07 — statement-level waits (b)**, by N0's measurements (below). N3 is cut with generators; N1 builds on the engine's lock table at row granularity | 5.1 | A lesson that needs a pin or latch contended mid-statement in the Playground, not `/tools/latch-crabbing` |
-| Kept indexes (K1) | **Proposed** — opt-in with the log, so no pinned number moves | 5.2 | — |
+| Kept indexes (K1) | **Done, 2026-12-10** — opt-in with the log, so no pinned number moves | 5.2 | — |
 | Logged index pages (K2) | **Declined for v4 (owner, 2026-12-04); proposed for v5** — K1 removes the reason it was declined (no index page outlived a statement) | after K1 | The owner's yes |
 | Correlated `IN (subquery)` (V1) | **Decided, 2026-12-07 (owner)** — "Build V1 too"; built as a rewrite into `[NOT] EXISTS`, the semi-join S1 already plans, rather than through Q4's apply | 5.0 | — |
 | Variable-length rows, overflow pages | **Declined for v5** — a page of bytes, not rows, moves every pinned page count in the app | — | A lesson that needs a row larger than a page |

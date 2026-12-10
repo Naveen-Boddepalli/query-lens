@@ -816,9 +816,17 @@ index entries of the rows it touches.
 - **A checkpoint truncates the log.** After its end record, the log is cut before the oldest record a restart could
   need — the oldest of the checkpoint's begin record, the oldest recLSN in the dirty page table, and the first record of
   each running transaction — and the dialog says how many records went. The model on `/tools/wal` keeps its whole log.
-- **What the engine's log does not do:** index pages are not logged — the engine builds a table's indexes from its
-  heap for each statement, so the heap is the whole durable state, and an index is rebuilt from the rows after a
-  recovery, not recovered itself; a clustered table, whose rows move to stay in key order, is refused; a row changed by a
+- **With the log on, a table's indexes last.** A table's B+Trees are built from its heap on its first logged write,
+  then kept with the log and changed only by the writes themselves: an insert goes into the kept tree and splits a
+  real leaf, and the split is still there for the next statement; a delete takes its entry out with the real delete,
+  borrowing or merging as it must; a rollback takes each change's entries back out (or puts them back) as it undoes
+  the row. So a kept tree's shape is its history, and often not the shape a build would pack — but after every
+  statement it holds exactly the entries a tree built from the heap holds (`keptIndexes.test.ts` checks this, and the
+  B+Tree's invariants, after every statement of fuzzed scripts with rollbacks, checkpoints and crashes among them).
+  Without the log every statement still builds its trees from the rows, so no page count a lesson shows moves.
+- **What the engine's log does not do:** index pages are not logged — the kept trees are not in any log record, so
+  the heap is the whole durable state: a crash throws the kept trees away, and the next write builds them again from
+  the recovered heap rather than recovering them; a clustered table, whose rows move to stay in key order, is refused; a row changed by a
   transaction that has not ended is its alone, and a second statement that would change it is refused, not made to
   wait; a database that is edited, reloaded or switched is not the one the log holds, and writes are not logged until
   you start the log again from it; and the pool's size and page size are the log's own once it starts, so changing them
