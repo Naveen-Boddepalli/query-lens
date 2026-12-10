@@ -537,9 +537,12 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /tools/page 210 → 215, /tools/planner 235 → 239, /tools/isolation 220 → 224, /tools/concurrency 225 → 228,
  *    /tools/schedule 235 → 239, /tools/join-order 207 → 212, /tools/histograms 215 → 219, /tools/latch-crabbing 212 →
  *    216, /docs/concepts/btree 230 → 235, /docs/concepts/buffer-pool 210 → 214 and the SessionsDialog opt-in 27 → 31.
+ *  - 2026-12-10, the 5.0.0 release (PR #52): N2's growth left /practice at 215.0 of 215 locally, with nothing to
+ *    spare, and CI's build measured it at 215.2 — the first CI run on v5's bundle, since `version/v5` was never a
+ *    PR. /practice 215 → 218, measured + 3. No other route was within 0.5 kB of its budget.
  *  - 2026-12-10, plan.md §29.5 K1: a logged write asks the log for its kept B+Trees instead of building them, a few
  *    lines in `runQuery` (the trees themselves, `keptIndexes.ts`, load with the log's own files). /practice, which ran
- *    0.2 under its budget, went 0.2 over: 215 → 219, measured + 3, rounded up.
+ *    0.2 under its budget, went 0.2 over: 215 → 219, measured + 3, rounded up — above the release's 218, so 219 stands.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 207, note: 'the landing page' },

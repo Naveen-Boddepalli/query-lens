@@ -37,7 +37,8 @@ Semantic versioning: `2.x` is the v2 plan's releases (plan.md §25.3); a `2.0.0`
 the whole of §25.8's 2.0 checklist. Anything before that on `version/v2` is unreleased work. `3.x` is the v3 plan's
 (plan.md §27): `3.0.0` ships every buildable §27 item at once — its five releases, 3.0–3.4, were built before
 any was cut, so they share one version. `4.x` is the v4 plan's (plan.md §28), and `4.0.0` is the same: 4.0–4.3 and
-U6, built before any was cut.
+U6, built before any was cut. `5.x` is the v5 plan's (plan.md §29); `5.0.0` ships its first two releases, 5.0 and 5.1,
+built before either was cut. 5.2–5.4 come after it, as minor versions.
 
 ## Releasing the packages
 

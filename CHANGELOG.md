@@ -20,6 +20,15 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   checkpoints and crashes, each kept tree holds exactly the entries a tree built from the heap holds and passes the
   B+Tree invariants, though its shape is often not the one a build would pack. Without the log every statement still
   builds its trees from the rows, so no pinned page count moves.
+
+## [5.0.0] - 2026-12-10
+
+The first two releases of the **v5** plan (plan.md §29) — 5.0, *Honest again* (W1, V1, V2), and 5.1, *Two sessions*
+(N0–N2, N4; N3 cut by N0's spike) — built on `version/v5` before either was cut, so they share one version. 5.2–5.4
+are still to build and are not in this release.
+
+### Added
+
 - **A crash with two sessions open** (plan.md §29.5 N4). The *Two sessions* dialog's new *Machine* row (on *Locks*)
   checkpoints and crashes the machine both sessions share. A crash ends both transactions and loses any waiting or
   queued statement and every lock; ARIES restarts at once on the engine's log — analysis finds each running
@@ -2195,7 +2204,8 @@ the plan for what comes next is §25. (The tag marks the deployed commit; this v
 - Tested CSP security headers
 - 326 unit tests, 14 end-to-end tests
 
-[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v4.0.0...HEAD
+[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.0.0...HEAD
+[5.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.0.0
 [4.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v4.0.0
 [3.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v3.0.0
 [2.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v2.0.0
