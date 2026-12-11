@@ -25,11 +25,14 @@
  */
 
 import type { Emit } from '../trace.ts';
-import type { Database, Row, Table } from '../types.ts';
+import type { Database, IndexBuildOptions, Row, Table } from '../types.ts';
+import type { BPlusTree } from '../index/btree.ts';
 import type { Heap, Page } from '../storage/page.ts';
 import type { BufferPool, PoolAttachment } from '../storage/bufferPool.ts';
 import type { BufferState } from '../storage/policy.ts';
 import type { Cell, LogRecord, PageId, TxnState } from './wal.ts';
+import { viewKept } from './keptIndexes.ts';
+import type { KeptIndexes } from './keptIndexes.ts';
 
 export interface LoggedTable {
   /** The table's heap pages, in order: slot `rid` is on `pages[⌊rid / rowsPerPage⌋]`. */
@@ -81,6 +84,11 @@ export interface EngineLog {
   tables: Record<string, LoggedTable>;
   /** The page id the next new heap page takes; index pages are numbered past it, for one statement at a time. */
   nextPageId: PageId;
+  /**
+   * Each table's B+Trees as the last write left them (plan.md §29.5 K1), kept between statements and changed by each
+   * write. Not logged: a crash throws them away, and the next write builds them again from the recovered heap.
+   */
+  indexes?: KeptIndexes;
   disk: Record<PageId, PageImage>;
   resident: Record<PageId, ResidentPage>;
   /** The pool's frames between statements: only heap pages stay. */
@@ -385,6 +393,8 @@ export class StatementLog {
   /** The slots it emptied and the ones it filled. */
   private readonly removed = new Set<number>();
   private readonly inserted: number[] = [];
+  /** The statement's view of the table's kept B+Trees, which it changes in place, and how to keep what it leaves. */
+  private view: ReturnType<typeof viewKept> | undefined;
 
   constructor(log: EngineLog, table: Table, emit: Emit, options: { bufferFrames: number; rowsPerPage: number }) {
     const refused = settingsRefusal(log, options);
@@ -415,6 +425,25 @@ export class StatementLog {
   /** Where the statement's index pages begin: past every heap page, and past one more for an insert's new page. */
   firstIndexPage(): number {
     return this.state.nextPageId + 1;
+  }
+
+  /**
+   * The table's B+Trees for this statement (plan.md §29.5 K1): the ones the log kept from the last write, numbered past
+   * the heap — or, on the table's first logged write, built from its heap as every unlogged statement's are.
+   */
+  indexes(heap: Heap, build: IndexBuildOptions | undefined): Record<string, BPlusTree> {
+    this.view = viewKept(this.state, this.table, heap, this.firstIndexPage(), build);
+    return this.view.trees;
+  }
+
+  /** What the result step says of the table's trees: kept from the last write, or built for the first time. */
+  treesNote(): string {
+    const count = Object.keys(this.view?.trees ?? {}).length;
+    if (count === 0) return '';
+    const them = count === 1 ? 'Its B+Tree' : `Its ${String(count)} B+Trees`;
+    return this.view!.kept
+      ? ` ${them} ${count === 1 ? 'is the one' : 'are the ones'} the log kept from the last write to \`${this.table.name}\`, changed in place by this one and kept again for the next.`
+      : ` ${them} ${count === 1 ? 'was' : 'were'} built from its heap, as this is \`${this.table.name}\`'s first write since the log began or recovered; the log keeps ${count === 1 ? 'it' : 'them'}, as this write left ${count === 1 ? 'it' : 'them'}, for the next.`;
   }
 
   bind(pool: BufferPool): void {
@@ -494,6 +523,10 @@ export class StatementLog {
     const t = this.state.tables[this.table.name]!;
     t.rids = [...t.rids.filter((rid) => !this.removed.has(rid)), ...this.inserted];
     t.nextRid = Math.max(t.nextRid, ...this.inserted.map((r) => r + 1));
+    // The trees as the statement left them, kept for the next one.
+    if (this.view && Object.keys(this.view.trees).length > 0) {
+      this.state.indexes = { ...this.state.indexes, [this.table.name]: this.view.back(this.view.trees, this.state) };
+    }
     this.machine.settle();
     const s = this.state;
     s.expected = { tables: { ...s.expected.tables, [this.table.name]: { ...this.table, rows: [...rows] } } };
@@ -508,11 +541,12 @@ export class StatementLog {
 
 /** The narration a logged write's result step adds. */
 export function loggedNote(statement: StatementLog): string {
-  if (statement.changed === 0) return ' Nothing changed, so nothing was logged.';
+  const trees = statement.treesNote();
+  if (statement.changed === 0) return ` Nothing changed, so nothing was logged.${trees}`;
   const s = statement.state;
   const inBuffer = s.logBuffer.length;
   const open = s.session === statement.txn ? 'until `COMMIT` or `ROLLBACK`' : 'until you commit or roll it back in Durability';
-  return ` Logged as ${statement.txn}: ${String(statement.records)} ${statement.records === 1 ? 'record' : 'records'}, and ${String(inBuffer)} in the log buffer, durable through LSN ${String(s.flushedLSN)}. ${statement.txn} stays open ${open}.`;
+  return ` Logged as ${statement.txn}: ${String(statement.records)} ${statement.records === 1 ? 'record' : 'records'}, and ${String(inBuffer)} in the log buffer, durable through LSN ${String(s.flushedLSN)}. ${statement.txn} stays open ${open}.${trees}`;
 }
 
 /** A statement's refusal, as `runQuery` tests for one without importing this file. */

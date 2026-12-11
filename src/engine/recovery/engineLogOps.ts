@@ -24,6 +24,7 @@ import { cellText } from './wal.ts';
 import type { Cell, CrashCell, CrashImage, FrameState, LogRecord, PageId, RecoveryReport, WalEffect, WalState } from './wal.ts';
 import { LogMachine, StatementLog, cellKey, cellNow, inSync, isRefusal, loggedNote, parseCellKey, settingsRefusal } from './engineLog.ts';
 import type { EngineLog, EngineTxn, PageImage } from './engineLog.ts';
+import { undoIndexEntry } from './keptIndexes.ts';
 
 export type LogOp =
   | { op: 'commit'; txn: string }
@@ -420,6 +421,8 @@ class Operation {
       if (!this.fetch(u.page)) return `No-steal: there is no frame to bring page ${String(u.page)} back into.`;
       const clr = this.append({ type: 'clr', txn: t.txn, page: u.page, key: u.key, after: u.before, undoNextLSN: u.prevLSN });
       this.machine.apply(u.page, u.key, u.before, clr.lsn, t.txn);
+      // The kept B+Trees are not logged, so their entries are undone logically, with the row (plan.md §29.5 K1).
+      undoIndexEntry(s, u.key, u.after, u.before);
       const { table, rid } = parseCellKey(u.key);
       this.say(
         this.trace
@@ -562,10 +565,13 @@ export function applyLogOp(log: EngineLog, op: LogOp, options: EngineOptions): L
         break;
       }
       const lost = run.stop();
+      // Index pages are not logged (plan.md §29.5 K1), so nothing says which of their changes reached the disk.
+      const hadTrees = s.indexes !== undefined;
+      delete s.indexes;
       // What the Playground holds now is what the disk holds: the pool's copies went with the machine.
       s.expected = diskDatabase(s);
       notes.push(
-        `The machine stops. Gone: ${String(lost.frames)} ${lost.frames === 1 ? 'page' : 'pages'} in the pool (${String(lost.dirty)} dirty), ${String(lost.records)} unflushed log ${lost.records === 1 ? 'record' : 'records'}, and ${String(lost.txns)} running ${lost.txns === 1 ? 'transaction' : 'transactions'}. Kept: the disk, the durable log (through LSN ${String(s.flushedLSN)}) and the master record.`,
+        `The machine stops. Gone: ${String(lost.frames)} ${lost.frames === 1 ? 'page' : 'pages'} in the pool (${String(lost.dirty)} dirty), ${String(lost.records)} unflushed log ${lost.records === 1 ? 'record' : 'records'}, and ${String(lost.txns)} running ${lost.txns === 1 ? 'transaction' : 'transactions'}. Kept: the disk, the durable log (through LSN ${String(s.flushedLSN)}) and the master record.${hadTrees ? ' The kept B+Trees go too: their pages are not logged, so no record says which of their changes reached the disk, and the next write builds them again from the recovered heap.' : ''}`,
       );
       break;
     }

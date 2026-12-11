@@ -614,21 +614,25 @@ body {
 /**
  * The lit top edge shared by every elevated card. A `::before` rather than a
  * border so it sits *inside* the radius and does not fight the real border.
+ * Layered in `components` so utility positioning (`sticky`, `fixed`, `absolute`)
+ * on an elevated panel isn't overridden by unlayered `position: relative`.
  */
-.ql-sheen {
-  position: relative;
-}
-.ql-sheen::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding-top: 1px;
-  background: var(--sheen);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  pointer-events: none;
+@layer components {
+  .ql-sheen {
+    position: relative;
+  }
+  .ql-sheen::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding-top: 1px;
+    background: var(--sheen);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
 }
 
 /**
@@ -666,26 +670,28 @@ body {
 /* A card's edge lighting up in the spectrum on hover. `::after`, because
    `.ql-sheen` already owns `::before`; same mask trick so it stays a 1px ring
    inside the radius. */
-.ql-ring-spectrum {
-  position: relative;
-}
-.ql-ring-spectrum::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  padding: 1px;
-  background-image: var(--gradient-spectrum);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  opacity: 0;
-  transition: opacity var(--dur-base) var(--ease-morph);
-  pointer-events: none;
-}
-.ql-ring-spectrum:hover::after,
-.ql-ring-spectrum:focus-visible::after {
-  opacity: 1;
+@layer components {
+  .ql-ring-spectrum {
+    position: relative;
+  }
+  .ql-ring-spectrum::after {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background-image: var(--gradient-spectrum);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    opacity: 0;
+    transition: opacity var(--dur-base) var(--ease-morph);
+    pointer-events: none;
+  }
+  .ql-ring-spectrum:hover::after,
+  .ql-ring-spectrum:focus-visible::after {
+    opacity: 1;
+  }
 }
 
 /* Stage colour as a registered property, so a panel or chip that changes

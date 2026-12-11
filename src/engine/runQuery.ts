@@ -444,7 +444,10 @@ export function runQuery(
   const versionedWrite = !logged && heap.snapshot !== undefined && (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete');
   const newPages = versionedWrite ? Math.ceil(table.rows.length / options.rowsPerPage) + 1 : 0;
   const heapRoom = heap.pages.length + newPages;
-  const trees = buildIndexes(heap, indexSpecsOf(table), undefined, logged?.firstIndexPage() ?? heapRoom, options.indexBuild, table.clusteredKey);
+  // With the log on, a write runs on the trees the log kept from the last one (plan.md §29.5 K1).
+  const trees = logged
+    ? logged.indexes(heap, options.indexBuild)
+    : buildIndexes(heap, indexSpecsOf(table), undefined, heapRoom, options.indexBuild, table.clusteredKey);
   const locks = createLockManager(emit);
   const writer = versionedWrite
     ? new VersionWriter(heap, heap.snapshot!, options.rowsPerPage, nextRowOf(storedTable(table, db).versions ?? []))

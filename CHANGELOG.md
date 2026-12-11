@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Work toward **v5** (plan.md §29), on `version/v5`.
+
+### Added
+
+- **Indexes that last** (plan.md §29.5 K1). With the log on, a table's B+Trees are built from its heap on its first
+  logged write and then kept with the log, changed only by the writes themselves: an `INSERT` goes into the kept tree
+  and splits a real leaf, and the split is still there for the next statement; a `DELETE` takes its entry out with the
+  real delete; a rollback undoes each change's entries as it undoes the row. A crash throws the kept trees away (index
+  pages are still not logged), and the next write builds them again from the recovered heap. Each logged write's result
+  step says whether its trees were kept or built. The oracle: after every statement of fuzzed scripts with rollbacks,
+  checkpoints and crashes, each kept tree holds exactly the entries a tree built from the heap holds and passes the
+  B+Tree invariants, though its shape is often not the one a build would pack. Without the log every statement still
+  builds its trees from the rows, so no pinned page count moves.
+
 ## [5.0.0] - 2026-12-10
 
 The first two releases of the **v5** plan (plan.md §29) — 5.0, *Honest again* (W1, V1, V2), and 5.1, *Two sessions*

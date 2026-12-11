@@ -205,12 +205,16 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Logging and recovery',
-    text: 'No transaction runs during recovery: both sessions wait until it finishes; index pages are not logged but rebuilt from the heap',
+    text: 'No transaction runs during recovery: both sessions wait until it finishes; index pages are kept between writes but not logged, so a crash throws them away and the next write rebuilds them from the heap',
     claims: [
       { phrase: 'No transaction runs during recovery', probes: [RECOVERY_RUNS_WHOLE] },
       {
-        phrase: 'index pages are not logged but rebuilt from the heap',
-        probes: [holds(() => !/\b(trees|indexPages|indexRecord)\b/.test(sourceOf('engine/recovery/engineLog.ts')))],
+        // No log record names an index page (K2 would add one), and a crash drops the kept trees (plan.md §29.5 K1).
+        phrase: 'index pages are kept between writes but not logged, so a crash throws them away and the next write rebuilds them from the heap',
+        probes: [
+          holds(() => !/type: '(index|split)/.test(sourceOf('engine/recovery/wal.ts'))),
+          holds(() => sourceOf('engine/recovery/engineLogOps.ts').includes('delete s.indexes;')),
+        ],
       },
     ],
   },
