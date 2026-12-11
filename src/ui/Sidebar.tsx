@@ -32,7 +32,7 @@ export function Sidebar({ onSelect }: { onSelect?: () => void }) {
     <aside className="sidebar-nav w-full shrink-0 border-r border-edge bg-surface-2 lg:w-64">
       <nav
         aria-label="Pipeline stages"
-        className="p-4 lg:sticky lg:top-[3.5625rem] lg:max-h-[calc(100dvh-3.5625rem)] lg:overflow-y-auto"
+        className="p-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto"
       >
         <div className="mb-4 hidden items-center justify-between lg:flex">
           <span className="font-mono text-label font-medium tracking-wide uppercase text-ink-dim">

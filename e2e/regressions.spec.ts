@@ -547,28 +547,29 @@ test('the navbar stays reachable at the footer and upward wheel scrolls off the 
     const footer = page.locator('footer');
     await expect(footer).toBeAttached();
 
-    // Scroll all the way down so the footer is in view.
+    // Scroll the unified scroll shell all the way down so the footer is in view.
     await page.evaluate(() => {
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+      const shell = document.querySelector('[data-scroll-shell]');
+      if (shell) shell.scrollTo({ top: shell.scrollHeight, behavior: 'instant' });
     });
     await expect(footer).toBeInViewport();
 
-    // TopNav stays pinned at the top of the viewport even while the footer is on screen.
+    // Window itself stays un-scrolled (single scrollport), and TopNav stays pinned above it.
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
     const headerBox = await page.getByRole('banner').boundingBox();
     expect(headerBox, `${path}: header missing`).not.toBeNull();
-    expect(headerBox!.y, `${path}: header scrolled off top`).toBeGreaterThanOrEqual(-1);
-    expect(headerBox!.y, `${path}: header not stuck at top`).toBeLessThanOrEqual(1);
+    expect(headerBox!.y, `${path}: header pushed off top`).toBeGreaterThanOrEqual(0);
+    expect(headerBox!.y, `${path}: header dropped down`).toBeLessThan(100);
 
     // On document routes (everything except /playground), scrolling up over the main
-    // content area must immediately scroll the window rather than getting trapped in
-    // an inner scroll pane while the footer stays pinned below.
+    // content area must immediately scroll off the footer in the same container.
     if (path !== '/playground') {
-      const before = await page.evaluate(() => window.scrollY);
+      const before = await page.evaluate(() => document.querySelector('[data-scroll-shell]')!.scrollTop);
       expect(before, `${path}: should have scrolled down`).toBeGreaterThan(100);
       await page.mouse.move(680, 300);
       await page.mouse.wheel(0, -180);
       await expect
-        .poll(() => page.evaluate(() => window.scrollY), { timeout: 2000 })
+        .poll(() => page.evaluate(() => document.querySelector('[data-scroll-shell]')!.scrollTop), { timeout: 2000 })
         .toBeLessThan(before);
     }
   }
@@ -578,21 +579,24 @@ test('the navbar stays reachable at the footer and upward wheel scrolls off the 
   const rail = page.getByRole('complementary', { name: 'Settings' });
   await expect(rail).toBeVisible();
   expect(await rail.evaluate((el) => getComputedStyle(el).position)).toBe('sticky');
-  await page.evaluate(() => { window.scrollTo({ top: 450, behavior: 'instant' }); });
+  await page.evaluate(() => {
+    document.querySelector('[data-scroll-shell]')?.scrollTo({ top: 450, behavior: 'instant' });
+  });
   const navBox = await page.getByRole('banner').boundingBox();
   const railBox = await rail.boundingBox();
   expect(navBox).not.toBeNull();
   expect(railBox).not.toBeNull();
   expect(railBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height - 1);
 
-  // Navigating from a scrolled footer link resets window scroll to the top of the next route.
+  // Navigating from a scrolled footer link resets scroll to the top of the next route.
   await page.goto('/tools');
   const footer = page.locator('footer');
   await expect(footer).toBeVisible();
   await page.evaluate(() => {
-    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+    const shell = document.querySelector('[data-scroll-shell]');
+    if (shell) shell.scrollTo({ top: shell.scrollHeight, behavior: 'instant' });
   });
   await footer.getByRole('navigation', { name: 'Documentation' }).getByRole('link', { name: 'FAQ' }).click();
   await expect(page).toHaveURL(/\/docs\/faq$/);
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+  await expect.poll(() => page.evaluate(() => document.querySelector('[data-scroll-shell]')!.scrollTop)).toBe(0);
 });

@@ -19,13 +19,14 @@ const SpotlightDialog = lazy(() =>
  * Root layout shell — persistent across all pages: disclaimer bar, top nav, the
  * routed page (`<Outlet />`), footer.
  *
- * Only `/playground` pins `data-app-shell` to one viewport on desktop
- * (`lg:h-dvh`), so a long Playground result scrolls inside its own panel rather
- * than growing the page (the regression §15.5 caught, `e2e/regressions.spec.ts`
- * guards). Even there, `data-app-shell` avoids `overflow: hidden` so the
- * sticky `TopNav` keeps sticking to the window when scrolling down to the
- * footer. Every other route scrolls the window directly — a single vertical
- * scrollbar with no inner scroll pane trapping the user above the footer.
+ * On desktop (`lg`+), every route except `/` locks `data-app-shell` to the
+ * viewport height (`lg:h-dvh lg:overflow-hidden`) with `TopNav` pinned above a
+ * single `lg:overflow-y-auto` scroll container (`data-scroll-shell`) that holds
+ * both `<Outlet />` and `<Footer />`. That keeps `TopNav` permanently reachable
+ * without floating over scrolled content, gives every tool/docs/index page one
+ * scrollbar with no scroll-chaining trap above the footer, and lets `/playground`
+ * fill 100% of the first viewport (`lg:h-full`) while keeping the footer below
+ * the fold. `/` (`isLanding`) scrolls the window as a normal marketing page.
  *
  * `snap-sections` arms the mobile scroll-snap (§16.2 item 10) that
  * PlaygroundPage's `.snap-section` children expect; it is inert elsewhere.
@@ -39,16 +40,23 @@ const SpotlightDialog = lazy(() =>
 export function Layout() {
   const { pathname, search, hash } = useLocation();
   const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  const isLanding = normalizedPath === '/';
   const isPlayground = normalizedPath === '/playground';
   const isStudy = normalizedPath === '/study';
   const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
   const prevPathname = useRef(pathname);
+  const scrollShellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (prevPathname.current === pathname) return;
     prevPathname.current = pathname;
-    if (!hash && typeof window.scrollTo === 'function' && window.scrollY > 0) {
-      window.scrollTo({ top: 0, behavior: 'instant' });
+    if (!hash) {
+      if (scrollShellRef.current && scrollShellRef.current.scrollTop > 0) {
+        scrollShellRef.current.scrollTo({ top: 0, behavior: 'instant' });
+      }
+      if (typeof window.scrollTo === 'function' && window.scrollY > 0) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
     }
   }, [pathname, hash]);
 
@@ -84,7 +92,7 @@ export function Layout() {
         data-app-shell
         className={[
           'snap-sections flex min-h-dvh w-full min-w-0 max-w-full flex-col',
-          isPlayground ? 'lg:h-dvh lg:overflow-x-clip' : '',
+          isLanding ? '' : 'lg:h-dvh lg:overflow-hidden',
         ].join(' ')}
       >
         {/* The brand line: the eight stage colours, end to end. */}
@@ -93,19 +101,30 @@ export function Layout() {
         {!isStudy && <TopNav />}
         {showHint && <FirstVisitHint />}
         <div
+          ref={scrollShellRef}
+          data-scroll-shell
           className={[
-            'flex min-h-0 min-w-0 w-full max-w-full flex-1',
-            isPlayground ? 'lg:overflow-y-auto' : '',
+            'flex min-h-0 min-w-0 w-full max-w-full flex-1 flex-col',
+            isLanding ? '' : 'lg:overflow-y-auto',
           ].join(' ')}
         >
-          <Outlet />
+          <div
+            className={[
+              'flex min-w-0 w-full max-w-full flex-col',
+              isPlayground
+                ? 'flex-1 lg:flex-none lg:min-h-0 lg:h-full lg:overflow-hidden'
+                : 'flex-1 lg:flex-none lg:min-h-full',
+            ].join(' ')}
+          >
+            <Outlet />
+          </div>
+          {!isStudy && (
+            <Suspense fallback={null}>
+              <Footer />
+            </Suspense>
+          )}
         </div>
       </div>
-      {!isStudy && (
-        <Suspense fallback={null}>
-          <Footer />
-        </Suspense>
-      )}
       {!isStudy && isSpotlightOpen && (
         <Suspense fallback={null}>
           <SpotlightDialog onClose={() => setIsSpotlightOpen(false)} />

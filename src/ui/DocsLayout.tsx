@@ -73,7 +73,7 @@ export function DocsLayout() {
           mobileMenuOpen ? 'block' : 'hidden lg:block'
         }`}
       >
-        <nav aria-label="Docs navigation" className="p-4 lg:sticky lg:top-[3.5625rem] lg:max-h-[calc(100dvh-3.5625rem)] lg:overflow-y-auto">
+        <nav aria-label="Docs navigation" className="p-4 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto">
           {DOCS_NAV.map((group) => (
             <div key={group.title} className="mb-5">
               <div className="mb-2 flex items-center justify-between">
