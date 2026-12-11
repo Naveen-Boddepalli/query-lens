@@ -69,11 +69,11 @@ export function DocsLayout() {
 
       {/* Responsive sticky sidebar */}
       <aside
-        className={`sidebar-nav shrink-0 border-r border-edge bg-surface-2 lg:sticky lg:top-0 lg:h-full lg:w-64 lg:overflow-y-auto lg:block ${
+        className={`sidebar-nav shrink-0 border-r border-edge bg-surface-2 lg:w-64 lg:block ${
           mobileMenuOpen ? 'block' : 'hidden lg:block'
-        } p-4`}
+        }`}
       >
-        <nav aria-label="Docs navigation">
+        <nav aria-label="Docs navigation" className="p-4 lg:sticky lg:top-[3.5625rem] lg:max-h-[calc(100dvh-3.5625rem)] lg:overflow-y-auto">
           {DOCS_NAV.map((group) => (
             <div key={group.title} className="mb-5">
               <div className="mb-2 flex items-center justify-between">
@@ -113,7 +113,7 @@ export function DocsLayout() {
         </nav>
       </aside>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-6 lg:p-10">
+      <div className="min-w-0 flex-1 p-6 lg:p-10">
         {/* Breadcrumb navigation */}
         <nav aria-label="Breadcrumbs" className="mb-6 flex flex-wrap items-center gap-2 text-label text-ink-dim">
           <Link to="/docs" className="transition hover:text-ink">

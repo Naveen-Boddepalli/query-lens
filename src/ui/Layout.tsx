@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { DisclaimerBanner } from './DisclaimerBanner.tsx';
 import { FirstVisitHint } from './FirstVisitHint.tsx';
@@ -19,14 +19,13 @@ const SpotlightDialog = lazy(() =>
  * Root layout shell — persistent across all pages: disclaimer bar, top nav, the
  * routed page (`<Outlet />`), footer.
  *
- * The nav+content block (`data-app-shell`) is exactly one viewport tall on
- * desktop for every route *except* the landing page: `lg:h-dvh
- * lg:overflow-hidden` is what keeps a long Playground result scrolling inside
- * its own panel rather than growing the page (the regression §15.5 caught,
- * `e2e/regressions.spec.ts` guards). The landing (`/`) is a normal tall
- * document — hero, intro, tool cards, footer — so it opts out and scrolls the
- * window, which also lets the sticky `TopNav` behave like a real site header
- * there.
+ * Only `/playground` pins `data-app-shell` to one viewport on desktop
+ * (`lg:h-dvh`), so a long Playground result scrolls inside its own panel rather
+ * than growing the page (the regression §15.5 caught, `e2e/regressions.spec.ts`
+ * guards). Even there, `data-app-shell` avoids `overflow: hidden` so the
+ * sticky `TopNav` keeps sticking to the window when scrolling down to the
+ * footer. Every other route scrolls the window directly — a single vertical
+ * scrollbar with no inner scroll pane trapping the user above the footer.
  *
  * `snap-sections` arms the mobile scroll-snap (§16.2 item 10) that
  * PlaygroundPage's `.snap-section` children expect; it is inert elsewhere.
@@ -38,10 +37,20 @@ const SpotlightDialog = lazy(() =>
  * lessons through the page's own links, in new tabs.
  */
 export function Layout() {
-  const { pathname, search } = useLocation();
-  const isLanding = pathname === '/';
-  const isStudy = pathname === '/study';
+  const { pathname, search, hash } = useLocation();
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  const isPlayground = normalizedPath === '/playground';
+  const isStudy = normalizedPath === '/study';
   const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
+  const prevPathname = useRef(pathname);
+
+  useEffect(() => {
+    if (prevPathname.current === pathname) return;
+    prevPathname.current = pathname;
+    if (!hash && typeof window.scrollTo === 'function' && window.scrollY > 0) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+  }, [pathname, hash]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -67,7 +76,7 @@ export function Layout() {
   // The first-visit hint (plan.md §19.2) belongs on the app's own front door
   // only: `/playground` with nothing in the URL. A shared-moment link
   // (`?q=…`) is someone else's onboarding, not a cold first visit.
-  const showHint = pathname === '/playground' && search === '';
+  const showHint = isPlayground && search === '';
 
   return (
     <div className="relative flex min-h-dvh flex-col bg-surface text-ink antialiased selection:bg-accent-soft selection:text-ink">
@@ -75,7 +84,7 @@ export function Layout() {
         data-app-shell
         className={[
           'snap-sections flex min-h-dvh w-full min-w-0 max-w-full flex-col',
-          isLanding ? '' : 'lg:h-dvh lg:overflow-hidden',
+          isPlayground ? 'lg:h-dvh lg:overflow-x-clip' : '',
         ].join(' ')}
       >
         {/* The brand line: the eight stage colours, end to end. */}
@@ -83,18 +92,12 @@ export function Layout() {
         {!isStudy && <DisclaimerBanner />}
         {!isStudy && <TopNav />}
         {showHint && <FirstVisitHint />}
-        {/* `overflow-y-auto` here, not on the shell: most routed pages (Learn,
-            Examples, Settings, …) are plain prose taller than one viewport and
-            have no internal scroll container of their own, so without this they
-            were simply clipped by the shell's `lg:overflow-hidden` above with no
-            way to reach the rest of the page. Playground and the /stages and
-            /docs layouts size themselves to fit exactly (or scroll a nested
-            panel), so this never shows a second scrollbar for them. Only from
-            `lg` up, where the shell is pinned to the viewport: below it the
-            window scrolls, and a pane that only claimed to scroll became the
-            scroll container `position: sticky` measured against, so a tool's
-            transport never stuck to the bottom of a phone screen. */}
-        <div className="flex min-h-0 min-w-0 w-full max-w-full flex-1 lg:overflow-y-auto">
+        <div
+          className={[
+            'flex min-h-0 min-w-0 w-full max-w-full flex-1',
+            isPlayground ? 'lg:overflow-y-auto' : '',
+          ].join(' ')}
+        >
           <Outlet />
         </div>
       </div>

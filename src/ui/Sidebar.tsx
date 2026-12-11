@@ -29,8 +29,11 @@ const itemClass = ({ isActive }: { isActive: boolean }) =>
 
 export function Sidebar({ onSelect }: { onSelect?: () => void }) {
   return (
-    <aside className="sidebar-nav w-full shrink-0 border-r border-edge bg-surface-2 p-4 lg:sticky lg:top-0 lg:h-full lg:w-64 lg:overflow-y-auto">
-      <nav aria-label="Pipeline stages">
+    <aside className="sidebar-nav w-full shrink-0 border-r border-edge bg-surface-2 lg:w-64">
+      <nav
+        aria-label="Pipeline stages"
+        className="p-4 lg:sticky lg:top-[3.5625rem] lg:max-h-[calc(100dvh-3.5625rem)] lg:overflow-y-auto"
+      >
         <div className="mb-4 hidden items-center justify-between lg:flex">
           <span className="font-mono text-label font-medium tracking-wide uppercase text-ink-dim">
             Stages Overview

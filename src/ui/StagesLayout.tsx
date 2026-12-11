@@ -36,11 +36,11 @@ export function StagesLayout() {
         </div>
       </div>
 
-      <div className={mobileOpen ? 'block lg:block' : 'hidden lg:block'}>
+      <div className={`${mobileOpen ? 'block' : 'hidden'} lg:flex lg:shrink-0`}>
         <Sidebar onSelect={() => { setMobileOpen(false); }} />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-w-0 flex-1">
         <Outlet />
       </div>
     </div>

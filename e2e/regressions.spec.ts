@@ -538,3 +538,58 @@ test('/examples does not pull the CodeMirror or Playground chunk', async ({ page
   await page.waitForTimeout(300);
   expect(leaked).toEqual([]);
 });
+
+test('the navbar stays reachable at the footer and upward wheel scrolls off the footer immediately', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+
+  for (const path of ['/tools', '/tools/buffer-pool', '/docs/architecture', '/stages/parse', '/playground']) {
+    await page.goto(path);
+    const footer = page.locator('footer');
+    await expect(footer).toBeAttached();
+
+    // Scroll all the way down so the footer is in view.
+    await page.evaluate(() => {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+    });
+    await expect(footer).toBeInViewport();
+
+    // TopNav stays pinned at the top of the viewport even while the footer is on screen.
+    const headerBox = await page.getByRole('banner').boundingBox();
+    expect(headerBox, `${path}: header missing`).not.toBeNull();
+    expect(headerBox!.y, `${path}: header scrolled off top`).toBeGreaterThanOrEqual(-1);
+    expect(headerBox!.y, `${path}: header not stuck at top`).toBeLessThanOrEqual(1);
+
+    // On document routes (everything except /playground), scrolling up over the main
+    // content area must immediately scroll the window rather than getting trapped in
+    // an inner scroll pane while the footer stays pinned below.
+    if (path !== '/playground') {
+      const before = await page.evaluate(() => window.scrollY);
+      expect(before, `${path}: should have scrolled down`).toBeGreaterThan(100);
+      await page.mouse.move(680, 300);
+      await page.mouse.wheel(0, -180);
+      await expect
+        .poll(() => page.evaluate(() => window.scrollY), { timeout: 2000 })
+        .toBeLessThan(before);
+    }
+  }
+
+  // On /tools/buffer-pool, the sticky Inspector rail clears the sticky TopNav.
+  await page.goto('/tools/buffer-pool');
+  await page.evaluate(() => { window.scrollTo({ top: 400, behavior: 'instant' }); });
+  const navBox = await page.getByRole('banner').boundingBox();
+  const railBox = await page.getByRole('complementary', { name: 'Settings' }).boundingBox();
+  expect(navBox).not.toBeNull();
+  expect(railBox).not.toBeNull();
+  expect(railBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height - 1);
+
+  // Navigating from a scrolled footer link resets window scroll to the top of the next route.
+  await page.goto('/tools');
+  const footer = page.locator('footer');
+  await expect(footer).toBeVisible();
+  await page.evaluate(() => {
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+  });
+  await footer.getByRole('navigation', { name: 'Documentation' }).getByRole('link', { name: 'FAQ' }).click();
+  await expect(page).toHaveURL(/\/docs\/faq$/);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+});

@@ -27,7 +27,7 @@ export function Inspector({ summary, label = 'Settings', defaultOpen = false, ch
     return (
       <aside
         aria-label={label}
-        className={`${panelSurface} sticky top-4 flex max-h-[calc(100dvh-6rem)] min-w-0 flex-col gap-5 overflow-y-auto p-4`}
+        className={`${panelSurface} sticky top-[4.5rem] flex max-h-[calc(100dvh-6rem)] min-w-0 flex-col gap-5 overflow-y-auto p-4`}
       >
         {children}
       </aside>
