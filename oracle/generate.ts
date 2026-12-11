@@ -9,9 +9,9 @@
  */
 
 import fc from 'fast-check';
-import type { EngineOptions, IndexBuildOptions, JoinAlgorithm, ReplacementPolicyName, Row, SqlValue } from '../src/engine/types.ts';
-import { crossKeysOf, renderAgg, renderRef } from './model.ts';
-import type { AggItem, Arith, ArithOp, ColSpec, ColType, ExistsSub, ScalarSub, GroupOrderSpec, JoinStep, MemberSelect, Op, Pred, Query, ReadQuery, Ref, SubSelect, TableSpec, WriteQuery } from './model.ts';
+import type { EngineOptions, IndexBuildOptions, JoinAlgorithm, ReplacementPolicyName, Row, SqlValue, SubqueryStrategy } from '../src/engine/types.ts';
+import { CORRELATED, crossKeysOf, derivedColumns, renderAgg, renderRef } from './model.ts';
+import type { AggItem, Arith, ArithOp, ColSpec, ColType, CorrelatedSub, DerivedInner, ExistsSub, ScalarSub, GroupOrderSpec, JoinStep, MemberSelect, Op, Pred, Query, ReadQuery, Ref, SubSelect, TableSpec, WriteQuery } from './model.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Tables                                                                      */
@@ -350,9 +350,38 @@ export function existsArb(outer: readonly Ref[], sources: readonly SubSource[]):
       fc.tuple(own, residual(k)).map(([o, r]): Pred => ({ k: 'exists', neg, sub: { table: source.table, ...(source.source ? { source: source.source } : {}), ...(k ? { key: k } : {}), where: [...o, ...r] } })),
     );
   });
+  // A correlated `[NOT] IN (SELECT col …)` (plan.md §29.5 V1), the same way: a key, or — for IN, whose own equality is
+  // a key — now and then only a residual comparison with the outer query. NOT IN always has a key: its NULL rule rides
+  // on the anti-join and cannot be one. The column it returns is any of the source's the operand compares with.
+  const viaIn = fc.tuple(fc.constantFrom(...sources), fc.boolean()).chain(([source, neg]) => {
+    const inner = source.refs.map((r) => ({ ...r, table: source.table }));
+    const pool: Pool = (ref) => source.pool({ name: ref.name });
+    const fks = inner.flatMap((i) => outer.filter((o) => i.name === `${o.table}_id` && o.name === 'id').map((o) => ({ inner: i, outer: o })));
+    const pairs = inner.flatMap((i) => outer.filter((o) => comparable(i, o)).map((o) => ({ inner: i, outer: o })));
+    if (pairs.length === 0) return fc.constant<Pred[]>([]);
+    const key = fks.length > 0 ? fc.oneof({ weight: 3, arbitrary: fc.constantFrom(...fks) }, { weight: 1, arbitrary: fc.constantFrom(...pairs) }) : fc.constantFrom(...pairs);
+    const own = fc.oneof(
+      { weight: 3, arbitrary: fc.constant<Pred[]>([]) },
+      { weight: 1, arbitrary: fc.array(leafArb(inner, pool), { minLength: 1, maxLength: 2 }) },
+    );
+    const residual = fc.tuple(fc.constantFrom(...pairs), opArb).map(([{ inner: a, outer: b }, op]): Pred => ({ k: 'colcmp', a, op, b }));
+    return fc
+      .tuple(fc.constantFrom(...pairs), key, own, residual, fc.integer({ min: 0, max: 3 }))
+      .map(([operand, k, o, r, shape]): Pred[] => {
+        const keyless = !neg && shape === 0;
+        const sub: SubSelect = {
+          table: source.table,
+          ...(source.source ? { source: source.source } : {}),
+          col: operand.inner.name,
+          ...(keyless ? { correlated: true as const } : { key: k }),
+          where: [...o, ...(keyless || shape === 1 ? [r] : [])],
+        };
+        return [{ k: 'insub', ref: operand.outer, neg, sub }];
+      });
+  });
   // One read in four: an EXISTS is one more condition a row must pass, and every one makes an empty answer likelier
   // (`whereArb`'s note) — the coverage suite's non-empty share is what this weight protects.
-  return fc.oneof({ weight: 3, arbitrary: fc.constant<Pred[]>([]) }, { weight: 1, arbitrary: one.map((p) => [p]) });
+  return fc.oneof({ weight: 3, arbitrary: fc.constant<Pred[]>([]) }, { weight: 1, arbitrary: one.map((p) => [p]) }, { weight: 1, arbitrary: viaIn });
 }
 
 const LIKE_PATTERNS = ['a%', '%a', '_b', 'a_c', '%b%', '%', 'ab', '', 'z%', 'Z%', '_', '__', '%_', "it%", "i_'s", 'b_', '%z'] as const;
@@ -904,6 +933,140 @@ export function compoundArb(tables: readonly TableSpec[], pool: Pool): fc.Arbitr
 /* Write statements                                                            */
 /* -------------------------------------------------------------------------- */
 
+
+/**
+ * A subquery in `FROM` or a `WITH` query (plan.md §28.5 Q3), read by an outer query of one table — in both shapes the
+ * lesson turns on. `rows` (some of a table's columns or `*`, filtered) is merged into the outer query, so its `WHERE`
+ * and the outer one's reach the scan together, and an outer equality on an indexed column can take the index;
+ * written `MATERIALIZED` it runs first instead. `distinct` and `grouped` always run first. The outer `WHERE` ranges
+ * over the derived table's own columns, with literals drawn from the values they hold.
+ */
+export function derivedArb(t: TableSpec, u: TableSpec, pool: Pool, subs: readonly SubSource[] = []): fc.Arbitrary<Query> {
+  return fc
+    .record({
+      source: fc.oneof({ weight: 3, arbitrary: fc.constant(t) }, { weight: 1, arbitrary: fc.constant(u) }),
+      shape: fc.oneof(
+        { weight: 5, arbitrary: fc.constant<DerivedInner['shape']>('rows') },
+        { weight: 1, arbitrary: fc.constant<DerivedInner['shape']>('distinct') },
+        { weight: 2, arbitrary: fc.constant<DerivedInner['shape']>('grouped') },
+      ),
+      form: fc.constantFrom<Extract<Query, { kind: 'derived' }>['form']>('subquery', 'with', 'materialized'),
+    })
+    .chain(({ source, shape, form: written }) => {
+      const refs = refsOf(source, false);
+      const own: Pool = (ref) => pool({ name: ref.name, table: source.name });
+      // SQLite names no column of a subquery in FROM, and QueryLens takes no AS on an aggregate: grouped is a WITH query.
+      const form = shape === 'grouped' && written === 'subquery' ? 'with' : written;
+      const repeating = refs.filter((r) => r.name !== 'id' && r.name !== 'k');
+      const proj: fc.Arbitrary<Ref[] | '*'> =
+        shape === 'grouped'
+          ? fc.constantFrom(...repeating).map((r) => [r])
+          : shape === 'distinct'
+            ? uniqueRefs(repeating, 1, 2)
+            : fc.oneof({ weight: 1, arbitrary: fc.constant<Ref[] | '*'>('*') }, { weight: 2, arbitrary: uniqueRefs(refs, 1, 4) });
+      return fc.tuple(proj, whereArb(refs, own, 2, shape === 'rows' ? subs : [])).chain(([innerProj, innerWhere]) => {
+        const inner: DerivedInner = { table: source.name, shape, proj: innerProj, where: innerWhere };
+        const columns = derivedColumns(inner, [source]);
+        const by = shape === 'grouped' ? (innerProj as Ref[])[0] : null;
+        const outerPool: Pool = (ref) =>
+          by ? (ref.name === 'g' ? own(by) : [1, 2, 3]) : own({ name: ref.name });
+        // An equality on a column the table is indexed on, now and then: where an inlined query takes the index.
+        const indexed = columns.filter((c) => shape === 'rows' && (source.indexed.includes(c.name) || c.name === 'id'));
+        const key: fc.Arbitrary<Pred[]> =
+          indexed.length > 0
+            ? fc.oneof(
+                { weight: 1, arbitrary: fc.constant<Pred[]>([]) },
+                { weight: 1, arbitrary: fc.constantFrom(...indexed).chain((c) => literalFor(c, outerPool).map((lit): Pred[] => [{ k: 'cmp', ref: c, op: '=', lit }])) },
+              )
+            : fc.constant<Pred[]>([]);
+        return fc
+          .record({
+            proj: fc.oneof({ weight: 1, arbitrary: fc.constant<Ref[] | '*'>('*') }, { weight: 2, arbitrary: uniqueRefs(columns, 1, 3) }),
+            where: whereArb(columns, outerPool, 2),
+            key,
+            order: fc.option(fc.record({ ref: fc.constantFrom(...columns), dir: fc.constantFrom<'asc' | 'desc'>('asc', 'desc') }), { nil: undefined, freq: 2 }),
+            page: pageArb,
+          })
+          .map(({ proj, where, key, order, page }): Query => ({
+            kind: 'derived',
+            form,
+            inner,
+            proj,
+            where: [...key, ...where],
+            ...(order ? { order } : {}),
+            ...page,
+          }));
+      });
+    });
+}
+
+/**
+ * A correlated scalar subquery (plan.md §28.5 Q4) over an outer query of `t` or `u`: it reads another of the three
+ * tables — or the outer one again — as `sq`, tied to the outer query through the foreign-key shape when there is one
+ * (`sq.t_id = t.id`) and any comparable pair otherwise, with conditions on `sq` alone now and then. It returns an
+ * aggregate — COUNT most often, since a COUNT over no rows is where the naive rewrite goes wrong — or, keyed on `sq.id`,
+ * which stays unique, one column of at most one row. It goes in the SELECT list, in `WHERE` against a literal, or both.
+ */
+export function correlatedArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool): fc.Arbitrary<Query> {
+  return fc
+    .record({
+      outer: fc.oneof({ weight: 3, arbitrary: fc.constant(t) }, { weight: 1, arbitrary: fc.constant(u) }),
+      source: fc.constantFrom(t, u, w),
+      place: fc.constantFrom<'select' | 'where' | 'both'>('select', 'select', 'where', 'both'),
+    })
+    .chain(({ outer, source, place }) => {
+      const outerRefs = refsOf(outer, false);
+      const qualifiedOuter = refsOf(outer, true);
+      const inner = refsOf(source, false).map((r) => ({ ...r, table: CORRELATED }));
+      const own: Pool = (ref) => pool({ name: ref.name, table: source.name });
+      const fks = inner.flatMap((i) => qualifiedOuter.filter((o) => i.name === `${outer.name}_id` && o.name === 'id').map((o) => ({ inner: i, outer: o })));
+      const pairs = inner.flatMap((i) => qualifiedOuter.filter((o) => comparable(i, o)).map((o) => ({ inner: i, outer: o })));
+      // Keyed on `sq.id`, the subquery may return a column — at most one row — and not only an aggregate.
+      const byId = pairs.filter((p) => p.inner.name === 'id');
+      const key = fc.oneof(
+        { weight: fks.length > 0 ? 4 : 0, arbitrary: fks.length > 0 ? fc.constantFrom(...fks) : fc.constantFrom(...pairs) },
+        { weight: 1, arbitrary: fc.constantFrom(...pairs) },
+        { weight: byId.length > 0 ? 1 : 0, arbitrary: byId.length > 0 ? fc.constantFrom(...byId) : fc.constantFrom(...pairs) },
+      );
+      return key.chain((k) => {
+        const picks: CorrelatedSub['pick'][] = [{ k: 'agg', agg: { fn: 'COUNT', arg: '*' } }, { k: 'agg', agg: { fn: 'COUNT', arg: '*' } }];
+        for (const col of inner) {
+          picks.push({ k: 'agg', agg: { fn: 'COUNT', arg: col } }, { k: 'agg', agg: { fn: 'MIN', arg: col } }, { k: 'agg', agg: { fn: 'MAX', arg: col } });
+          if (col.type === 'int') picks.push({ k: 'agg', agg: { fn: 'SUM', arg: col } }, { k: 'agg', agg: { fn: 'COUNT', arg: col, distinct: true } });
+          if (k.inner.name === 'id') picks.push({ k: 'col', col: col.name }, { k: 'col', col: col.name });
+        }
+        return fc
+          .record({
+            pick: fc.constantFrom(...picks),
+            subWhere: fc.oneof(
+              { weight: 3, arbitrary: fc.constant<Pred[]>([]) },
+              { weight: 1, arbitrary: fc.array(leafArb(inner, own), { minLength: 1, maxLength: 2 }) },
+            ),
+            proj: uniqueRefs(outerRefs, 1, 3),
+            where: fc.oneof(
+              { weight: 2, arbitrary: fc.constant<Pred[]>([]) },
+              { weight: 1, arbitrary: whereArb(outerRefs, (ref) => pool({ name: ref.name, table: outer.name }), 1) },
+            ),
+            op: opArb,
+          })
+          .chain(({ pick, subWhere, proj, where, op }) => {
+            const valued: Ref | null = pick.k === 'col' ? inner.find((r) => r.name === pick.col)! : pick.agg.arg === '*' || pick.agg.fn === 'COUNT' ? null : pick.agg.arg;
+            // A COUNT is compared with small numbers, zero above all; anything else with a value its column holds.
+            const lit: fc.Arbitrary<SqlValue> = valued ? literalFor(valued, own) : fc.constantFrom(0, 0, 1, 2, 3);
+            return lit.map((value): Query => ({
+              kind: 'correlated',
+              table: outer.name,
+              proj,
+              sub: { source: source.name, key: { inner: k.inner.name, outer: k.outer }, pick, where: subWhere },
+              place,
+              ...(place === 'select' ? {} : { test: { op, lit: value } }),
+              where,
+            }));
+          });
+      });
+    });
+}
+
 /**
  * `id` and `k` of an INSERT are assigned by `sessionArb` (a serial no existing row uses), so an INSERT keeps them
  * unique the way a key column would be — an index could hold duplicates now (plan.md §25.4 B3), but `id`/`k` are the
@@ -1051,7 +1214,7 @@ export const tablesArb: fc.Arbitrary<[TableSpec, TableSpec, TableSpec]> = tableT
   tableU(t).chain((u) => tableW(u).map((w): [TableSpec, TableSpec, TableSpec] => [t, u, w])),
 );
 
-export const sessionArb = (final: 'select' | 'aggregate' | 'join' | 'join-aggregate' | 'compound' | 'any' = 'any'): fc.Arbitrary<Session> =>
+export const sessionArb = (final: 'select' | 'aggregate' | 'join' | 'join-aggregate' | 'compound' | 'derived' | 'correlated' | 'any' = 'any'): fc.Arbitrary<Session> =>
   tablesArb.chain(([t, u, w]) => {
     const pool = aliasAwarePool(poolOf([t, u, w]), t.name);
     // An `IN (subquery)` may read any of the three — `t` itself included, which is still uncorrelated.
@@ -1074,7 +1237,11 @@ export const sessionArb = (final: 'select' | 'aggregate' | 'join' | 'join-aggreg
               ? joinAggregateArb(t, u, w, pool, subs, exists)
               : final === 'compound'
                 ? compoundArb([t, u, w], pool)
-                : fc.oneof(
+                : final === 'derived'
+                  ? derivedArb(t, u, pool, subs)
+                  : final === 'correlated'
+                    ? correlatedArb(t, u, w, pool)
+                    : fc.oneof(
                     { weight: 4, arbitrary: selectArb(t, pool, subs, exists) },
                     { weight: 4, arbitrary: aggregateArb(t, pool, subs, exists) },
                     { weight: 4, arbitrary: joinArb(t, u, w, pool, subs, exists) },
@@ -1086,7 +1253,13 @@ export const sessionArb = (final: 'select' | 'aggregate' | 'join' | 'join-aggreg
     ) as fc.Arbitrary<ReadQuery>;
     return fc
       .tuple(fc.array(write, { minLength: 0, maxLength: 3 }), read)
-      .map(([writes, r]): Session => ({ tables: [t, u, w], steps: number([...writes, r]) }));
+      .map(([writes, r]): Session => {
+        // A correlated subquery that returns a column is keyed on `sq.id` to stay at one row: an UPDATE that sets `id`
+        // could make two, where SQLite takes the first and QueryLens refuses (the unit tests check that refusal).
+        const keyed = r.kind === 'correlated' && r.sub.pick.k === 'col';
+        const kept = keyed ? writes.filter((q) => !(q.kind === 'update' && q.set.some((c) => c.col === 'id'))) : writes;
+        return { tables: [t, u, w], steps: number([...kept, r]) };
+      });
   });
 
 /* -------------------------------------------------------------------------- */
@@ -1109,6 +1282,9 @@ export const optionsArb: fc.Arbitrary<EngineOptions> = fc
     // change what a query returns" as any of them.
     joinStrategy: fc.constantFrom<JoinAlgorithm | undefined>('nested-loop', 'hash', 'sort-merge', 'index-nested-loop', undefined),
     aggregateStrategy: fc.constantFrom('hash', 'sort'),
+    // How a correlated scalar subquery runs (plan.md §28.5 Q4): again per row, or unnested into a grouped LEFT JOIN —
+    // the default, `undefined`, being the apply. Never `naive-unnest`, whose COUNT bug is the point of it.
+    subqueryStrategy: fc.constantFrom<SubqueryStrategy | undefined>('apply', 'unnest', undefined),
     // How the indexes are built (plan.md §25.4 B3d): one entry at a time, or bulk-loaded and packed to a fill
     // factor. The trees differ in shape and never in what a query returns.
     indexBuild: fc.oneof(

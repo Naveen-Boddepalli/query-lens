@@ -38,6 +38,24 @@ export interface AggregateSpec {
 }
 
 /**
+ * What an `Apply` and a `GroupJoin` share (plan.md §28.5 Q4): the outer rows, the subquery's side, the equality that
+ * correlates them, and what the subquery returns — `aggregate` over its matching rows, or else `column` of its one
+ * matching row (two are an error). `key` is the row key the answer is stored under; `sql` the subquery as written.
+ */
+export type SubqueryJoin = {
+  child: Plan;
+  inner: Plan;
+  innerTable: string;
+  innerColumn: string;
+  outerTable: string;
+  outerColumn: string;
+  aggregate?: AggregateSpec;
+  column?: string;
+  key: string;
+  sql: string;
+};
+
+/**
  * The column a `SortAggregate` sorts on after its groups (plan.md §27.5 S5). When every DISTINCT aggregate reads one
  * column, sorting on (group, value) puts equal values side by side, so each counts only where it differs from the one
  * before — no set of seen values. `null` with no DISTINCT aggregate, or with two reading different columns: one sort
@@ -228,6 +246,27 @@ export type Plan =
       /** Which SELECT of the compound `right` is — 2 for the second — telling this node apart from another in a chain. */
       position: number;
     }
+  /**
+   * A join's inner side computed once and kept (plan.md §28.5 I4): the first time it is opened it pulls every row of
+   * `child` — itself a `Join`, in a bushy plan — and writes them to pages of its own through the buffer pool; every
+   * later open reads those pages back, so a nested loop over it rescans the stored result rather than running the
+   * join under it again. Only ever a `Join`'s `right`. A physical node: in the algebra it is the relation it holds.
+   */
+  | { op: 'Materialize'; child: Plan }
+  /**
+   * A correlated scalar subquery run as written (plan.md §28.5 Q4) — PostgreSQL's SubPlan, the textbook's *apply*: for
+   * every row `child` produces, `inner` (a scan of the subquery's table, its own conditions as the scan's filter) is
+   * opened again and read whole, and the subquery's answer for that row — over the inner rows whose `innerColumn`
+   * equals the row's `outerColumn` — is stored on it under `key`. Its price is `inner`'s pages once per outer row.
+   */
+  | ({ op: 'Apply' } & SubqueryJoin)
+  /**
+   * The same subquery unnested (plan.md §28.5 Q4): `inner` is a `HashAggregate` grouping the subquery's table by
+   * `innerColumn`, run once; each row of `child` then looks up its group — a LEFT JOIN onto the grouped table — and a
+   * row with no group gets the subquery's answer over no rows: 0 for a COUNT, NULL for the rest. `countBug` leaves the
+   * NULL a LEFT JOIN pads with, as the naive rewrite does, so a COUNT's zero comes out NULL: the COUNT bug.
+   */
+  | ({ op: 'GroupJoin'; countBug?: boolean } & SubqueryJoin)
   /** `LIMIT n`, always the outermost node when present: `Limit → Project → …`. */
   | { op: 'Limit'; count: number; /** Rows skipped first (`OFFSET m`); absent means none. */ offset?: number; child: Plan };
 
@@ -240,7 +279,10 @@ export function childOf(plan: Plan): Plan | undefined {
     plan.op === 'SortAggregate' ||
     plan.op === 'Sort' ||
     plan.op === 'Project' ||
-    plan.op === 'Limit'
+    plan.op === 'Limit' ||
+    plan.op === 'Materialize' ||
+    plan.op === 'Apply' ||
+    plan.op === 'GroupJoin'
     ? plan.child
     : undefined;
 }
@@ -294,7 +336,44 @@ export function joinsIn(plan: Plan): Extract<Plan, { op: 'Join' }>[] {
   let node: Plan | undefined = plan;
   while (node && node.op !== 'Join') node = childOf(node);
   if (!node) return [];
-  return [...joinsIn(node.left), node];
+  // A bushy plan's inner side may be a `Materialize` over another join (plan.md §28.5 I4): its joins run first.
+  return [...joinsIn(node.left), ...joinsIn(node.right), node];
+}
+
+/** Every `Materialize` in `plan`, innermost first — `runQuery.ts` gives each its own pages before the pool exists. */
+export function materializesIn(plan: Plan): Extract<Plan, { op: 'Materialize' }>[] {
+  let node: Plan | undefined = plan;
+  while (node && node.op !== 'Join') node = childOf(node);
+  if (!node) return [];
+  const right = node.right.op === 'Materialize' ? [...materializesIn(node.right.child), node.right] : [];
+  return [...materializesIn(node.left), ...right];
+}
+
+/** The tables a join tree reads, leftmost first — its scans' tables. */
+export function joinTablesOf(plan: Plan): string[] {
+  switch (plan.op) {
+    case 'SeqScan':
+    case 'IndexScan':
+    case 'IndexOnlyScan':
+    case 'IndexRangeScan':
+    case 'IndexProbe':
+      return [plan.table];
+    case 'Join':
+      return [...joinTablesOf(plan.left), ...joinTablesOf(plan.right)];
+    case 'SetOp':
+      return joinTablesOf(plan.left);
+    default:
+      return joinTablesOf(plan.child);
+  }
+}
+
+/**
+ * The table that tells a `Join` apart from every other in its plan, for EXPLAIN ANALYZE and the trace: the one it
+ * introduces. A left-deep join's inner side is that one table; a bushy join's (plan.md §28.5 I4) is a materialized
+ * join, and its leftmost table is the one — no two joins in a tree share it, as no two inner sides start at one leaf.
+ */
+export function joinIdentity(plan: Extract<Plan, { op: 'Join' }>): string {
+  return plan.right.op === 'Materialize' ? joinTablesOf(plan.right)[0]! : plan.rightTable;
 }
 
 /**
@@ -510,7 +589,7 @@ function boundSql(column: string, bound: RangeBound, side: 'low' | 'high'): stri
  * become σ over the relation — which is exactly the point: the algebra says
  * *what* is computed, the plan tree says *how*.
  */
-function raOf(plan: Plan): RaInfo {
+function raOf(plan: Exclude<Plan, { op: 'Materialize' }>): RaInfo {
   switch (plan.op) {
     case 'SeqScan':
       return plan.filter
@@ -569,7 +648,17 @@ function raOf(plan: Plan): RaInfo {
       return { symbol: 'δ' };
     case 'Limit':
       return { symbol: 'λ', sub: plan.offset ? `${String(plan.count)}, offset ${String(plan.offset)}` : String(plan.count) };
+    // Both forms of a correlated subquery are a left outer join of the outer rows with what the subquery returns for
+    // each (plan.md §28.5 Q4): the apply's right side depends on the row; the unnested one's is grouped once.
+    case 'Apply':
+    case 'GroupJoin':
+      return { symbol: '⟕', sub: `${plan.outerTable}.${plan.outerColumn} = ${plan.innerTable}.${plan.innerColumn}; ${subqueryValueText(plan)}` };
   }
+}
+
+/** What a correlated subquery returns per outer row, as its plan node says it (plan.md §28.5 Q4). */
+export function subqueryValueText(plan: SubqueryJoin): string {
+  return plan.aggregate ? plan.aggregate.key : plan.column!;
 }
 
 /**
@@ -612,6 +701,8 @@ function convert(
   changed: ReadonlySet<Plan>,
   estimates: PlanCost | undefined,
 ): PlanNode {
+  // A `Materialize` (plan.md §28.5 I4) is how a relation is kept, not what it is: the algebra reads straight through it.
+  if (plan.op === 'Materialize') return convertBody(plan, id, changed, estimates);
   return { ...convertBody(plan, id, changed, estimates), ra: raOf(plan) };
 }
 
@@ -625,7 +716,7 @@ function convertBody(
   const kid = (child: Plan) => [convert(child, `${id}.0`, changed, estimates)];
   const estimate = estimates?.get(plan);
   const cost = estimate
-    ? { estRows: estimate.estRows, estBasis: estimate.basis }
+    ? { estRows: estimate.estRows, estBasis: estimate.basis, ...(estimate.without ? { estWithout: estimate.without } : {}) }
     : {};
 
   switch (plan.op) {
@@ -646,7 +737,9 @@ function convertBody(
         label:
           plan.joinType === 'semi' || plan.joinType === 'anti'
             ? `${JOIN_WORD[plan.joinType]} (${plan.algorithm}) ${plan.leftTable} ${joinSymbol(plan)} ${plan.rightTable}`
-            : `${JOIN_WORD[plan.joinType ?? 'inner']} (${plan.algorithm}) ${plan.leftTable} × ${plan.rightTable}`,
+            : plan.right.op === 'Materialize'
+              ? `${JOIN_WORD[plan.joinType ?? 'inner']} (${plan.algorithm}) ${joinTablesOf(plan.left).join(' ⋈ ')} × (${joinTablesOf(plan.right).join(' ⋈ ')})`
+              : `${JOIN_WORD[plan.joinType ?? 'inner']} (${plan.algorithm}) ${plan.leftTable} × ${plan.rightTable}`,
         detail:
           plan.joinType === 'cross'
             ? 'every pair of rows'
@@ -655,7 +748,8 @@ function convertBody(
         // never allows a query to name the same table twice (plan.md §25.4 C3 slice b) — so it is what disambiguates
         // this node from another `Join` in the same chain for EXPLAIN ANALYZE's actual-row lookup (see `table`'s
         // own doc comment on `PlanNode`), the same way `plan.table` does for a scan below.
-        table: plan.rightTable,
+        // A bushy join's inner side is a materialized join (plan.md §28.5 I4), named by its first table instead.
+        table: joinIdentity(plan),
         ...(highlight ? { highlight } : {}),
         ...cost,
         children: [
@@ -800,6 +894,43 @@ function convertBody(
         ...(highlight ? { highlight } : {}),
         ...cost,
         children: kid(plan.child),
+      };
+    case 'Materialize': {
+      const tables = joinTablesOf(plan.child);
+      return {
+        id,
+        op: 'Materialize',
+        label: `Materialize ${tables.join(' ⋈ ')}`,
+        detail: 'computed once, its rows written to pages of their own; every rescan reads those pages',
+        table: tables[0]!,
+        ...(highlight ? { highlight } : {}),
+        ...cost,
+        children: kid(plan.child),
+      };
+    }
+    case 'Apply':
+      return {
+        id,
+        op: 'Apply',
+        label: `Apply ${plan.outerTable} ⟕ ${plan.innerTable}`,
+        detail: `(${plan.sql}) for each ${plan.outerTable} row: ${plan.innerTable} read again, ${plan.innerTable}.${plan.innerColumn} = ${plan.outerTable}.${plan.outerColumn}`,
+        table: plan.innerTable,
+        ...(highlight ? { highlight } : {}),
+        ...cost,
+        children: [convert(plan.child, `${id}.0`, changed, estimates), convert(plan.inner, `${id}.1`, changed, estimates)],
+      };
+    case 'GroupJoin':
+      return {
+        id,
+        op: 'GroupJoin',
+        label: `Left join (grouped) ${plan.outerTable} ⟕ ${plan.innerTable}`,
+        detail: `on: ${plan.outerTable}.${plan.outerColumn} = ${plan.innerTable}.${plan.innerColumn} · no group: ${
+          plan.aggregate?.fn === 'COUNT' && !plan.countBug ? '0' : 'NULL'
+        }${plan.countBug && plan.aggregate?.fn === 'COUNT' ? ' (the naive rewrite)' : ''}`,
+        table: plan.innerTable,
+        ...(highlight ? { highlight } : {}),
+        ...cost,
+        children: [convert(plan.child, `${id}.0`, changed, estimates), convert(plan.inner, `${id}.1`, changed, estimates)],
       };
     case 'Limit':
       return {

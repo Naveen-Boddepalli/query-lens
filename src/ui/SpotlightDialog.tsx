@@ -300,6 +300,17 @@ const STATIC_ITEMS: readonly Omit<SpotlightItem, 'action'>[] = [
     tags: ['raft', 'consensus', 'leader', 'election', 'replication', 'log', 'distributed'],
     href: '/tools/raft',
   },
+  {
+    id: 'tool-replication',
+    title: 'Replication',
+    category: 'tools',
+    filterCategory: 'tools',
+    subtitle: 'Distributed • Intermediate',
+    badge: 'Async, semi-sync, sync',
+    description: 'A leader and followers, a failover that loses an acknowledged write, and the read anomalies replication lag causes.',
+    tags: ['replication', 'leader', 'follower', 'replica', 'failover', 'lag', 'read-your-writes', 'monotonic reads', 'semi-sync', 'distributed'],
+    href: '/tools/replication',
+  },
 
   // --- Pipeline Stages (8) ---
   {

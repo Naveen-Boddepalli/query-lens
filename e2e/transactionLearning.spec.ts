@@ -77,8 +77,11 @@ test('the recovery lesson’s UPDATE opens the Playground, where Run makes the e
   await page.goto('/learn/recovery');
   await page.getByRole('link', { name: /Open the UPDATE in the Playground/ }).click();
   await expect(page).toHaveURL(/\/playground\?/);
-  // Opened at the end of the trace; the write is made, and logged, when Run is pressed.
-  await expect(page.getByRole('button', { name: 'Durability', exact: true })).toBeVisible();
+  // Opened at the end of the trace; with the log turned on, the write is made, and logged, when Run is pressed.
+  await page.getByRole('button', { name: 'Durability', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Durability' });
+  await dialog.getByRole('button', { name: 'Turn the log on' }).click();
+  await dialog.getByRole('button', { name: 'Close' }).click();
   await page.getByRole('button', { name: /^Run/ }).click();
   await expect(page.getByRole('button', { name: /^Durability \(1\)$/ })).toBeVisible();
 });
@@ -89,12 +92,13 @@ test('the challenge index has the two groups and a count over all of them', asyn
   await expect(page.getByRole('heading', { name: 'Queries', level: 2 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Transactions and durability', level: 2 })).toBeVisible();
   const section = page.getByRole('region', { name: 'Transactions and durability' });
-  // Sixteen, and two-phase commit's and Raft's since plan.md §27.5 X2 and X3.
-  await expect(section.getByRole('listitem')).toHaveCount(18);
+  // Sixteen, two-phase commit's and Raft's since plan.md §27.5 X2 and X3, and replication's since §28.5 R1.
+  await expect(section.getByRole('listitem')).toHaveCount(19);
   await section.getByRole('link', { name: /Read a value that never existed/ }).click();
   await expect(page).toHaveURL(/\/challenges\/read-the-unreal$/);
-  // Twenty-seven query challenges come first, then two lock scripts, so this one is the thirtieth.
-  await expect(page.getByText(/30 of \d+/)).toBeVisible();
+  // Thirty query challenges come first (plan.md §28.5 Q1, Q3 and Q4 added one each), then two lock scripts, so this
+  // one is the thirty-third.
+  await expect(page.getByText(/33 of \d+/)).toBeVisible();
 });
 
 test('a schedule challenge runs a script, says what each step did, and remembers the solve', async ({ page }) => {
@@ -180,12 +184,12 @@ test('a log challenge refuses a line that is not one of the log tool’s steps, 
   await expect(page.getByRole('alert')).toContainText('Line 2: “frobnicate” is not a step');
 });
 
-test('the protocol challenge shows the same schedule under all five protocols', async ({ page }) => {
+test('the protocol challenge shows the same schedule under all six protocols', async ({ page }) => {
   await page.goto('/challenges/aborted-by-the-clock');
   await page.getByRole('button', { name: 'Run & check' }).click();
   const table = page.getByRole('table', { name: /The same schedule under each protocol/ });
   await expect(table).toBeVisible();
-  await expect(table.getByRole('row')).toHaveCount(6);
+  await expect(table.getByRole('row')).toHaveCount(7);
   await expect(table.getByRole('cell', { name: 'Timestamp ordering' })).toBeVisible();
 
   await solve(

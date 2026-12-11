@@ -21,6 +21,8 @@ import type { ExecContext } from './operators.ts';
 import { indexLookupMatches, indexRangeMatches } from './writeScan.ts';
 import type { Match, WriteVerb } from './writeScan.ts';
 import { passes } from './evaluate.ts';
+import { hiddenVersion, ridOf } from './operators.ts';
+import { writerName } from './versions.ts';
 import { deleteKey, entryFor, indexNameOf, indexSpecsOf, keyText, keyValuesOf } from '../index/index.ts';
 import type { DeleteStep, RowPointer } from '../index/index.ts';
 
@@ -85,6 +87,12 @@ function scanForMatches(ctx: ExecContext, filter: Expr | undefined): Match[] {
 
     let touchedPage = false;
     page.rows.forEach((row, slot) => {
+      // A version this statement's snapshot cannot see is read and passed over (plan.md §29.5 N2).
+      const hidden = hiddenVersion(ctx.heap, page, slot);
+      if (hidden) {
+        ctx.emit(`SeqScan reads ${hidden.where} and skips it: ${hidden.why}.`, { stage: 'execute', op: 'SeqScan', rowsProduced: produced });
+        return;
+      }
       if (!passes(filter, row)) return;
       matched.push({ row, pointer: { pageId: page.pageId, slot } });
       touchedPage = true;
@@ -113,6 +121,19 @@ export function executeDelete(plan: Plan, ctx: ExecContext): DeleteOutcome {
 
   let produced = 0;
   for (const { row, pointer } of matched) {
+    if (ctx.versions) {
+      // Under versions (plan.md §29.5 N2) nothing leaves the page: the version is stamped, and stays for any snapshot
+      // that still sees it, its index entries with it, until a VACUUM.
+      const writer = ctx.versions;
+      writer.stamp(pointer);
+      produced += 1;
+      ctx.emit(
+        `Delete stamps ${writerName(writer)} into the xmax of ${JSON.stringify(row)}, in ${writer.where(pointer)}. The version stays on its page, and its index entries stay too: a snapshot that does not count ${writerName(writer)} as committed still sees the row, until a VACUUM takes it away.`,
+        { stage: 'execute', op: 'Delete', rowsProduced: produced },
+      );
+      continue;
+    }
+    ctx.log?.change(pointer.pageId, ridOf(ctx, pointer), row, null);
     const indexDetails = deleteFromIndex(ctx, row, pointer);
     produced += 1;
     ctx.emit(

@@ -10,6 +10,8 @@ export {
   isAggregateQuery,
   projectListFor,
   withSemiJoins,
+  buildSubqueryJoin,
+  withSubqueryJoins,
 } from './buildPlan.ts';
 export {
   boundedRangeSelectivity,
@@ -55,7 +57,10 @@ export {
   findSortMergeJoins,
   formatRangeBounds,
   indexLabel,
+  joinIdentity,
   joinsIn,
+  joinTablesOf,
+  materializesIn,
   lookupKeysOf,
   lookupText,
   rangeOn,

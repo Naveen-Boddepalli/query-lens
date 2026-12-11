@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runQuery } from '../runQuery.ts';
+import { DATASETS } from '../datasets.ts';
 import { validate } from '../index/index.ts';
 import type { BPlusTree } from '../index/index.ts';
 import { buildHeap } from '../storage/index.ts';
@@ -253,5 +254,38 @@ describe('writes keep every index sound', () => {
     });
     expect(ids(write!.rows)).toEqual([1, 3, 4, 5, 9]);
     for (const tree of Object.values(captured)) expect(validate(tree)).toEqual([]);
+  });
+});
+
+describe('the accounts preset (plan.md §29.5 V2)', () => {
+  // Pinned with the preset: the same rows, inserted out of order, read clustered and as they came.
+  const reads = (sql: string) => {
+    const r = runQuery(sql, DATASETS.accounts.make());
+    expect(r.error, sql).toBeUndefined();
+    return { loads: r.events.filter((e) => e.stage === 'buffer' && e.action === 'load').length, rows: r.rows.length };
+  };
+
+  it('stores accounts clustered on id and accounts_heap as its rows arrived, the same 120 rows', () => {
+    const db = DATASETS.accounts.make();
+    expect(db.tables.accounts!.clusteredKey).toEqual(['id']);
+    expect(db.tables.accounts_heap!.clusteredKey).toBeUndefined();
+    expect(db.tables.accounts!.rows).toEqual(db.tables.accounts_heap!.rows);
+    expect(new Set(db.tables.accounts!.rows.map((r) => r.id)).size).toBe(120);
+    // Out of order: no row follows its predecessor by id.
+    const ids = db.tables.accounts_heap!.rows.map((r) => r.id as number);
+    expect(ids.some((id, i) => i > 0 && id === ids[i - 1]! + 1)).toBe(false);
+  });
+
+  it('reads a range on the clustering key in half the pages the same range costs as inserted', () => {
+    const clustered = reads('SELECT * FROM accounts WHERE id BETWEEN 41 AND 56');
+    const heap = reads('SELECT * FROM accounts_heap WHERE id BETWEEN 41 AND 56');
+    expect([clustered.rows, heap.rows]).toEqual([16, 16]);
+    expect([clustered.loads, heap.loads]).toEqual([13, 26]);
+  });
+
+  it('pays a second descent for a lookup through a secondary index', () => {
+    const clustered = reads("SELECT * FROM accounts WHERE email = 'user50@bank.test'");
+    const heap = reads("SELECT * FROM accounts_heap WHERE email = 'user50@bank.test'");
+    expect([clustered.loads, heap.loads]).toEqual([9, 6]);
   });
 });

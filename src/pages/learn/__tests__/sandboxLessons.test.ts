@@ -253,8 +253,8 @@ describe('lesson: read the grammar diagram', () => {
 describe('lesson: rewrite rules need each other', () => {
   const S = SANDBOX_SCENARIOS;
 
-  it('there are eight rules, and with all on pushdown then index selection make an IndexScan with age left to check', () => {
-    expect(OPTIMIZER_RULES).toHaveLength(8);
+  it('there are nine rules, and with all on pushdown then index selection make an IndexScan with age left to check', () => {
+    expect(OPTIMIZER_RULES).toHaveLength(9);
     const p = planned(S.plannerAll);
     expect(p.canonical).toEqual(['Project', 'Filter', 'SeqScan']);
     expect(p.fired).toEqual(['predicate-pushdown', 'index-selection']);

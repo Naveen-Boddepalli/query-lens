@@ -54,3 +54,20 @@ test('InnoDB lets a lost update through at REPEATABLE READ, where snapshots refu
     'Nothing was published for this cell',
   );
 });
+
+test('InnoDB on a write predicate: MySQL’s five published cells agree, and each opens its run (plan.md §28.5 Q5)', async ({ page }) => {
+  await page.goto('/tools/isolation');
+  const section = page.getByRole('region', { name: 'InnoDB on a write predicate' });
+  await expect(section.getByRole('button', { name: /^PMP on a write at READ COMMITTED, InnoDB: can occur$/ })).toBeVisible();
+  await expect(section.getByRole('button', { name: /^PMP on a write at REPEATABLE READ, InnoDB: can occur$/ })).toBeVisible();
+  await expect(section.getByRole('button', { name: /^G-single on a write at REPEATABLE READ, InnoDB: can occur$/ })).toBeVisible();
+  await expect(section.getByRole('button', { name: /^PMP on a write at SERIALIZABLE, InnoDB: prevented$/ })).toBeVisible();
+  await expect(section.getByRole('button', { name: /^G-single on a write at SERIALIZABLE, InnoDB: prevented$/ })).toBeVisible();
+  await expect(section.getByRole('button', { name: /differs from the published result/ })).toHaveCount(0);
+
+  await section.getByRole('button', { name: /^PMP on a write at REPEATABLE READ/ }).click();
+  await expect(section.getByRole('status')).toHaveText('It happened. MySQL’s page says it can occur at this level, which agrees.');
+  await expect(section.getByText(/T2 also locks \d+ gaps? in test\.id/).first()).toBeAttached();
+  await section.getByRole('button', { name: /^G-single on a write at READ COMMITTED/ }).click();
+  await expect(section.getByRole('status')).toContainText('MySQL’s page did not run this one.');
+});

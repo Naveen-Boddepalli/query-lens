@@ -8,6 +8,7 @@ export function aggregateKeyOf(fn: AggregateFn, arg: AggregateArg): string {
 
 /** A table reference as SQL — `employees AS e` for an alias (plan.md §27.5 S7), or just `employees`. */
 export function tableRefSql(ref: TableRef): string {
+  if (ref.derived) return `(${ref.derived.sql}) AS ${ref.name}${ref.derived.columnNames ? ` (${ref.derived.columnNames.join(', ')})` : ''}`;
   return ref.source === undefined ? ref.name : `${ref.source} AS ${ref.name}`;
 }
 

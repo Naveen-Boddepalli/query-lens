@@ -1,7 +1,7 @@
 {
   "name": "querylens",
   "private": true,
-  "version": "3.0.0",
+  "version": "5.0.0",
   "description": "QueryLens — a database internals visualizer: watch a SQL query travel through a real (toy) engine — parser, planner, buffer pool, B+Tree index — one step at a time, in the browser.",
   "homepage": "https://query-lens.1234naveenboddepalli.workers.dev",
   "repository": {
@@ -51,12 +51,12 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@codemirror/autocomplete": "6.20.3",
+    "@codemirror/autocomplete": "6.20.4",
     "@codemirror/commands": "6.11.1",
     "@codemirror/lang-sql": "6.10.0",
     "@codemirror/language": "6.13.1",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.14",
+    "@codemirror/view": "6.43.15",
     "@lezer/highlight": "1.2.5",
     "@mdx-js/react": "^3.1.1",
     "@mdx-js/rollup": "^3.1.1",
@@ -66,7 +66,7 @@
     "html-to-image": "1.11.13",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-router-dom": "7.18.4",
+    "react-router-dom": "7.18.5",
     "zod": "4.6.6"
   },
   "devDependencies": {

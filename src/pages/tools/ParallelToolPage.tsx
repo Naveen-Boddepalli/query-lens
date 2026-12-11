@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { DISPATCHES, PARALLEL_LIMITS } from '../../engine/parallel.ts';
 import type { Dispatch, ParallelResult } from '../../engine/parallel.ts';
-import { EXCHANGE_LIMITS } from '../../engine/exchange.ts';
+import { EXCHANGE_LIMITS, JOIN_EXCHANGES } from '../../engine/exchange.ts';
 import type { JoinExchange } from '../../engine/exchange.ts';
 import { DataTable } from '../../ui/DataView.tsx';
 import { ExchangeSection } from '../../ui/ExchangeSection.tsx';
@@ -13,6 +13,8 @@ import {
   PARALLEL_QUERIES,
   parallelRun,
   parseSpeeds,
+  SORT_QUERIES,
+  sortRun,
 } from '../../ui/parallelPresets.ts';
 import { inputField } from '../../ui/primitives.ts';
 import { ScrollRegion } from '../../ui/ScrollRegion.tsx';
@@ -38,10 +40,12 @@ import {
  *
  * Laid out on the tool workbench (`src/ui/tool/`): query, dispatch and workers (with each one's speed) in the
  * inspector, the speedup in the readout, the timeline on the stage with a table view, and the speedup sweep, the
- * exchange section and the answer below.
+ * parallel sort (plan.md §28.5 I5, on the same workers), the hash-join section and the answer below.
  *
- * URL state: `q` (query), `w` (workers), `d` (dispatch), `m` (pages per morsel), `s` (one speed digit per worker); and
- * for the exchange section (plan.md §27.5 P2), `jq` (join), `jw` (workers) and `jx` (broadcast or repartition).
+ * URL state: `q` (query), `w` (workers), `d` (dispatch), `m` (pages per morsel), `s` (one speed digit per worker); `sq`
+ * (the sort section's query); and
+ * for the exchange section (plan.md §27.5 P2), `jq` (join), `jw` (workers) and `jx` (broadcast, repartition, or — plan.md
+ * §28.5 I5 — shared).
  */
 
 const W = 720;
@@ -68,19 +72,24 @@ function readInitial() {
   const dispatch: Dispatch = isDispatch(raw) ? raw : PARALLEL_DEFAULTS.dispatch;
   const morselPages = clampInt(p.get('m'), PARALLEL_LIMITS.minMorselPages, PARALLEL_LIMITS.maxMorselPages, PARALLEL_DEFAULTS.morselPages);
   const speeds = parseSpeeds(p.get('s'), workers) ?? Array.from({ length: workers }, (_, i) => PARALLEL_DEFAULTS.speeds[i] ?? 1);
+  const sortQuery = SORT_QUERIES.some((q) => q.id === p.get('sq')) ? p.get('sq')! : SORT_QUERIES[0]!.id;
   const joinQuery = JOIN_QUERIES.some((q) => q.id === p.get('jq')) ? p.get('jq')! : 'small-big';
   const joinWorkers = clampInt(p.get('jw'), EXCHANGE_LIMITS.minWorkers, EXCHANGE_LIMITS.maxWorkers, 4);
-  const joinStrategy: JoinExchange = p.get('jx') === 'repartition' ? 'repartition' : 'broadcast';
-  return { query, workers, dispatch, morselPages, speeds, joinQuery, joinWorkers, joinStrategy };
+  const rawStrategy = p.get('jx');
+  const joinStrategy: JoinExchange = JOIN_EXCHANGES.find((s) => s === rawStrategy) ?? 'broadcast';
+  return { query, workers, dispatch, morselPages, speeds, sortQuery, joinQuery, joinWorkers, joinStrategy };
 }
 
 const INITIAL = readInitial();
 
-function Timeline({ result, workers }: { result: ParallelResult; workers: number }) {
+/** What a timeline draws: P1's aggregate and I5's sort both have it. */
+type TimelineRun = Pick<ParallelResult, 'ticks' | 'runs' | 'morsels' | 'steals'> & { merge: { worker: number; start: number; end: number } };
+
+function Timeline({ result, workers, mergeWord = 'the merge' }: { result: TimelineRun; workers: number; mergeWord?: string }) {
   const sx = (t: number) => 70 + (t / Math.max(1, result.ticks)) * (W - 80);
   const height = workers * LANE + 24;
   return (
-    <svg viewBox={`0 0 ${String(W)} ${String(height)}`} className="h-auto w-full" role="img" aria-label={`${String(workers)} workers over ${fmt(result.ticks)} ticks: ${String(result.runs.length)} morsels, ${String(result.steals)} stolen, then the merge`}>
+    <svg viewBox={`0 0 ${String(W)} ${String(height)}`} className="h-auto w-full" role="img" aria-label={`${String(workers)} workers over ${fmt(result.ticks)} ticks: ${String(result.runs.length)} morsels, ${String(result.steals)} stolen, then ${mergeWord}`}>
       {Array.from({ length: workers }, (_, w) => (
         <g key={w}>
           <text x={4} y={w * LANE + 17} className="fill-current text-[11px] text-ink-dim">
@@ -125,6 +134,7 @@ export function ParallelToolPage() {
   const [dispatch, setDispatch] = useState<Dispatch>(INITIAL.dispatch);
   const [morselPages, setMorselPages] = useState(INITIAL.morselPages);
   const [speeds, setSpeeds] = useState<number[]>(INITIAL.speeds);
+  const [sortQuery, setSortQuery] = useState(INITIAL.sortQuery);
   const [joinQuery, setJoinQuery] = useState(INITIAL.joinQuery);
   const [joinWorkers, setJoinWorkers] = useState(INITIAL.joinWorkers);
   const [joinStrategy, setJoinStrategy] = useState<JoinExchange>(INITIAL.joinStrategy);
@@ -154,11 +164,12 @@ export function ParallelToolPage() {
     p.set('d', dispatch);
     p.set('m', String(morselPages));
     p.set('s', profile);
+    p.set('sq', sortQuery);
     p.set('jq', joinQuery);
     p.set('jw', String(joinWorkers));
     p.set('jx', joinStrategy);
     return p.toString();
-  }, [query, workers, dispatch, morselPages, profile, joinQuery, joinWorkers, joinStrategy]);
+  }, [query, workers, dispatch, morselPages, profile, sortQuery, joinQuery, joinWorkers, joinStrategy]);
   useAddressBarQuery(shareQuery);
 
   const about = PARALLEL_QUERIES.find((q) => q.id === query)!;
@@ -188,7 +199,8 @@ export function ParallelToolPage() {
               <p>
                 A scan, a filter and an aggregate, cut into <em>morsels</em> of a few pages and run by several workers at
                 once, each aggregating what it reads into a partial result, then one of them merging the partials. How the
-                morsels are handed out decides whether the workers finish together. Time here is ticks, counted, and how
+                morsels are handed out decides whether the workers finish together. Below, the same workers sort instead,
+                and a hash join brings two tables together three ways. Time here is ticks, counted, and how
                 fast each worker is, is yours to set: nothing runs in parallel in your browser, so the same settings always
                 draw the same timeline.
               </p>
@@ -343,7 +355,9 @@ export function ParallelToolPage() {
             </table>
           </ScrollRegion>
         </ToolSection>
-        {/* plan.md §27.5 P2: exchanges, and a parallel hash join's two ways of getting rows together. */}
+        {/* plan.md §28.5 I5: a parallel external sort, on the workers and morsels set above. */}
+        <SortSection queryId={sortQuery} onQuery={setSortQuery} workers={workers} dispatch={dispatch} morselPages={morselPages} profile={profile} />
+        {/* plan.md §27.5 P2: exchanges, and a parallel hash join's ways of getting rows together (§28.5 I5 adds a third). */}
         <ExchangeSection
           query={joinQuery}
           workers={joinWorkers}
@@ -380,6 +394,157 @@ export function ParallelToolPage() {
         </ToolSection>
       </ToolShell>
     </div>
+  );
+}
+
+/** Pages per morsel the sort's sweep tries: a power of two from one page to the most a morsel may be. */
+const SWEEP_MORSELS = [1, 2, 4, 8, 16, 32, 64] as const;
+
+/**
+ * plan.md §28.5 I5: a parallel external sort on the same table, workers, speeds, dispatch and morsels as the section
+ * above. `engine/parallelSort.ts` is the model: each morsel sorted into a run by whoever takes it, then one k-way merge.
+ */
+function SortSection({
+  queryId,
+  onQuery,
+  workers,
+  dispatch,
+  morselPages,
+  profile,
+}: {
+  queryId: string;
+  onQuery: (id: string) => void;
+  workers: number;
+  dispatch: Dispatch;
+  morselPages: number;
+  profile: string;
+}) {
+  const speeds = useMemo(() => [...profile].map(Number), [profile]);
+  const result = useMemo(() => sortRun(queryId, workers, dispatch, morselPages, speeds), [queryId, workers, dispatch, morselPages, speeds]);
+  const sweep = useMemo(
+    () => (dispatch === 'static' ? [] : SWEEP_MORSELS.map((m) => ({ m, run: sortRun(queryId, workers, dispatch, m, speeds) }))),
+    [queryId, workers, dispatch, speeds],
+  );
+  const about = SORT_QUERIES.find((q) => q.id === queryId)!;
+  const mergeTicks = result.merge.end - result.merge.start;
+  const shown = result.rows.slice(0, 5);
+  return (
+    <ToolSection
+      title="A parallel sort"
+      description="The same table, workers, speeds and morsels as above, sorting instead of aggregating. Each worker sorts every morsel it takes into a run of its own; when the last morsel is done, one worker merges all the runs at once — the gather. A run of r rows costs r⌈log₂ r⌉ ticks to sort, and the merge ⌈log₂ k⌉ for each of its rows, k being the runs."
+      controls={
+        <Segmented
+          label="Sort"
+          tone="stage"
+          value={queryId}
+          onChange={onQuery}
+          options={SORT_QUERIES.map((q) => ({ value: q.id, label: q.label }))}
+        />
+      }
+    >
+      <p className="font-mono text-label break-words text-ink">{about.sql}</p>
+      <p className="text-label text-ink-dim">{about.about}</p>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-label sm:grid-cols-4">
+        <div>
+          <dt className="text-ink-dim">speedup</dt>
+          <dd className="tabular-nums text-body text-ink">
+            <span role="status" aria-label="Sort speedup">{result.speedup.toFixed(2)}×</span>
+          </dd>
+        </div>
+        <div>
+          <dt className="text-ink-dim">ticks (one worker alone)</dt>
+          <dd className="tabular-nums text-body text-ink">
+            {fmt(result.ticks)} ({fmt(result.serialTicks)})
+          </dd>
+        </div>
+        <div>
+          <dt className="text-ink-dim">runs merged</dt>
+          <dd className="tabular-nums text-body text-ink">
+            {fmt(result.merge.runs)} ({result.merge.perRow} per row)
+          </dd>
+        </div>
+        <div>
+          <dt className="text-ink-dim">the merge</dt>
+          <dd className="tabular-nums text-body text-ink">
+            {fmt(mergeTicks)} ticks, {result.ticks === 0 ? 0 : Math.round((mergeTicks / result.ticks) * 100)}%
+          </dd>
+        </div>
+      </dl>
+      <ScrollRegion label="Sort timeline, worker by worker" className="overflow-x-auto">
+        <div className="min-w-[36rem]">
+          <Timeline result={result} workers={workers} mergeWord="the k-way merge" />
+        </div>
+      </ScrollRegion>
+      <p className="text-label text-ink-dim">
+        Comparisons: {fmt(result.comparisons.runs)} sorting the runs, shared by the workers, and {fmt(result.comparisons.merge)} in the
+        merge, which worker {result.merge.worker + 1} makes alone. One worker sorting every row in one run makes{' '}
+        {fmt(result.serialTicks - result.pages)}: cutting the table up does not save comparisons, it moves them into the merge.
+      </p>
+      {sweep.length > 0 && (
+        <ScrollRegion label="Sort speedup by pages per morsel" className="overflow-x-auto" stickyFirst>
+          <table className="text-label">
+            <caption className="mb-1 text-left text-ink-dim">
+              The same sort at every morsel size: small morsels balance the workers and make many runs to merge; big ones make
+              few runs and leave a worker holding the last one
+            </caption>
+            <thead>
+              <tr className="text-ink-dim">
+                <th scope="col" className="py-1 pr-3 text-left font-medium">Pages per morsel</th>
+                {sweep.map(({ m }) => (
+                  <th key={m} scope="col" className="py-1 pr-3 text-right font-medium">
+                    {m}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="tabular-nums text-ink">
+              <tr className="border-t border-edge/60">
+                <th scope="row" className="py-1 pr-3 text-left font-normal">Runs</th>
+                {sweep.map(({ m, run }) => (
+                  <td key={m} className="py-1 pr-3 text-right">{fmt(run.merge.runs)}</td>
+                ))}
+              </tr>
+              <tr className="border-t border-edge/60">
+                <th scope="row" className="py-1 pr-3 text-left font-normal">Speedup</th>
+                {sweep.map(({ m, run }) => (
+                  <td key={m} className={`py-1 pr-3 text-right ${m === morselPages ? 'font-semibold text-accent' : ''}`}>
+                    {run.speedup.toFixed(2)}
+                  </td>
+                ))}
+              </tr>
+            </tbody>
+          </table>
+        </ScrollRegion>
+      )}
+      <ScrollRegion label="The sort's first rows" className="overflow-x-auto">
+        <table className="text-label">
+          <caption className="mb-1 text-left text-ink-dim">
+            The first {shown.length === 1 ? 'row' : `${String(shown.length)} rows`} of {fmt(result.rows.length)}, row for row what the
+            engine returns sorting alone
+          </caption>
+          <thead>
+            <tr className="text-left text-ink-dim">
+              {result.columns.map((c) => (
+                <th key={c} scope="col" className="py-1 pr-4 font-mono font-medium">
+                  {c}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="text-ink tabular-nums">
+            {shown.map((row, i) => (
+              <tr key={i} className="border-t border-edge/60">
+                {result.columns.map((c) => (
+                  <td key={c} className="py-1 pr-4 font-mono">
+                    {String(row[c] ?? 'NULL')}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </ScrollRegion>
+    </ToolSection>
   );
 }
 

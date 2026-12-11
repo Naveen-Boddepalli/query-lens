@@ -32,7 +32,9 @@
  * `REPEATABLE READ` takes one for the transaction, which is snapshot isolation — no dirty, non-repeatable or phantom
  * read, and a write to a row someone else committed since the snapshot fails (first committer wins), but write skew
  * gets through; `SERIALIZABLE` adds a check at `COMMIT` that nothing the transaction read has changed since its
- * snapshot, which stops write skew at the price of more aborts than PostgreSQL's own scheme. Writers still take an
+ * snapshot, which stops write skew at the price of more aborts than PostgreSQL's own scheme — or, with `ssi`
+ * (plan.md §28.5 Q2), PostgreSQL's own scheme: SIREAD marks, rw-antidependencies and the dangerous structure
+ * (`ssi.ts`). Writers still take an
  * exclusive lock on each row they change, so two writers to one row wait for each other, and a deadlock is still a
  * deadlock. `VACUUM` removes the versions no one can see again.
  *
@@ -54,6 +56,8 @@ import { buildHeap } from './storage/index.ts';
 import { ISOLATION_LABELS } from './isolation.ts';
 import { isDead, viewOf } from './mvcc.ts';
 import type { Version } from './mvcc.ts';
+import { doomed, markText, marksOf, rwEdges, structureText } from './ssi.ts';
+import type { RwEdge, SsiTxn } from './ssi.ts';
 import { controlKindOf, isolationLevelOf } from './transactionControl.ts';
 import type { ControlKind, IsolationLevel } from './transactionControl.ts';
 import { DEFAULT_ENGINE_OPTIONS } from './types.ts';
@@ -87,6 +91,14 @@ export interface LockingOptions {
    * `UPDATE` and `DELETE`, and so — unlike PostgreSQL's — lets a lost update happen. Default off: first committer wins.
    */
   currentWrites?: boolean;
+  /**
+   * Under MVCC at `SERIALIZABLE`, PostgreSQL's serializable snapshot isolation (plan.md §28.5 Q2) in place of the
+   * commit-time read check: each serializable transaction's reads leave SIREAD marks, a write that a concurrent
+   * reader's mark covers records an rw-antidependency, and a transaction that would be the pivot of two consecutive rw
+   * edges — the far one's transaction committed first — is aborted (`ssi.ts`). Fewer aborts than the check, and still
+   * some it did not need. Default off: the check.
+   */
+  ssi?: boolean;
   /**
    * A protocol that takes no locks at all (plan.md §25.4 D6), for comparing against the two above. `timestamp` is basic
    * timestamp ordering: each transaction gets a timestamp when it begins, each row remembers the newest timestamp
@@ -240,6 +252,14 @@ export interface ScheduleResult {
    * committed, and the id it would run as (null in autocommit, which sees only what is committed).
    */
   snapshots: { session: string; xid: number | null; committed: number[] }[];
+  /**
+   * Under `ssi` (plan.md §28.5 Q2): every SIREAD mark a serializable transaction left, and every rw-antidependency, at
+   * the record where it formed. Null otherwise.
+   */
+  ssi: {
+    marks: { txn: string; session: string; text: string; step: number }[];
+    edges: { from: string; to: string; item: string; how: RwEdge['how']; step: number }[];
+  } | null;
 }
 
 /** A hostile or pasted schedule should not hang the tab. Not a security boundary — a size limit. */
@@ -397,12 +417,14 @@ export function entriesOf(
 /** The table a statement reads or changes and what it filters on — enough to decide what it must lock. */
 function targetOf(
   sql: string,
-): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined } | null {
+): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined; lock?: 'update' | 'share' } | null {
   const parsed = parseStatement(sql);
   if (!parsed.ok) return null;
   const ast = parsed.ast;
   // The stored table, not an alias for it (plan.md §27.5 S7): a lock is on what is stored.
-  if (ast.kind === 'select') return { table: baseTableOf(ast.from), kind: 'select', where: ast.where };
+  if (ast.kind === 'select') {
+    return { table: baseTableOf(ast.from), kind: 'select', where: ast.where, ...(ast.lock ? { lock: ast.lock.mode } : {}) };
+  }
   if (ast.kind === 'insert') return { table: baseTableOf(ast.into), kind: 'insert', where: undefined };
   if (ast.kind === 'update') return { table: baseTableOf(ast.table), kind: 'update', where: ast.where };
   if (ast.kind === 'delete') return { table: baseTableOf(ast.from), kind: 'delete', where: ast.where };
@@ -531,11 +553,24 @@ export function runSchedule(
   const timestamped = locking?.protocol === 'timestamp';
   const mvcc = locking?.mvcc === true || optimistic;
   const currentWrites = mvcc && !optimistic && locking?.currentWrites === true;
+  // Serializable snapshot isolation (plan.md §28.5 Q2). Inert unless `locking.ssi`.
+  const ssi = mvcc && !optimistic && !currentWrites && locking?.ssi === true;
+  const ssiTxns: SsiTxn[] = [];
+  /** The open SSI record of each session's transaction. */
+  const ssiOpen = new Map<string, SsiTxn>();
+  let ssiClock = 0;
+  let nextReadOnly = -1;
+  /** Every rw edge once, keyed `from>to`, with the record it formed at. */
+  const ssiEdges = new Map<string, { edge: RwEdge; step: number }>();
+  const ssiLabel = (id: number): string => ssiTxns.find((t) => t.id === id)?.label ?? `T${String(id)}`;
   /** Whether a statement writes: the three that do are the ones a current read applies to. */
   const writesRows = (text: string): boolean => /^\s*(update|delete|insert)\b/i.test(text);
   const rowLevel = mvcc || timestamped || locking?.granularity === 'row';
   // Next-key locking (plan.md §27.5 T3): row locks only, and only where reads take locks.
-  const nextKey = locking?.nextKey === true && locking.granularity === 'row' && !mvcc && !timestamped;
+  // Under versions, only with InnoDB's current-read writes (plan.md §28.5 Q5): its locking statements take them, and
+  // its plain reads stay snapshot reads that lock nothing.
+  const nextKey =
+    locking?.nextKey === true && !timestamped && (mvcc ? currentWrites : locking.granularity === 'row');
   /** Every row image a write has made, per table: with the start, every key an index has ever held (`keysEver`). */
   const writtenRows = new Map<string, Row[]>();
   /** What each gap resource is, for the leaf view: its table, its index, and the key it sits below (null: above the last). */
@@ -745,7 +780,8 @@ export function runSchedule(
     const heapPages = Math.ceil(table.rows.length / rowsPerPage);
     const multi = Object.keys(db.tables).length > 1;
     const pageLabel = (n: number) => (multi ? `page ${String(n)} of ${target.table}` : `page ${String(n)}`);
-    const writes = target.kind !== 'select';
+    // A locking read's FOR UPDATE takes X, as a write would (plan.md §28.5 Q5) — where the protocol takes locks at all.
+    const writes = target.kind !== 'select' || (target.lock === 'update' && !optimistic && !timestamped);
 
     // The pages the statement touched, from the engine's own lock events — the same ones the Locks panel draws. Index
     // pages come after the heap and are latched, not locked; only the data pages are a transaction's to hold.
@@ -820,7 +856,8 @@ export function runSchedule(
     const consider = (row: Row): void => {
       // A subquery has no value until it has run; treating every row as matching is the safe reading.
       const matches = unresolved || passes(target.where, row);
-      if (!scanned && !matches) return;
+      // Under versions a locking read locks the rows it returns, not the others its scan passed (plan.md §28.5 Q5).
+      if ((!scanned || (mvcc && target.lock !== undefined)) && !matches) return;
       const key = `${target.table}/row/${String(ridOf(row))}`;
       const mode: LockMode = matches && writes ? 'exclusive' : 'shared';
       const value = first === undefined ? '' : String(row[first] ?? 'NULL');
@@ -960,8 +997,13 @@ export function runSchedule(
     if (!target || target.kind === 'insert') return null;
     const table = view.tables[target.table];
     if (!table) return null;
-    const mode: LockMode = target.kind === 'select' ? 'shared' : 'exclusive';
-    const rows = [...table.rows, ...stonesOf(target.table, table.rows)];
+    const mode: LockMode = target.kind === 'select' && target.lock !== 'update' ? 'shared' : 'exclusive';
+    // Under versions (plan.md §28.5 Q5) another open transaction's new or changed row is not in a current read's view,
+    // but its record is in the index, locked by its writer: a locking statement whose range covers it waits for it.
+    const pending = mvcc
+      ? (latest().tables[target.table]?.rows ?? []).filter((r) => !table.rows.some((x) => ridOf(x) === ridOf(r)))
+      : [];
+    const rows = [...table.rows, ...pending, ...stonesOf(target.table, table.rows)];
     let index = primaryOf(target.table);
     let range: KeyRange | null = null;
     const scan = scanOf(run);
@@ -1170,6 +1212,11 @@ export function runSchedule(
       abortedXids.add(txn.xid);
       openXids.delete(txn.xid);
       transactions.delete(session);
+      const mine = ssiOpen.get(session);
+      if (mine) {
+        mine.aborted = true;
+        ssiOpen.delete(session);
+      }
       current = latest();
       return [`${session}'s transaction T${String(txn.number)} is rolled back: its versions are now invisible to everyone.`];
     }
@@ -1343,6 +1390,36 @@ export function runSchedule(
   }
 
   /**
+   * Serializable snapshot isolation (plan.md §28.5 Q2): records the rw edges the store shows now that were not there
+   * before, at record `step`, and returns them in words.
+   */
+  function noteEdges(step: number): string[] {
+    const notes: string[] = [];
+    for (const edge of rwEdges(ssiTxns, store)) {
+      const key = `${String(edge.from)}>${String(edge.to)}`;
+      if (ssiEdges.has(key)) continue;
+      ssiEdges.set(key, { edge, step });
+      const r = ssiLabel(edge.from);
+      const w = ssiLabel(edge.to);
+      notes.push(
+        `rw-antidependency ${r} →rw ${w}: ${r}'s read covers ${edge.item}, and ${
+          edge.how === 'created' ? `${w}'s version of it is one ${r}'s snapshot cannot see` : `${w} changed the version of it ${r}'s snapshot sees`
+        } — so ${r} must come before ${w} in any serial order.`,
+      );
+    }
+    return notes;
+  }
+
+  /** Whether `session`'s serializable transaction must be aborted rather than commit, under SSI: why, or null. */
+  function ssiConflict(session: string): string | null {
+    const mine = ssiOpen.get(session);
+    if (!mine) return null;
+    noteEdges(results.length);
+    const structure = doomed(mine, ssiTxns, rwEdges(ssiTxns, store));
+    return structure ? `read/write dependencies among transactions — ${structureText(structure)}` : null;
+  }
+
+  /**
    * Runs one step now. Returns what became of it: `done`, `blocked` (waiting for a lock — it has been recorded and
    * will resume) or `victim` (a deadlock rolled it back). `resumed` marks a step that did not run when it arrived.
    */
@@ -1403,7 +1480,9 @@ export function runSchedule(
         const conflict = optimistic
           ? optimisticConflict(txn)
           : mvcc && txn.isolation === 'serializable'
-            ? readConflict(txn)
+            ? ssi
+              ? ssiConflict(session)
+              : readConflict(txn)
             : null;
         if (conflict) {
           // The read the transaction acted on is stale, so it cannot commit: it is rolled back instead.
@@ -1430,6 +1509,12 @@ export function runSchedule(
           committedXids.add(txn.xid);
           openXids.delete(txn.xid);
           if (optimistic) current = latest();
+          const mine = ssiOpen.get(session);
+          if (mine) {
+            ssiClock += 1;
+            mine.commitAt = ssiClock;
+            ssiOpen.delete(session);
+          }
         }
         transactions.delete(session);
       }
@@ -1488,8 +1573,12 @@ export function runSchedule(
     // An ordinary statement. What it *sees* is the shared database as it stands — or, under MVCC, the versions its
     // snapshot can see, whatever else is going on.
     const isolation = txn?.isolation ?? defaultIsolation;
-    // InnoDB's current read: a write at REPEATABLE READ sees what is committed now, whatever the snapshot says.
-    const currentRead = currentWrites && txn !== undefined && isolation === 'repeatable-read' && writesRows(sql);
+    // A locking read, `FOR UPDATE` or `FOR SHARE` (plan.md §28.5 Q5): it locks what it reads, where the protocol locks.
+    const lockRead = locking && !optimistic && !timestamped ? targetOf(sql)?.lock : undefined;
+    // InnoDB's current read: a write — or a locking read — at REPEATABLE READ sees what is committed now, whatever the
+    // snapshot says.
+    const currentRead =
+      currentWrites && txn !== undefined && isolation === 'repeatable-read' && (writesRows(sql) || lockRead !== undefined);
     const viewNow = (): Database =>
       optimistic && txn?.workspace
         ? workspaceView(txn)
@@ -1497,6 +1586,27 @@ export function runSchedule(
           ? viewOf(template, store, currentRead ? new Set(committedXids) : snapshotFor(txn, isolation), txn?.xid ?? -1)
           : current;
     const view = viewNow();
+    // SSI (plan.md §28.5 Q2) follows every serializable transaction from its snapshot on, and a statement outside one
+    // as a transaction of its own, numbered once it is known whether it writes.
+    let ssiTxn: SsiTxn | undefined;
+    if (ssi && isolation === 'serializable') {
+      ssiTxn = txn ? ssiOpen.get(session) : undefined;
+      if (!ssiTxn) {
+        ssiClock += 1;
+        ssiTxn = {
+          id: txn ? txn.xid : 0,
+          session,
+          label: txn ? `T${String(txn.number)}` : `${session} (on its own)`,
+          snapshot: txn ? (txn.snapshot ?? new Set(committedXids)) : new Set(committedXids),
+          snapAt: ssiClock,
+          commitAt: null,
+          aborted: false,
+          marks: [],
+        };
+        ssiTxns.push(ssiTxn);
+        if (txn) ssiOpen.set(session, ssiTxn);
+      }
+    }
     const run = runQuery(sql, view, options);
     if (run.error) {
       record(step, 'statement', phase, {
@@ -1505,6 +1615,19 @@ export function runSchedule(
         notes: [txn ? `No effect, and T${String(txn.number)} stays open.` : 'No effect.'],
       });
       return 'done';
+    }
+
+    if (lockRead && mvcc) {
+      const clause = `FOR ${lockRead.toUpperCase()}`;
+      notes.push(
+        currentRead
+          ? `${session}'s ${clause} is a current read: it reads what is committed now, not its snapshot, and locks what it reads.`
+          : `${session}'s ${clause} locks each row it returns${
+              txn && (isolation === 'repeatable-read' || isolation === 'serializable')
+                ? ', and a row a committed transaction has changed since its snapshot cannot be locked: that is a conflict'
+                : ''
+            }.`,
+      );
     }
 
     // Under locking, take every lock the statement needs before it runs, holding each to the end of the transaction.
@@ -1541,8 +1664,11 @@ export function runSchedule(
       // These two never wait: whatever they must refuse, they refuse (or defer to commit) instead.
       if (optimistic || timestamped) needs = [];
       // READ UNCOMMITTED reads without asking anyone, and so does every reader under MVCC. Writes still take their
-      // exclusive locks.
-      if (mvcc || isolation === 'read-uncommitted') needs = needs.filter((n) => n.mode === 'exclusive');
+      // exclusive locks — and, under next-key locking, the gaps of the range they scanned (plan.md §28.5 Q5). A
+      // locking read takes every lock it reads under, whatever the level.
+      if ((mvcc || isolation === 'read-uncommitted') && lockRead === undefined) {
+        needs = needs.filter((n) => n.mode === 'exclusive' || (nextKey && writesRows(sql) && gapInfo.has(n.key)));
+      }
       // Under MVCC another transaction's uncommitted row is invisible, so a duplicate of its key would go unnoticed:
       // a write that adds a unique key waits for whoever else is adding it, as a real unique index makes it.
       if (mvcc && !optimistic) {
@@ -1656,6 +1782,26 @@ export function runSchedule(
       notes.push(
         `${session} would hold more than ${String(locking?.escalateAt)} locks on ${table}, so it escalates: it holds ${modePhrase(e.mode)} lock on the whole table instead, and lets its ${plural(finer.length, 'finer lock')} go.`,
       );
+    }
+
+    // A locking read of a snapshot (PostgreSQL's, plan.md §28.5 Q5) cannot lock a row a transaction committed a change
+    // to after the snapshot: the row it would lock is not the one it read. First committer wins, as for a write.
+    if (lockRead && mvcc && !currentWrites && txn && (isolation === 'repeatable-read' || isolation === 'serializable')) {
+      const changed = matchedRows(sql, view).some((row) => {
+        const version = store.find((v) => v.row === row);
+        return version !== undefined && version.xmax !== null && version.xmax !== txn.xid && committedXids.has(version.xmax);
+      });
+      if (changed) {
+        const rolled = rollBackTransaction(session);
+        endLocks(session, notes);
+        record(step, 'statement', 'victim', {
+          run,
+          error: `Could not serialize access due to a concurrent update: a row this FOR ${lockRead.toUpperCase()} read was changed by a transaction that committed after its snapshot. ${session} is rolled back.`,
+          notes: [...rolled, ...notes],
+        });
+        drain();
+        return 'victim';
+      }
     }
 
     // Holding the key's lock, check the key against everything committed, whatever the snapshot — a unique index
@@ -1799,6 +1945,10 @@ export function runSchedule(
         // new one, an insert adds one. An autocommit statement is its own transaction and commits at once.
         const xid = txn ? txn.xid : nextNumber;
         if (!txn) nextNumber += 1;
+        if (!txn && ssiTxn) {
+          ssiTxn.id = xid;
+          ssiTxn.label = `T${String(xid)}`;
+        }
         for (const entry of entries) {
           if (entry.kind === 'insert') {
             store.push({ rid: ridOf(entry.row), table, row: entry.row, xmin: xid, xmax: null, order: nextOrder });
@@ -1890,6 +2040,23 @@ export function runSchedule(
       if (target && target.kind !== 'insert') txn.readPredicates.push({ table: target.table, where: target.where });
     }
 
+    // SSI: the statement's reads leave their marks and the rw edges are brought up to date. Nothing is aborted here:
+    // whether a transaction is caught between two rw edges is decided when it tries to commit, as the read check's
+    // question is, so the two schemes refuse at the same moment and can be counted against each other.
+    if (ssiTxn && !run.analyze) {
+      ssiTxn.marks.push(...marksOf(sql, view, results.length));
+      if (!txn) {
+        // On its own it commits as it ends; one that only read has no xid, so it gets an id no xid can be.
+        if (ssiTxn.id === 0) {
+          ssiTxn.id = nextReadOnly;
+          nextReadOnly -= 1;
+        }
+        ssiClock += 1;
+        ssiTxn.commitAt = ssiClock;
+      }
+      notes.push(...noteEdges(results.length));
+    }
+
     // A read that would have returned something else without another session's uncommitted changes.
     const others = othersOpenLog(session);
     if (!mvcc && !run.write && !run.analyze && others.length > 0) {
@@ -1943,8 +2110,9 @@ export function runSchedule(
     if (resumed === 'queue') notes.unshift(`${session}'s step waited behind its blocked statement, and now runs.`);
     let gaveBack = false;
     if (locking && txn) {
-      if (isolation === 'read-committed') {
-        // READ COMMITTED reads under a lock held only as long as the statement, then gives it back.
+      if (isolation === 'read-committed' && lockRead !== 'share') {
+        // READ COMMITTED reads under a lock held only as long as the statement, then gives it back. A FOR SHARE keeps
+        // its: holding what it read to the end is what it is for.
         let released = 0;
         for (const need of needs) {
           if (need.mode !== 'shared' || heldShared.has(need.key) || !holds(locks, session, need.key, 'shared')) continue;
@@ -2035,6 +2203,18 @@ export function runSchedule(
           };
         })
       : [],
+    ssi: ssi
+      ? {
+          marks: ssiTxns.flatMap((t) => t.marks.map((m) => ({ txn: t.label, session: t.session, text: markText(m), step: m.step }))),
+          edges: [...ssiEdges.values()].map(({ edge, step }) => ({
+            from: ssiLabel(edge.from),
+            to: ssiLabel(edge.to),
+            item: edge.item,
+            how: edge.how,
+            step,
+          })),
+        }
+      : null,
     bloat: mvcc
       ? {
           dead: dead.length,

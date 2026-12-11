@@ -8,10 +8,12 @@
  * tree is unaffected by the fact that it is being watched.
  */
 
+import type { StatementLog } from '../recovery/engineLog.ts';
+import type { VersionWriter } from './versions.ts';
 import type { Emit } from '../trace.ts';
 import type { EngineOptions, Row, SqlValue, Table } from '../types.ts';
 import type { Expr } from '../parser/index.ts';
-import { distinctSortColumn, lookupKeysOf } from '../planner/index.ts';
+import { distinctSortColumn, joinIdentity, joinTablesOf, lookupKeysOf } from '../planner/index.ts';
 import type { AggregateSpec, Plan, ProjectList, RangeBound } from '../planner/index.ts';
 import type { BufferPool, Heap, ScanRing } from '../storage/index.ts';
 import { PoolExhausted, scanUsesRing } from '../storage/index.ts';
@@ -19,6 +21,9 @@ import type { LockManager } from '../locks/index.ts';
 import type { BPlusTree, RowPointer } from '../index/index.ts';
 import { columnsOfIndex, emitIndexLookup, emitRangeStart, nextInRange, pageCountFor, resolveClustered } from '../index/index.ts';
 import { compare, equalityKeyOf, evaluateValue, passes } from './evaluate.ts';
+import { hiddenBecause, sees, txnName } from '../mvcc.ts';
+import type { Page } from '../storage/page.ts';
+import type { TupleHeader } from '../types.ts';
 import { externalMergeSort } from './sort.ts';
 
 export interface Operator {
@@ -30,6 +35,10 @@ export interface Operator {
 
 export interface ExecContext {
   emit: Emit;
+  /** A logged write's hold on the write-ahead log (plan.md §28.5 I2): each row it changes is logged before it is made. */
+  log?: StatementLog;
+  /** A write to a table kept as versions (plan.md §29.5 N2): it stamps and adds versions instead of changing rows. */
+  versions?: VersionWriter;
   pool: BufferPool;
   locks: LockManager;
   /** The `FROM` table — or a `Join`'s left side, when the plan has one. */
@@ -67,6 +76,23 @@ export interface ExecContext {
    * with its own sort block. A `SetOp` builds each input with the context named here, or its own.
    */
   members?: Map<Plan, ExecContext>;
+  /**
+   * Each `Materialize`'s first page id (plan.md §28.5 I4), keyed by plan node: a block of its own past every other,
+   * sized for the most rows its join could make. Set by `runQuery.ts` when the plan is bushy, which then also lists
+   * the `FROM` table in `joinPartners`, since a bushy plan may read it on an inner side.
+   */
+  materializeBases?: Map<Plan, number>;
+}
+
+/**
+ * The context a subtree runs in: its leftmost table's. A left-deep chain's is always the `FROM` table's, `ctx` itself;
+ * a bushy plan's inner side (plan.md §28.5 I4), and its outer side when the `FROM` table is not first, start elsewhere.
+ */
+function sideContext(plan: Plan, ctx: ExecContext): ExecContext {
+  const first = joinTablesOf(plan)[0];
+  if (first === undefined || first === ctx.table.name) return ctx;
+  const partner = ctx.joinPartners?.[first];
+  return partner ? { ...ctx, table: partner.table, heap: partner.heap, trees: partner.trees } : ctx;
 }
 
 /**
@@ -91,6 +117,7 @@ function seqScan(plan: Extract<Plan, { op: 'SeqScan' }>, ctx: ExecContext): Oper
   let pinnedFrame: number | null = null;
   let lockedPage: number | null = null;
   let skipped = 0;
+  let returned = 0;
   // The scan's own claim on the pool (plan.md §25.4 F7). Made on the first `open` and kept across a nested-loop join's
   // rescans, as PostgreSQL keeps its strategy across a rescan, so every pass reuses the same few frames.
   let ring: ScanRing | undefined;
@@ -150,11 +177,20 @@ function seqScan(plan: Extract<Plan, { op: 'SeqScan' }>, ctx: ExecContext): Oper
         }
         rowIndex += 1;
 
+        // A version this statement's snapshot cannot see is still on the page, and the scan reads it to find out
+        // (plan.md §29.5 N2): its cost is the page it takes up.
+        const hidden = hiddenVersion(ctx.heap, page, rowIndex - 1);
+        if (hidden) {
+          ctx.emit(`SeqScan reads ${hidden.where} and skips it: ${hidden.why}.`, { stage: 'execute', op: 'SeqScan', rowsProduced: returned, table: plan.table });
+          continue;
+        }
+
         if (!passes(plan.filter, row)) {
           skipped += 1;
           continue;
         }
 
+        returned += 1;
         produced(
           `SeqScan returns a row from page ${page.pageId}${
             skipped > 0 ? ` (${skipped} row${skipped === 1 ? '' : 's'} rejected so far)` : ''
@@ -204,9 +240,50 @@ export function rangeHolds(row: Row, plan: { column: string; prefix?: SqlValue[]
 }
 
 /** The row an index entry points at, read out of `heap` — this query's own, unless a join's other side is meant. */
+/** The fixed slot of the row at `pointer`, on a logged heap (plan.md §28.5 I2); elsewhere, its place on the page. */
+export function ridOf(ctx: ExecContext, pointer: RowPointer): number {
+  const page = ctx.heap.pages.find((p) => p.pageId === pointer.pageId);
+  return page?.rids?.[pointer.slot] ?? pointer.slot;
+}
+
 export function rowAt(ctx: ExecContext, pointer: RowPointer, heap: Heap = ctx.heap): Row | null {
   const page = heap.pages.find((p) => p.pageId === pointer.pageId);
   return page?.rows[pointer.slot] ?? null;
+}
+
+/** The version header of the row at `pointer`, on a versioned table's heap (plan.md §29.5 N2). */
+export function headerAt(heap: Heap, pointer: RowPointer): TupleHeader | undefined {
+  return heap.pages.find((p) => p.pageId === pointer.pageId)?.versions?.[pointer.slot];
+}
+
+/** A version on `page` the heap's snapshot does not see: where it is and why, in words — or null when it is seen. */
+export function hiddenVersion(heap: Heap, page: Page, at: number): { where: string; why: string } | null {
+  const header = page.versions?.[at];
+  if (!header || !heap.snapshot || sees(header, heap.snapshot)) return null;
+  const slot = page.rids?.[at] ?? at;
+  return {
+    where: `the version in slot ${String(slot)} of page ${String(page.pageId)} (made by ${txnName(header.xmin)}${header.xmax === null ? '' : `, removed by ${txnName(header.xmax)}`})`,
+    why: hiddenBecause(header, heap.snapshot),
+  };
+}
+
+/**
+ * The row an index entry points at, if this statement's snapshot sees it (plan.md §29.5 N2). An index keeps an entry
+ * for every version and knows nothing of who sees which, so the heap page is fetched either way, and a version the
+ * snapshot cannot see is found there and skipped.
+ */
+export function visibleRowAt(ctx: ExecContext, pointer: RowPointer, op: string, heap: Heap = ctx.heap): Row | null {
+  const page = heap.pages.find((p) => p.pageId === pointer.pageId);
+  const hidden = page ? hiddenVersion(heap, page, pointer.slot) : null;
+  if (hidden) {
+    ctx.emit(`The index entry leads to ${hidden.where}, which this snapshot does not see: ${hidden.why}. The heap page was read for nothing, and the entry is skipped.`, {
+      stage: 'execute',
+      op,
+      rowsProduced: 0,
+    });
+    return null;
+  }
+  return rowAt(ctx, pointer, heap);
 }
 
 /**
@@ -255,7 +332,7 @@ function indexScan(plan: Extract<Plan, { op: 'IndexScan' }>, ctx: ExecContext): 
         }
         if (!resolved) continue;
 
-        const row = rowAt(ctx, resolved);
+        const row = visibleRowAt(ctx, resolved, 'IndexScan');
         if (!row) continue;
 
         if (!passes(plan.residual, row)) {
@@ -366,7 +443,7 @@ function indexRangeScan(plan: Extract<Plan, { op: 'IndexRangeScan' }>, ctx: Exec
         cursorIndex = found.nextIndex;
 
         fetchHeapPage(ctx, found.pointer);
-        const row = rowAt(ctx, found.pointer);
+        const row = visibleRowAt(ctx, found.pointer, 'IndexRangeScan');
         if (!row) continue;
 
         if (!rangeHolds(row, plan) || !passes(plan.residual, row)) continue;
@@ -988,7 +1065,8 @@ function sortDistinct(plan: Extract<Plan, { op: 'SortDistinct' }>, child: Operat
 function mergeJoinedRow(leftTable: string, leftRow: Row, rightTable: string, rightRow: Row): Row {
   const merged: Row = {};
   for (const [key, value] of Object.entries(leftRow)) merged[key.includes('.') ? key : `${leftTable}.${key}`] = value;
-  for (const [key, value] of Object.entries(rightRow)) merged[`${rightTable}.${key}`] = value;
+  // A bushy join's inner rows (plan.md §28.5 I4) come out of another join, already qualified.
+  for (const [key, value] of Object.entries(rightRow)) merged[key.includes('.') ? key : `${rightTable}.${key}`] = value;
   return merged;
 }
 
@@ -1016,7 +1094,7 @@ function tablesOf(plan: Plan): string[] {
     case 'IndexProbe':
       return [plan.table];
     case 'Join':
-      return plan.joinType === 'semi' || plan.joinType === 'anti' ? tablesOf(plan.left) : [...tablesOf(plan.left), plan.rightTable];
+      return plan.joinType === 'semi' || plan.joinType === 'anti' ? tablesOf(plan.left) : [...tablesOf(plan.left), ...tablesOf(plan.right)];
     case 'SetOp':
       return tablesOf(plan.left);
     default:
@@ -1099,6 +1177,8 @@ function semiVerdict(kind: 'semi' | 'anti', found: boolean): string {
 function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   const joinRight = ctx.joinPartners?.[plan.rightTable];
   if (!joinRight) throw new Error("unreachable: a Join plan implies ExecContext.joinPartners has this Join's rightTable");
+  // A bushy join (plan.md §28.5 I4) rescans a materialized join, not a table: said as what it holds.
+  const inner = plan.right.op === 'Materialize' ? `(${joinTablesOf(plan.right).join(' ⋈ ')})` : plan.rightTable;
   const isLeft = plan.joinType === 'left' || plan.joinType === 'full';
   // A semi- or anti-join (plan.md §27.5 S1) is this same loop with one change: the rescan of `right` stops at the first
   // match, because one is all EXISTS asks for. That is exactly what running the subquery again for every outer row does.
@@ -1111,7 +1191,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   let matchedRight = new Set<Row>();
   let sweeping = false;
 
-  const left = buildOperator(plan.left, ctx);
+  const left = buildOperator(plan.left, sideContext(plan.left, ctx));
   const right = buildOperator(plan.right, {
     ...ctx,
     table: joinRight.table,
@@ -1119,7 +1199,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
     trees: joinRight.trees,
   });
 
-  const produced = counter(ctx, 'Join', plan.rightTable);
+  const produced = counter(ctx, 'Join', joinIdentity(plan));
   let leftRow: Row | null = null;
   let rightOpen = false;
   let checked = 0;
@@ -1131,6 +1211,10 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   return {
     name: 'Join',
     open() {
+      // A materialized inner (plan.md §28.5 I4) is computed before the outer side is read, as a hash join builds
+      // first: the join under it then never holds its pages while the outer's are pinned, so a bushy plan needs no
+      // more frames than the left-deep one would.
+      if (plan.right.op === 'Materialize') right.open();
       left.open();
       leftRow = null;
       rightOpen = false;
@@ -1189,7 +1273,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
 
         // NULL never matches NULL — the same three-valued rule an ordinary
         // `=` predicate follows, so a NULL join key simply finds no partner.
-        if (!cross && compare('=', leftJoinValue(leftRow!, plan.leftTable, plan.leftColumn), rightRow[plan.rightColumn] ?? null) !== true) {
+        if (!cross && compare('=', leftJoinValue(leftRow!, plan.leftTable, plan.leftColumn), leftJoinValue(rightRow, plan.rightTable, plan.rightColumn)) !== true) {
           continue;
         }
 
@@ -1213,7 +1297,7 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
         matched = true;
         if (keepsRight) matchedRight.add(rightRow);
         produced(
-          `Join matches a row from ${plan.leftTable} with one from ${plan.rightTable} (${checked} candidate${
+          `Join matches a row from ${plan.leftTable} with one from ${inner} (${checked} candidate${
             checked === 1 ? '' : 's'
           } checked so far).`,
         );
@@ -1448,7 +1532,7 @@ function indexNestedLoopJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecConte
               // The lookup itself fetched the first entry's heap page; each later one is fetched only if it is needed.
               if (at > 0) fetchHeapPage(ctx, pointer);
               fetched = at + 1;
-              const rightRow = rowAt(ctx, pointer, joinRight.heap);
+              const rightRow = visibleRowAt(ctx, pointer, 'Join', joinRight.heap);
               if (!rightRow) continue;
               if (compare('=', key, rightRow[plan.rightColumn] ?? null) !== true) continue;
               found = residualHolds(plan, row, rightRow);
@@ -1504,7 +1588,7 @@ function indexNestedLoopJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecConte
         cursor += 1;
         // The lookup itself fetched the first match's heap page; each later one is fetched as its row is pulled.
         if (at > 0) fetchHeapPage(ctx, pointer);
-        const rightRow = rowAt(ctx, pointer, joinRight.heap);
+        const rightRow = visibleRowAt(ctx, pointer, 'Join', joinRight.heap);
         if (!rightRow) continue;
         if (compare('=', leftJoinValue(leftRow!, plan.leftTable, plan.leftColumn), rightRow[plan.rightColumn] ?? null) !== true) continue;
 
@@ -1876,6 +1960,215 @@ function setOp(plan: Extract<Plan, { op: 'SetOp' }>, ctx: ExecContext): Operator
   };
 }
 
+/**
+ * A bushy join's inner side, computed once (plan.md §28.5 I4). The first `open` pulls every row of the join beneath it
+ * and writes them out, `rowsPerPage` to a page, to the block `runQuery.ts` reserved — through the buffer pool, so the
+ * writes take frames and evict as a sort's spill does. Every `open` after that only rewinds: `next` reads the stored
+ * pages back in order, each fetched and pinned while its rows are read, so a nested loop rescanning it pays a page read
+ * per page (or a hit, while the page stays in the pool) instead of running the join again.
+ */
+function materialize(plan: Extract<Plan, { op: 'Materialize' }>, ctx: ExecContext): Operator {
+  const reserved = ctx.materializeBases?.get(plan);
+  if (reserved === undefined) throw new Error('unreachable: runQuery reserves a block for every Materialize in the plan');
+  const base: number = reserved;
+  const tables = joinTablesOf(plan.child);
+  const name = tables.join(' ⋈ ');
+  const child = buildOperator(plan.child, sideContext(plan.child, ctx));
+  const produced = counter(ctx, 'Materialize', tables[0]);
+  const pages: Row[][] = [];
+  let stored = 0;
+  let filled = false;
+  let pageIndex = 0;
+  let rowIndex = 0;
+  let pinnedFrame: number | null = null;
+
+  function releasePage(): void {
+    if (pinnedFrame !== null) {
+      ctx.pool.unpin(pinnedFrame);
+      pinnedFrame = null;
+    }
+  }
+
+  function fill(): void {
+    let page: Row[] = [];
+    const writeOut = () => {
+      const pageId = base + pages.length;
+      const written = ctx.pool.write(pageId);
+      if (!written) throw new PoolExhausted(pageId, ctx.options.bufferFrames);
+      ctx.pool.unpin(written.frameId);
+      pages.push(page);
+      page = [];
+    };
+    child.open();
+    for (let row = child.next(); row; row = child.next()) {
+      page.push(row);
+      stored += 1;
+      if (page.length === ctx.options.rowsPerPage) writeOut();
+    }
+    child.close();
+    if (page.length > 0 || pages.length === 0) writeOut();
+    filled = true;
+    const last = base + pages.length - 1;
+    ctx.emit(
+      `Materialize has computed ${name} once: ${String(stored)} row${stored === 1 ? '' : 's'}, written to ${
+        pages.length === 1 ? `page ${String(base)}` : `pages ${String(base)}–${String(last)}`
+      }. Every pass of the join above reads ${pages.length === 1 ? 'that page' : `those ${String(pages.length)} pages`}, not the join beneath.`,
+      { stage: 'execute', op: 'Materialize', rowsProduced: 0, table: tables[0]! },
+    );
+  }
+
+  return {
+    name: 'Materialize',
+    open() {
+      if (!filled) fill();
+      releasePage();
+      pageIndex = 0;
+      rowIndex = 0;
+    },
+    next() {
+      for (;;) {
+        const page = pages[pageIndex];
+        if (!page) {
+          releasePage();
+          return null;
+        }
+        if (rowIndex === 0) {
+          releasePage();
+          const pageId = base + pageIndex;
+          const fetched = ctx.pool.fetch(pageId);
+          if (!fetched) throw new PoolExhausted(pageId, ctx.options.bufferFrames);
+          pinnedFrame = fetched.frameId;
+        }
+        const row = page[rowIndex];
+        if (!row) {
+          pageIndex += 1;
+          rowIndex = 0;
+          continue;
+        }
+        rowIndex += 1;
+        produced(`Materialize returns a stored row of ${name} from page ${String(base + pageIndex)}.`);
+        return row;
+      }
+    },
+    close() {
+      releasePage();
+    },
+  };
+}
+
+/**
+ * A correlated subquery used as a value found more than one row for one outer row (plan.md §28.5 Q4) — an error, as an
+ * uncorrelated one's is (S6). Caught by `runQuery.ts`, which reports it and stops the query.
+ */
+export class SubqueryRows extends Error {
+  readonly sql: string;
+  readonly rows: number;
+  readonly outer: string;
+  constructor(sql: string, rows: number, outer: string) {
+    super(`The subquery returned ${String(rows)} rows for ${outer}`);
+    this.sql = sql;
+    this.rows = rows;
+    this.outer = outer;
+  }
+}
+
+const sqlText = (v: SqlValue): string => (v === null ? 'NULL' : typeof v === 'string' ? `'${v}'` : String(v));
+
+/**
+ * A correlated scalar subquery, either way (plan.md §28.5 Q4). Each outer row comes out once, with the subquery's
+ * answer for it stored under `plan.key`.
+ *
+ * - `Apply` opens `inner` — a scan of the subquery's table — again for every outer row and reads it whole: the
+ *   subquery run once per row, as written, each time through the one buffer pool.
+ * - `GroupJoin` runs `inner` — that scan grouped by the correlation column — once, keeps the groups in memory, and looks
+ *   each outer row's group up: a LEFT JOIN onto the grouped table. A row with no group gets the subquery's answer over
+ *   no rows (0 for a COUNT), unless `countBug` leaves the NULL a LEFT JOIN pads with.
+ */
+function subqueryJoin(plan: Extract<Plan, { op: 'Apply' }> | Extract<Plan, { op: 'GroupJoin' }>, ctx: ExecContext): Operator {
+  const partner = ctx.joinPartners?.[plan.innerTable];
+  if (!partner) throw new Error("unreachable: a subquery's table is one of ExecContext.joinPartners");
+  const outer = buildOperator(plan.child, ctx);
+  const inner = buildOperator(plan.inner, { ...ctx, table: partner.table, heap: partner.heap, trees: partner.trees });
+  const produced = counter(ctx, plan.op, plan.innerTable);
+  const what = plan.aggregate ? plan.aggregate.key : plan.column!;
+  const none: SqlValue = plan.aggregate?.fn === 'COUNT' ? 0 : null;
+  const filtered = plan.inner.op === 'SeqScan' ? plan.inner.filter !== undefined : plan.inner.op === 'HashAggregate' && plan.inner.child.op === 'SeqScan' && plan.inner.child.filter !== undefined;
+  let groups: Map<string, SqlValue> | null = null;
+
+  /** The subquery's answer for the outer row whose key is `key`, read off `inner` from scratch, and how it went. */
+  function runFor(key: SqlValue, keyText: string): { value: SqlValue; text: string } {
+    inner.open();
+    const matches: Row[] = [];
+    let read = 0;
+    for (let r = inner.next(); r; r = inner.next()) {
+      read += 1;
+      if (compare('=', r[plan.innerColumn] ?? null, key) === true) matches.push(r);
+    }
+    inner.close();
+    if (!plan.aggregate && matches.length > 1) throw new SubqueryRows(plan.sql, matches.length, keyText);
+    const value = plan.aggregate ? computeAggregate(plan.aggregate, matches) : (matches[0]?.[plan.column!] ?? null);
+    const rows = `${String(read)} row${read === 1 ? '' : 's'} of ${plan.innerTable}${filtered ? ' that pass its own condition' : ''}`;
+    return {
+      value,
+      text: `Apply runs the subquery again for the row with ${keyText}: it reads ${rows}, ${String(matches.length)} of them match${matches.length === 1 ? 'es' : ''}, so ${what} is ${sqlText(value)}.`,
+    };
+  }
+
+  /** The same answer looked up in the groups `inner` made once — or the answer over no rows, when there is no group. */
+  function lookUp(key: SqlValue, keyText: string): { value: SqlValue; text: string } {
+    if (groups === null) {
+      groups = new Map();
+      inner.open();
+      for (let r = inner.next(); r; r = inner.next()) {
+        const k = r[plan.innerColumn] ?? null;
+        if (k !== null) groups.set(equalityKeyOf(k), r[what] ?? null);
+      }
+      inner.close();
+      ctx.emit(
+        `GroupJoin has grouped ${plan.innerTable} by ${plan.innerColumn} once: ${String(groups.size)} group${groups.size === 1 ? '' : 's'}, held in memory. Each ${plan.outerTable} row now looks its group up instead of reading ${plan.innerTable} again.`,
+        { stage: 'execute', op: 'GroupJoin', rowsProduced: 0, table: plan.innerTable },
+      );
+    }
+    const k = key === null ? null : equalityKeyOf(key);
+    if (k !== null && groups.has(k)) {
+      const value = groups.get(k) ?? null;
+      return { value, text: `GroupJoin finds the group for the row with ${keyText}: ${what} is ${sqlText(value)}.` };
+    }
+    if (plan.op === 'GroupJoin' && plan.countBug && plan.aggregate?.fn === 'COUNT') {
+      return {
+        value: null,
+        text: `GroupJoin finds no group for the row with ${keyText}, so the LEFT JOIN pads it with NULL — ${what} comes out NULL, where the subquery itself says 0: the COUNT bug.`,
+      };
+    }
+    return {
+      value: none,
+      text: `GroupJoin finds no group for the row with ${keyText}: no row of ${plan.innerTable} matches it, so ${what} is ${sqlText(none)}${
+        plan.aggregate?.fn === 'COUNT' ? ' — the zero a missing group means, filled in where a LEFT JOIN would have put NULL' : ''
+      }.`,
+    };
+  }
+
+  return {
+    name: plan.op,
+    open() {
+      outer.open();
+      groups = null;
+    },
+    next() {
+      const row = outer.next();
+      if (!row) return null;
+      const key = leftJoinValue(row, plan.outerTable, plan.outerColumn);
+      const keyText = `${plan.outerTable}.${plan.outerColumn} = ${sqlText(key)}`;
+      const { value, text } = plan.op === 'Apply' ? runFor(key, keyText) : lookUp(key, keyText);
+      produced(text);
+      return { ...row, [plan.key]: value };
+    },
+    close() {
+      outer.close();
+    },
+  };
+}
+
 /** Dispatches a `Join` node to its own algorithm's operator. */
 function buildJoinOperator(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
   switch (plan.algorithm) {
@@ -1926,5 +2219,10 @@ export function buildOperator(plan: Plan, ctx: ExecContext): Operator {
       return sortDistinct(plan, buildOperator(plan.child, ctx), ctx);
     case 'Limit':
       return limit(plan.count, plan.offset ?? 0, buildOperator(plan.child, ctx), ctx);
+    case 'Materialize':
+      return materialize(plan, ctx);
+    case 'Apply':
+    case 'GroupJoin':
+      return subqueryJoin(plan, ctx);
   }
 }

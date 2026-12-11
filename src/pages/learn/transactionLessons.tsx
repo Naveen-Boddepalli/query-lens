@@ -178,7 +178,8 @@ export const TRANSACTION_STEPS: Record<string, LessonStep[]> = {
         <>
           The write-skew schedule, under the same five. Snapshots commit both transactions — nothing waited, nothing
           was thrown away — and the serial check says no one-at-a-time order explains what they read. Two-phase
-          locking, timestamp ordering, optimistic validation and serializable snapshots each end one of the two.
+          locking, timestamp ordering, optimistic validation and both serializable snapshot schemes — the read check
+          and PostgreSQL&rsquo;s SSI — each end one of the two.
         </>
       ),
       link: to('protocolsWriteSkew', 'Open the comparison'),
@@ -196,7 +197,8 @@ export const TRANSACTION_STEPS: Record<string, LessonStep[]> = {
       link: to('protocolsNonRepeatable', 'Open the comparison'),
       tryThis: (
         <>
-          Count the aborts in that run. Three of the five end A, and all five are serializable. An abort is not
+          Count the aborts in that run. Three of the six end A, and all six are serializable — SSI commits A where the
+          read check ends it, since A has an rw edge out but none in. An abort is not
           evidence of an anomaly, and a commit is not evidence of its absence — the verdict is the check, not the
           protocol&apos;s reputation.
         </>
@@ -347,9 +349,10 @@ export const TRANSACTION_STEPS: Record<string, LessonStep[]> = {
       heading: 'The same machine, behind a real UPDATE',
       body: (
         <>
-          In the Playground, a write you run is also a transaction in a log over the table&apos;s own pages — one row to
-          a cell. Open the {code('UPDATE')}, press <strong>Run</strong> to make the edit, then press{' '}
-          <strong>Durability</strong> to commit it or leave it open, write a page, crash, and recover.
+          The Playground can log its writes on the engine&apos;s own buffer pool — one row to a cell of the table&apos;s own
+          pages. Open the {code('UPDATE')}, press <strong>Durability</strong> and turn the log on, close it and press{' '}
+          <strong>Run</strong> to make the edit, then open <strong>Durability</strong> again to commit it or leave it
+          open, write a page, crash, and recover.
         </>
       ),
       open: {

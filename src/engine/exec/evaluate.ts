@@ -42,6 +42,10 @@ export function evaluateValue(expr: Expr, row: Row): SqlValue {
     // A HAVING aggregate is a value the aggregate operator already computed for this group (plan.md §25.4 B2).
     case 'aggregate':
       return row[aggregateKeyOf(expr.fn, expr.arg)] ?? null;
+    // A correlated scalar subquery's answer for this row, which an Apply or GroupJoin below stored (plan.md §28.5 Q4).
+    case 'scalar':
+      if (expr.applied !== undefined) return row[expr.applied] ?? null;
+      return evaluatePredicate(expr, row);
     default:
       return evaluatePredicate(expr, row);
   }
@@ -195,10 +199,13 @@ export function evaluatePredicate(expr: Expr, row: Row): Truth {
       if (expr.resolved === undefined) throw new Error('unreachable: an EXISTS is resolved before its query is planned');
       return expr.resolved;
 
-    // `resolveStatementSubqueries` runs a scalar subquery once and puts the literal it returned in its place
-    // (plan.md §27.5 S6), so none is left by the time a row is evaluated.
-    case 'scalar':
-      throw new Error('unreachable: a scalar subquery is resolved before its query is planned');
+    // `resolveStatementSubqueries` runs an uncorrelated scalar subquery once and puts the literal it returned in its
+    // place (plan.md §27.5 S6); a correlated one's value is on the row, put there by an Apply or GroupJoin (§28.5 Q4).
+    case 'scalar': {
+      if (expr.applied === undefined) throw new Error('unreachable: a scalar subquery is resolved before its query is planned');
+      const value = row[expr.applied] ?? null;
+      return value === null ? null : Boolean(value);
+    }
   }
 }
 

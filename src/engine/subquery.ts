@@ -90,7 +90,7 @@ function resolveScalar(
       error: {
         message: `The subquery used as a value failed: ${inner.error.message}`,
         ...(correlated
-          ? { hint: 'A subquery used as a value runs once, on its own, before the outer query — so it cannot read the outer query’s columns. QueryLens has no correlated scalar subqueries; for a per-row test against another table, use EXISTS.' }
+          ? { hint: 'A subquery used as a value that names nothing outside itself runs once, on its own, before the outer query. To read the outer query’s column, name it with its table — `(SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)` — and the subquery is correlated: answered for each row.' }
           : inner.error.hint
             ? { hint: inner.error.hint }
             : {}),
@@ -137,7 +137,8 @@ function resolveInSubqueries(
   });
   if (error) return { ok: false, error };
   if (resolved.kind === 'in' && resolved.subquery) return resolveOne(resolved, resolved.subquery, sql, run);
-  if (resolved.kind === 'scalar') return resolveScalar(resolved, sql, run);
+  // A correlated one (plan.md §28.5 Q4) is the plan's to run, per outer row: `correlated.ts` marked it.
+  if (resolved.kind === 'scalar' && resolved.applied === undefined) return resolveScalar(resolved, sql, run);
   return { ok: true, expr: resolved };
 }
 

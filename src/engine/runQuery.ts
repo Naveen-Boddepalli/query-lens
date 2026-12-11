@@ -16,9 +16,11 @@ import {
   emitParseEvents,
   emitUpdateParseEvents,
   parseStatement,
+  toDisplayTree,
 } from './parser/index.ts';
 import type { CompoundStatement, InsertStatement, SelectStatement, Statement, TableRef } from './parser/index.ts';
 import { analyzeTable, statsToRows } from './stats.ts';
+import { runCreateStatistics } from './createStatistics.ts';
 import {
   emitCompoundPlanEvents,
   emitDeletePlanEvents,
@@ -30,17 +32,23 @@ import {
   findSortDistinct,
   isReorderableChain,
   joinsIn,
+  joinTablesOf,
+  materializesIn,
   projectListFor,
   reorderJoinsIfCheaper,
 } from './planner/index.ts';
 import type { CompoundMember, Plan } from './planner/index.ts';
+import { VersionWriter, nextRowOf } from './exec/versions.ts';
 import { buildHeap, createBufferPool, PoolExhausted } from './storage/index.ts';
-import { controlKindOf } from './transactionControl.ts';
+import type { LogRefusal, StatementLog } from './recovery/engineLog.ts';
+import type { LoggedRun } from './recovery/engineLogOps.ts';
+import { controlKindOf, isolationLevelOf } from './transactionControl.ts';
 import { buildIndexes, describeUniqueKey, findIndexSpec, indexNameOf, indexSpecsOf, pageCountFor } from './index/index.ts';
 import type { BPlusTree } from './index/index.ts';
 import type { Heap } from './storage/index.ts';
-import { baseTableOf, walkExpr } from './parser/index.ts';
+import { baseTableOf } from './parser/index.ts';
 import { execute } from './exec/index.ts';
+import { SubqueryRows } from './exec/operators.ts';
 import type { ExecContext } from './exec/operators.ts';
 import { executeDelete } from './exec/delete.ts';
 import { executeInsert } from './exec/insert.ts';
@@ -52,9 +60,14 @@ import { explainResult } from './explain.ts';
 import { resolveStatementSubqueries } from './subquery.ts';
 import { existsNodesIn, resolveExists } from './exists.ts';
 import { scopedDatabase, storedTable } from './scope.ts';
+import { referencedColumns } from './columnRefs.ts';
+import { hasCorrelated, resolveCorrelated } from './correlated.ts';
+import { hasCorrelatedIn, rewriteCorrelatedIn } from './correlatedIn.ts';
+import { hasDerived, resolveDerived } from './derived.ts';
+import type { DerivedNote } from './derived.ts';
 import { createTracer } from './trace.ts';
 import { DEFAULT_ENGINE_OPTIONS } from './types.ts';
-import type { Database, EngineOptions, QueryError, Row, RunResult, Table } from './types.ts';
+import type { Database, EngineOptions, QueryError, Row, RunResult, StepEventBody, Table, VersionedHeap } from './types.ts';
 
 /** The error a rejected `INSERT` or `UPDATE` reports: which key is taken, by which row, and that nothing changed. */
 function uniqueError(violation: UniqueViolation, heap: Heap, span: { from: number; to: number }): QueryError {
@@ -81,6 +94,23 @@ export interface RunHooks {
    * itself, by running the statement once first; a caller never needs to pass it.
    */
   rehearsedReferences?: readonly number[];
+  /** The most steps the trace keeps (`trace.ts`'s `TRACE_BUDGET` when absent, plan.md §28.5 I1). */
+  traceBudget?: number;
+  /** Sees every step as it is emitted, kept or not — how the `optimal` rehearsal reads a run it does not keep. */
+  observe?: (body: StepEventBody) => void;
+  /**
+   * A write-ahead log to run a write on (plan.md §28.5 I2): the engine's pool starts with the frames it left, each
+   * changed row is logged before it is made, and the result carries the log the write leaves (`RunResult.engineLog`).
+   * A `SELECT` ignores it. Off unless a caller attaches one, so no other run's counters move. With one, `BEGIN`,
+   * `COMMIT` and `ROLLBACK` run on it too (plan.md §28.5 I3).
+   */
+  engineLog?: LoggedRun;
+}
+
+/** A logged write refused (plan.md §28.5 I2): nothing changed, and the log stays as it was. */
+function logRefused(e: LogRefusal, emit: ReturnType<typeof createTracer>['emit'], drain: () => RunResult['events']): RunResult {
+  emit(`The write is refused — ${e.message} Nothing was changed.`, { stage: 'result', rows: [] });
+  return { events: drain(), rows: [], error: { message: e.message, ...(e.hint === undefined ? {} : { hint: e.hint }) } };
 }
 
 /**
@@ -95,6 +125,7 @@ function applyCostOrder(
   ast: SelectStatement,
   db: Database,
   rowsPerPage: number,
+  estimate: EngineOptions['joinOrderEstimate'],
 ): { ast: SelectStatement; writtenOrder?: readonly string[] } {
   if (!isReorderableChain(ast)) return { ast };
   const names = [ast.from.name, ...(ast.joins ?? []).map((j) => j.table.name)];
@@ -104,7 +135,7 @@ function applyCostOrder(
     if (!t) return { ast };
     tables[name] = t;
   }
-  const reordered = reorderJoinsIfCheaper(ast, tables, rowsPerPage);
+  const reordered = reorderJoinsIfCheaper(ast, tables, rowsPerPage, estimate);
   return reordered ? { ast: { ...ast, from: reordered.from, joins: reordered.joins }, writtenOrder: names } : { ast };
 }
 
@@ -126,7 +157,8 @@ function noSuchTable(ref: TableRef, db: Database): QueryError {
  */
 function partnerTablesOf(ast: SelectStatement, db: Database): { ok: true; tables: Record<string, Table> } | { ok: false; error: QueryError } {
   const tables: Record<string, Table> = {};
-  for (const ref of [...(ast.joins ?? []).map((j) => j.table), ...existsNodesIn(ast.where).map((e) => e.subquery.from)]) {
+  const refs = [...(ast.joins ?? []).map((j) => j.table), ...existsNodesIn(ast.where).map((e) => e.subquery.from), ...(ast.applies ?? []).map((a) => a.table)];
+  for (const ref of refs) {
     const t = db.tables[ref.name];
     if (!t) return { ok: false, error: noSuchTable(ref, db) };
     tables[ref.name] = t;
@@ -182,6 +214,22 @@ function reserveSortMergeBases(
   return { bases, end: next };
 }
 
+/**
+ * A bushy plan's materialized inner sides (plan.md §28.5 I4), innermost first, each a block from `pageBase` sized for
+ * every row its join could make — the product of its tables' rows, an empty one counted as one — at `rowsPerPage` to a
+ * page. `tables` names every table the plan reads, its FROM table included.
+ */
+function reserveMaterializeBases(plan: Plan, tables: Record<string, Table>, rowsPerPage: number, pageBase: number): { bases: Map<Plan, number>; end: number } {
+  const bases = new Map<Plan, number>();
+  let next = pageBase;
+  for (const m of materializesIn(plan)) {
+    bases.set(m, next);
+    const most = joinTablesOf(m.child).reduce((product, name) => product * Math.max(1, tables[name]!.rows.length), 1);
+    next += Math.max(1, Math.ceil(most / rowsPerPage));
+  }
+  return { bases, end: next };
+}
+
 /** The most rows a SELECT's own sorts can meet: its table's, times every joined table's (an empty one counted as one). */
 function worstCaseRowsOf(ast: SelectStatement, table: Table, joinTables: Record<string, Table>): number {
   return (ast.joins ?? []).reduce((product, j) => product * Math.max(1, joinTables[j.table.name]!.rows.length), table.rows.length);
@@ -204,25 +252,65 @@ export function runQuery(
   // as the future. Without it `optimal` would quietly act as FIFO while its narration claimed otherwise. Nothing here
   // changes `db` (a write's new rows are returned, not stored), so the rehearsal leaves nothing behind.
   if (options.policy === 'optimal' && hooks.rehearsedReferences === undefined) {
-    const rehearsal = runQuery(sql, db, { ...options, policy: 'fifo' });
-    const references = rehearsal.events.flatMap((e) =>
-      e.stage === 'buffer' && (e.action === 'hit' || e.action === 'miss') ? [e.pageId] : [],
-    );
+    // Its page reads are watched as they happen rather than read back from its trace, which keeps nothing: a trace
+    // past its ceiling (plan.md §28.5 I1) would no longer hold them all.
+    const references: number[] = [];
+    runQuery(sql, db, { ...options, policy: 'fifo' }, {
+      traceBudget: 0,
+      observe: (e) => {
+        if (e.stage === 'buffer' && (e.action === 'hit' || e.action === 'miss')) references.push(e.pageId);
+      },
+      // A logged write reads its pages again to change them, so its rehearsal runs logged too, on a copy.
+      ...(hooks.engineLog ? { engineLog: hooks.engineLog } : {}),
+    });
     return runQuery(sql, db, options, { ...hooks, rehearsedReferences: references });
   }
 
-  const { emit, drain } = createTracer();
+  const { emit, drain } = createTracer({
+    ...(hooks.traceBudget === undefined ? {} : { budget: hooks.traceBudget }),
+    ...(hooks.observe ? { observe: hooks.observe } : {}),
+  });
   const poolFor = (pageCount: number) =>
     createBufferPool(pageCount, options, emit, hooks.rehearsedReferences, 'query');
 
-  // `BEGIN`, `COMMIT` and `ROLLBACK` mean nothing to a single statement: say where they do (plan.md §25.4 D1).
-  if (controlKindOf(sql) !== null) {
+  // `BEGIN`, `COMMIT` and `ROLLBACK` (plan.md §25.4 D1) run on the write-ahead log, when there is one (§28.5 I3): it is
+  // what keeps a transaction's changes and undoes them. Without one, say where they do run.
+  const control = controlKindOf(sql);
+  if (control !== null) {
+    if (control !== 'malformed' && isolationLevelOf(sql) === null && hooks.engineLog) {
+      const done = hooks.engineLog.kit.control(control, hooks.engineLog.log, options, emit);
+      if (done.error) return { events: drain(), rows: [], error: done.error };
+      emit(done.label, { stage: 'result', rows: [] });
+      return {
+        events: drain(),
+        rows: [],
+        engineLog: done.log,
+        transaction: { kind: control, txn: done.txn, ...(done.database ? { database: done.database } : {}) },
+      };
+    }
     return {
       events: drain(),
       rows: [],
       error: {
-        message: '`BEGIN`, `COMMIT` and `ROLLBACK` need two sessions to mean anything, and the Playground runs one statement at a time.',
-        hint: 'Open Transaction schedules (/tools/schedule), where two sessions share a table and you choose the interleaving.',
+        message:
+          control === 'malformed'
+            ? 'This engine runs `BEGIN`, `COMMIT` and `ROLLBACK` alone: no savepoints, no `END`.'
+            : isolationLevelOf(sql) !== null
+              ? 'An isolation level is chosen in the Playground’s Two sessions dialog, not typed: one session has no other transaction to isolate it from.'
+              : '`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.',
+        hint: 'Turn the log on (or start it again) in the Playground’s Durability dialog. Two sessions sharing a table are in its Two sessions dialog and in Transaction schedules (/tools/schedule).',
+      },
+    };
+  }
+
+  // VACUUM (plan.md §29.5 N2) has versions to take away only where there are versions: the Two sessions dialog.
+  if (/^\s*VACUUM\b/i.test(sql)) {
+    return {
+      events: drain(),
+      rows: [],
+      error: {
+        message: '`VACUUM` runs in the Playground’s Two sessions dialog, kept as Versions: one session overwrites its rows in place and leaves no old version to take away.',
+        hint: 'Open Two sessions, choose Kept as: Versions, and run VACUUM in either box.',
       },
     };
   }
@@ -238,11 +326,51 @@ export function runQuery(
   }
   // UNION / INTERSECT / EXCEPT (plan.md §27.5 S3): several SELECTs, each run as one, combined above them.
   if (parsedAst.kind === 'compound') {
+    const derived = parsedAst.members.flatMap((m) => [m.from, ...(m.joins ?? []).map((j) => j.table)]).find((r) => r.derived);
+    if (derived) {
+      return {
+        events: drain(),
+        rows: [],
+        error: {
+          message: 'A subquery in FROM is not supported in a UNION, INTERSECT or EXCEPT yet.',
+          hint: 'Run each SELECT on its own, or name a stored table in each.',
+          from: derived.span.from,
+          to: derived.span.to,
+        },
+      };
+    }
     return runCompound(sql, parsedAst, db, options, { emit, drain, poolFor });
+  }
+  // CREATE STATISTICS (plan.md §28.5 Q1): a definition handed back to the caller, nothing to plan or run.
+  if (parsedAst.kind === 'createStatistics') return runCreateStatistics(parsedAst, db, emit, drain);
+  // Subqueries in FROM and WITH queries (plan.md §28.5 Q3), before anything else reads the query: each is merged into
+  // it, or run first into a table of its own, which `db` holds from here on — for this query and its subqueries.
+  let derivedNotes: DerivedNote[] = [];
+  let unnested = parsedAst;
+  if (parsedAst.kind === 'select' && hasDerived(parsedAst)) {
+    const resolved = resolveDerived(parsedAst, sql, db, (s, d) => runQuery(s, d, options));
+    if (!resolved.ok) return { events: drain(), rows: [], error: resolved.error };
+    db = resolved.db;
+    derivedNotes = resolved.notes;
+    unnested = resolved.ast;
+  }
+  // Correlated scalar subqueries (plan.md §28.5 Q4): each becomes a clause the plan answers per row — before the tables
+  // are looked up, since each reads a table of its own.
+  if (unnested.kind === 'select' && hasCorrelated(unnested)) {
+    const correlated = resolveCorrelated(unnested);
+    if (!correlated.ok) return { events: drain(), rows: [], error: correlated.error };
+    unnested = correlated.value;
+  }
+  // A correlated `[NOT] IN (subquery)` (plan.md §29.5 V1) becomes the `[NOT] EXISTS` it means — a semi- or anti-join,
+  // resolved with the others below.
+  if (unnested.kind === 'select' && hasCorrelatedIn(unnested)) {
+    const rewritten = rewriteCorrelatedIn(unnested, db);
+    if (!rewritten.ok) return { events: drain(), rows: [], error: rewritten.error };
+    unnested = rewritten.value;
   }
   // A SELECT's aliases (plan.md §27.5 S7) name copies of their tables in `scoped`; the real `db` stays for subqueries
   // and for laying out pages.
-  const scoped = parsedAst.kind === 'select' ? scopedDatabase(parsedAst, db) : db;
+  const scoped = unnested.kind === 'select' ? scopedDatabase(unnested, db) : db;
   // A chain of 2+ plain inner JOINs may cost less in a different order (plan.md §25.4 C5 slice 3) — resolved here,
   // before any table is looked up for real, so every later step (table/column validation, the heap, the plan
   // itself) already sees whichever order will actually run. Left exactly as written when it is not eligible (a
@@ -250,9 +378,9 @@ export function runQuery(
   // the ordinary "no table called X" error just below is exactly as useful either way. `writtenJoinOrder` is only
   // ever set alongside a real change, and is threaded through to `emitPlanEvents` so the trace can say so.
   const { ast, writtenOrder: writtenJoinOrder } =
-    parsedAst.kind === 'select'
-      ? applyCostOrder(parsedAst, scoped, options.rowsPerPage)
-      : { ast: parsedAst, writtenOrder: undefined };
+    unnested.kind === 'select'
+      ? applyCostOrder(unnested, scoped, options.rowsPerPage, options.joinOrderEstimate)
+      : { ast: unnested, writtenOrder: undefined };
   const tableRef = ast.kind === 'insert' ? ast.into : ast.kind === 'update' || ast.kind === 'analyze' ? ast.table : ast.from;
 
   const table = scoped.tables[tableRef.name];
@@ -298,10 +426,48 @@ export function runQuery(
     };
   }
 
+  // A logged write (plan.md §28.5 I2) reads the log's own heap, whose rows keep their slots, on the pool the log kept.
+  let logged: StatementLog | undefined;
+  if (hooks.engineLog && (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete')) {
+    try {
+      logged = new hooks.engineLog.kit.StatementLog(hooks.engineLog.log, storedTable(table, db), emit, options);
+    } catch (e) {
+      if (hooks.engineLog.kit.isRefusal(e)) return logRefused(e, emit, drain);
+      throw e;
+    }
+  }
   // Laid out as the stored table: an alias reads that table's own pages (plan.md §27.5 S7).
-  const heap = buildHeap(storedTable(table, db), options.rowsPerPage);
-  const trees = buildIndexes(heap, indexSpecsOf(table), undefined, undefined, options.indexBuild, table.clusteredKey);
+  const heap = logged ? logged.heap() : buildHeap(storedTable(table, db), options.rowsPerPage, 0, db.snapshot);
+  // A write to a table kept as versions (plan.md §29.5 N2) adds and stamps versions. When the heap runs out it grows
+  // onto new pages right after its last one — as many as the table's rows could need — so a new page keeps the number
+  // the next statement's heap gives it, and this statement's index pages start past them.
+  const versionedWrite = !logged && heap.snapshot !== undefined && (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete');
+  const newPages = versionedWrite ? Math.ceil(table.rows.length / options.rowsPerPage) + 1 : 0;
+  const heapRoom = heap.pages.length + newPages;
+  const trees = buildIndexes(heap, indexSpecsOf(table), undefined, logged?.firstIndexPage() ?? heapRoom, options.indexBuild, table.clusteredKey);
   const locks = createLockManager(emit);
+  const writer = versionedWrite
+    ? new VersionWriter(heap, heap.snapshot!, options.rowsPerPage, nextRowOf(storedTable(table, db).versions ?? []))
+    : undefined;
+  const vers = writer ? { versions: writer } : {};
+  /** What a versioned write leaves: the rows its transaction now sees, and the whole heap. */
+  const versionedRows = (fallback: Row[]): { rows: Row[]; versioned?: VersionedHeap } => {
+    if (!writer) return { rows: fallback };
+    const versioned = writer.result(heap.snapshot!);
+    return { rows: versioned.rows, versioned };
+  };
+  /** A write's pool: on a logged write, the log's own, warm, over every heap page the log has and this table's index. */
+  const writePool = (pageCount: number) => {
+    if (!logged) return poolFor(Math.max(pageCount, heapRoom));
+    const count = Math.max(logged.firstIndexPage(), ...Object.values(trees).map((t) => t.nextPageId));
+    const pool = createBufferPool(count, options, emit, hooks.rehearsedReferences, 'query', logged.machine.attachment());
+    logged.bind(pool);
+    return pool;
+  };
+  const log = logged ? { log: logged } : {};
+  /** The log a successful logged write leaves, and what its result step says of it. */
+  const leave = (kind: 'insert' | 'update' | 'delete', rows: Row[]) =>
+    logged && hooks.engineLog ? { note: hooks.engineLog.kit.loggedNote(logged), engineLog: logged.finish(sql, kind, rows) } : { note: '', engineLog: undefined };
 
   if (ast.kind === 'insert') {
     emitInsertParseEvents(emit, ast);
@@ -309,12 +475,13 @@ export function runQuery(
 
     const lastPage = heap.pages[heap.pages.length - 1]!;
     const insertNeedsNewPage = lastPage.rows.length >= options.rowsPerPage;
-    const pool = poolFor(pageCountFor(heap, trees) + (insertNeedsNewPage ? 1 : 0));
+    const pool = writePool(pageCountFor(heap, trees) + (insertNeedsNewPage ? 1 : 0));
 
     let inserted: Row;
     try {
-      inserted = executeInsert(row, { emit, pool, locks, heap, trees, table, options }).row;
+      inserted = executeInsert(row, { emit, pool, locks, heap, trees, table, options, ...log, ...vers }).row;
     } catch (e) {
+      if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);
       if (e instanceof UniqueViolation) {
         const error = uniqueError(e, heap, ast.values.span);
         emit(`INSERT is rejected — ${error.message} Nothing was changed.`, { stage: 'result', rows: [] });
@@ -323,14 +490,15 @@ export function runQuery(
       throw e;
     }
     hooks.afterWrite?.(trees);
-    const rows = [...table.rows, inserted];
+    const { rows, versioned } = versionedRows([...table.rows, inserted]);
+    const left = leave('insert', rows);
 
     emit(
       `1 row inserted, from ${diskReads(pool)} disk read${diskReads(pool) === 1 ? '' : 's'} and ${
         pool.stats.writes
       } write${pool.stats.writes === 1 ? '' : 's'}. ${table.name} now has ${rows.length} row${
         rows.length === 1 ? '' : 's'
-      }.`,
+      }.${left.note}`,
       { stage: 'result', rows: [inserted] },
     );
 
@@ -338,6 +506,8 @@ export function runQuery(
       events: drain(),
       rows: [inserted],
       write: { kind: 'insert', table: table.name, insertedCount: 1, rows },
+      ...(versioned ? { versioned } : {}),
+      ...(left.engineLog ? { engineLog: left.engineLog } : {}),
     };
   }
 
@@ -349,19 +519,26 @@ export function runQuery(
     if (!resolved.ok) return { events: drain(), rows: [], error: resolved.error };
     const deleteAst = resolved.value;
     const plan = emitDeletePlanEvents(emit, deleteAst, table, options.rowsPerPage);
-    const pool = poolFor(pageCountFor(heap, trees));
+    const pool = writePool(pageCountFor(heap, trees));
 
-    const { deleted } = executeDelete(plan, { emit, pool, locks, heap, trees, table, options });
+    let deleted: Row[];
+    try {
+      deleted = executeDelete(plan, { emit, pool, locks, heap, trees, table, options, ...log, ...vers }).deleted;
+    } catch (e) {
+      if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);
+      throw e;
+    }
     hooks.afterWrite?.(trees);
     const removed = new Set(deleted);
-    const rows = table.rows.filter((r) => !removed.has(r));
+    const { rows, versioned } = versionedRows(table.rows.filter((r) => !removed.has(r)));
+    const left = leave('delete', rows);
 
     emit(
       `${deleted.length} row${deleted.length === 1 ? '' : 's'} deleted, from ${diskReads(pool)} disk read${
         diskReads(pool) === 1 ? '' : 's'
       } and ${pool.stats.evictions} eviction${pool.stats.evictions === 1 ? '' : 's'}. ${table.name} now has ${
         rows.length
-      } row${rows.length === 1 ? '' : 's'}.`,
+      } row${rows.length === 1 ? '' : 's'}.${left.note}`,
       { stage: 'result', rows: deleted },
     );
 
@@ -369,6 +546,8 @@ export function runQuery(
       events: drain(),
       rows: deleted,
       write: { kind: 'delete', table: table.name, deletedCount: deleted.length, rows },
+      ...(versioned ? { versioned } : {}),
+      ...(left.engineLog ? { engineLog: left.engineLog } : {}),
     };
   }
 
@@ -380,12 +559,13 @@ export function runQuery(
     if (!resolved.ok) return { events: drain(), rows: [], error: resolved.error };
     const updateAst = resolved.value;
     const plan = emitUpdatePlanEvents(emit, updateAst, table, options.rowsPerPage);
-    const pool = poolFor(pageCountFor(heap, trees));
+    const pool = writePool(pageCountFor(heap, trees));
 
     let changed: ReturnType<typeof executeUpdate>;
     try {
-      changed = executeUpdate(plan, updateAst.set.assignments, { emit, pool, locks, heap, trees, table, options });
+      changed = executeUpdate(plan, updateAst.set.assignments, { emit, pool, locks, heap, trees, table, options, ...log, ...vers });
     } catch (e) {
+      if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);
       if (e instanceof UniqueViolation) {
         const error = uniqueError(e, heap, ast.set.span);
         emit(`UPDATE is rejected — ${error.message} Nothing was changed.`, { stage: 'result', rows: [] });
@@ -396,12 +576,13 @@ export function runQuery(
     const { before, after } = changed;
     hooks.afterWrite?.(trees);
     const replacements = new Map(before.map((row, i) => [row, after[i]!]));
-    const rows = table.rows.map((r) => replacements.get(r) ?? r);
+    const { rows, versioned } = versionedRows(table.rows.map((r) => replacements.get(r) ?? r));
+    const left = leave('update', rows);
 
     emit(
       `${after.length} row${after.length === 1 ? '' : 's'} updated, from ${diskReads(pool)} disk read${
         diskReads(pool) === 1 ? '' : 's'
-      } and ${pool.stats.evictions} eviction${pool.stats.evictions === 1 ? '' : 's'}.`,
+      } and ${pool.stats.evictions} eviction${pool.stats.evictions === 1 ? '' : 's'}.${left.note}`,
       { stage: 'result', rows: after },
     );
 
@@ -409,12 +590,18 @@ export function runQuery(
       events: drain(),
       rows: after,
       write: { kind: 'update', table: table.name, updatedCount: after.length, rows },
+      ...(versioned ? { versioned } : {}),
+      ...(left.engineLog ? { engineLog: left.engineLog } : {}),
     };
   }
 
   // Always the query exactly as typed — `ast` may already be the cost-reordered version by this point (plan.md
   // §25.4 C5 slice 3), but the parse stage narrates source text, never a planning decision; `parsedAst` never was.
   emitParseEvents(emit, parsedAst.kind === 'select' ? parsedAst : ast);
+  // What became of each subquery in FROM and WITH query (plan.md §28.5 Q3), said before the plan they shaped.
+  if (parsedAst.kind === 'select') {
+    for (const note of derivedNotes) emit(note.text, { stage: 'parse', ast: toDisplayTree(parsedAst), span: note.span });
+  }
   // Any `IN (subquery)` — in WHERE, HAVING or a computed column (plan.md §25.4 C3 slice c) — runs exactly once
   // here, before planning; the parse-stage narration above already showed the query exactly as written.
   const resolvedSubqueries = resolveStatementSubqueries(ast, sql, (s) => runQuery(s, db, options));
@@ -434,6 +621,9 @@ export function runQuery(
     joinTables,
     options.joinStrategy,
     writtenJoinOrder,
+    options.joinOrderEstimate,
+    options.bushyJoins ?? true,
+    options.subqueryStrategy,
   );
 
   // Every joined table gets its own heap, its pages numbered right after whatever came before it — so all of them
@@ -447,13 +637,14 @@ export function runQuery(
   // The partners every Join reads: each JOIN's table, then each semi-joined subquery table (plan.md §27.5 S1). Each
   // stored table is laid out once: a self-join's second name (plan.md §27.5 S7) reads the first one's very pages, so
   // its second scan can find them already in the pool.
-  const partnerNames = [...joins.map((j) => j.table.name), ...semiTables];
+  // And each correlated scalar subquery's table (plan.md §28.5 Q4), which its Apply or GroupJoin reads.
+  const partnerNames = [...new Set([...joins.map((j) => j.table.name), ...semiTables, ...(selectAst.applies ?? []).map((a) => a.table.name)])];
   const heapsByStore = new Map<string, Heap>([[storedTable(table, db).name, heap]]);
   for (const name of partnerNames) {
     const store = storedTable(joinTables[name]!, db);
     let jHeap = heapsByStore.get(store.name);
     if (!jHeap) {
-      jHeap = buildHeap(store, options.rowsPerPage, pageBase);
+      jHeap = buildHeap(store, options.rowsPerPage, pageBase, db.snapshot);
       heapsByStore.set(store.name, jHeap);
       pageBase += jHeap.pages.length;
     }
@@ -485,9 +676,15 @@ export function runQuery(
   // the FROM table itself (`table.rows.length`, unchanged from before chains existed); a later step's worst case is
   // the product of every earlier table's row count, since no join can ever produce more rows than that — counting an
   // empty table as one row, because a LEFT JOIN onto it still passes every left row through, NULL-padded.
-  const reserved = reserveSortMergeBases(plan, table.rows.length, joinTables, options, pageBase);
+  // The FROM table too: a bushy plan (plan.md §28.5 I4) may join it on an inner side.
+  const reserved = reserveSortMergeBases(plan, table.rows.length, { ...joinTables, [table.name]: table }, options, pageBase);
   const sortMergeBases = reserved.bases;
   pageBase = reserved.end;
+
+  // A bushy plan's materialized inner sides (plan.md §28.5 I4), each with a block of its own.
+  const materialized = reserveMaterializeBases(plan, { ...joinTables, [table.name]: table }, options.rowsPerPage, pageBase);
+  const materializeBases = materialized.bases;
+  pageBase = materialized.end;
 
   // Every other sort the plan runs gets its own block of scratch page ids after those, in the order the sorts run —
   // a SortAggregate's own sort, then ORDER BY's Sort above it (plan.md §26 Feature 1), then a sort-based DISTINCT
@@ -517,15 +714,18 @@ export function runQuery(
     distinctBase,
     ...(partnerNames.length > 0
       ? {
-          joinPartners: Object.fromEntries(
-            partnerNames.map((name) => [
+          joinPartners: Object.fromEntries<{ table: Table; heap: Heap; trees: Record<string, BPlusTree> }>([
+            ...partnerNames.map((name) => [
               name,
               { table: joinTables[name]!, heap: joinHeaps[name]!, trees: joinTrees[name] ?? {} },
-            ]),
-          ),
+            ] as const),
+            // A bushy plan may read the FROM table on an inner side (plan.md §28.5 I4), where a join finds it here.
+            ...(materializeBases.size > 0 ? [[table.name, { table, heap, trees }] as const] : []),
+          ]),
         }
       : {}),
     ...(sortMergeBases.size > 0 ? { sortMergeBases } : {}),
+    ...(materializeBases.size > 0 ? { materializeBases } : {}),
   }));
 }
 
@@ -542,6 +742,15 @@ function whilePoolLasts(
     const rows = run();
     return { events: tracer.drain(), rows };
   } catch (e) {
+    // A correlated subquery that found two rows for one outer row (plan.md §28.5 Q4): an error, as S6's is.
+    if (e instanceof SubqueryRows) {
+      const error: QueryError = {
+        message: `The subquery \`(${e.sql})\` returned ${String(e.rows)} rows for the row with ${e.outer}, but a subquery used as a value must return at most one.`,
+        hint: 'Make it return one row for each outer row: an aggregate such as MAX(…), or a WHERE that matches at most one. (PostgreSQL stops the same way; SQLite would quietly use the first row.)',
+      };
+      tracer.emit(`The query stops: ${error.message}`, { stage: 'result', rows: [] });
+      return { events: tracer.drain(), rows: [], error };
+    }
     if (!(e instanceof PoolExhausted)) throw e;
     const error: QueryError = {
       message: `Every one of the buffer pool's ${String(options.bufferFrames)} frames is pinned, so page ${String(e.pageId)} has nowhere to be read into.`,
@@ -550,68 +759,6 @@ function whilePoolLasts(
     tracer.emit(`The query stops: ${error.message}`, { stage: 'result', rows: [] });
     return { events: tracer.drain(), rows: [], error };
   }
-}
-
-interface ColumnRef {
-  name: string;
-  /** Which table it names, for a qualified reference — only ever set once a query has a JOIN. */
-  table?: string;
-  span: { from: number; to: number };
-}
-
-function referencedColumns(ast: Exclude<Statement, { kind: 'explain' | 'compound' }>): ColumnRef[] {
-  const refs: ColumnRef[] = [];
-  const push = (ref: { name: string; table?: string; span: { from: number; to: number } }) =>
-    refs.push({ name: ref.name, ...(ref.table === undefined ? {} : { table: ref.table }), span: ref.span });
-
-  if (ast.kind === 'select' && ast.select.kind === 'columns') {
-    for (const item of ast.select.items) {
-      if (item.kind === 'column') push(item);
-      else if (item.kind === 'expression') walkExpr(item.expr, (e) => { if (e.kind === 'column') push(e); });
-      else if (item.arg.kind === 'column') push(item.arg);
-    }
-  }
-  if (ast.kind !== 'insert' && ast.kind !== 'analyze' && ast.where) {
-    walkExpr(ast.where, (e) => {
-      if (e.kind === 'column') push(e);
-    });
-    // An EXISTS subquery is a scope of its own (plan.md §27.5 S1), which `walkExpr` does not enter; its columns are
-    // all qualified, so each is checked against the table it names.
-    for (const node of existsNodesIn(ast.where)) {
-      if (!node.subquery.where) continue;
-      walkExpr(node.subquery.where, (e) => {
-        if (e.kind === 'column') push(e);
-      });
-    }
-  }
-  if (ast.kind === 'select') {
-    for (const join of ast.joins ?? []) {
-      if (join.on?.left.kind === 'column') push(join.on.left);
-      if (join.on?.right.kind === 'column') push(join.on.right);
-    }
-  }
-  if (ast.kind === 'select' && ast.groupBy) refs.push(...ast.groupBy.columns);
-  if (ast.kind === 'select' && ast.having) {
-    // A HAVING predicate names grouped columns and aggregate arguments — each must exist.
-    walkExpr(ast.having, (e) => {
-      if (e.kind === 'column') push(e);
-      else if (e.kind === 'aggregate' && e.arg.kind === 'column') push(e.arg);
-    });
-  }
-  // An aggregate key (`SUM(amount)`) is not a column; the column it reads is.
-  if (ast.kind === 'select' && ast.orderBy?.aggregate) {
-    if (ast.orderBy.aggregate.arg.kind === 'column') push(ast.orderBy.aggregate.arg);
-  } else if (ast.kind === 'select' && ast.orderBy) {
-    const { column, table, span } = ast.orderBy;
-    refs.push(table === undefined ? { name: column, span } : { name: column.slice(table.length + 1), table, span });
-  }
-  if (ast.kind === 'insert' && ast.columns) refs.push(...ast.columns.names);
-  if (ast.kind === 'update') {
-    refs.push(...ast.set.assignments.map((a) => ({ name: a.column, span: a.columnSpan })));
-    // A SET value can read columns (`SET n = n + 1`), and each must exist.
-    for (const a of ast.set.assignments) walkExpr(a.value, (e) => { if (e.kind === 'column') push(e); });
-  }
-  return refs;
 }
 
 /**
@@ -646,10 +793,23 @@ function runCompound(
   const operators = [...new Set(compound.ops.map((o) => o.op.toUpperCase()))].join(' / ');
 
   const prepared: CompoundMember[] = [];
-  for (const member of compound.members) {
+  for (const written of compound.members) {
+    // A correlated IN (plan.md §29.5 V1) is an EXISTS in any SELECT, a member's too.
+    const rewritten = rewriteCorrelatedIn(written, db);
+    if (!rewritten.ok) return fail(rewritten.error);
+    const member = rewritten.value;
+    // A correlated scalar subquery (plan.md §28.5 Q4) is answered by a SELECT's own plan; a member's is not built for it.
+    if (hasCorrelated(member)) {
+      return fail({
+        message: 'A correlated subquery is not supported in a UNION, INTERSECT or EXCEPT yet.',
+        hint: 'Run that SELECT on its own.',
+        from: member.span.from,
+        to: member.span.to,
+      });
+    }
     // Each SELECT scopes its own aliases (plan.md §27.5 S7).
     const scoped = scopedDatabase(member, db);
-    const { ast, writtenOrder } = applyCostOrder(member, scoped, options.rowsPerPage);
+    const { ast, writtenOrder } = applyCostOrder(member, scoped, options.rowsPerPage, options.joinOrderEstimate);
     const table = scoped.tables[ast.from.name];
     if (!table) return fail(noSuchTable(ast.from, db));
     const partners = partnerTablesOf(ast, scoped);
@@ -699,7 +859,7 @@ function runCompound(
     m.ast = exists.value;
   }
 
-  const planned = emitCompoundPlanEvents(emit, compound, prepared, options.rowsPerPage, options.aggregateStrategy ?? 'hash', options.joinStrategy);
+  const planned = emitCompoundPlanEvents(emit, compound, prepared, options.rowsPerPage, options.aggregateStrategy ?? 'hash', options.joinStrategy, options.joinOrderEstimate, options.bushyJoins ?? true);
 
   // Every stored table once: its heap, then all its indexes — a FROM table needs them, and an index nested-loop probes
   // one. A table read under an alias (plan.md §27.5 S7) reads the stored table's pages; `scopedAs` gives it its name.
@@ -708,7 +868,7 @@ function runCompound(
   const place = (scopedTable: Table): void => {
     const t = storedTable(scopedTable, db);
     if (placed.has(t.name)) return;
-    const heap = buildHeap(t, options.rowsPerPage, pageBase);
+    const heap = buildHeap(t, options.rowsPerPage, pageBase, db.snapshot);
     const heapEnd = pageBase + heap.pages.length;
     const trees = buildIndexes(heap, indexSpecsOf(t), undefined, heapEnd, options.indexBuild, t.clusteredKey);
     pageBase = Math.max(heapEnd, ...Object.values(trees).map((tree) => tree.nextPageId));
@@ -724,8 +884,11 @@ function runCompound(
   const spill = (rows: number, present: boolean) => (present ? sortTempPageCount(rows, options.rowsPerPage, options.bufferFrames) : 0);
   const memberParts = prepared.map((m, i) => {
     const plan = planned.members[i]!;
-    const reserved = reserveSortMergeBases(plan, m.table.rows.length, m.joinTables, options, pageBase);
+    const memberTables = { ...m.joinTables, [m.table.name]: m.table };
+    const reserved = reserveSortMergeBases(plan, m.table.rows.length, memberTables, options, pageBase);
     pageBase = reserved.end;
+    const materialized = reserveMaterializeBases(plan, memberTables, options.rowsPerPage, pageBase);
+    pageBase = materialized.end;
     const worst = worstCaseRowsOf(m.ast, m.table, m.joinTables);
     const aggregateSortBase = pageBase;
     pageBase += spill(worst, findSortAggregate(plan) !== null);
@@ -741,7 +904,12 @@ function runCompound(
       sortBase,
       distinctBase,
       ...(reserved.bases.size > 0 ? { sortMergeBases: reserved.bases } : {}),
-      joinPartners: Object.fromEntries(partnerNames.map((name) => [name, scopedAs(m.joinTables[name]!)])),
+      ...(materialized.bases.size > 0 ? { materializeBases: materialized.bases } : {}),
+      joinPartners: Object.fromEntries([
+        ...partnerNames.map((name) => [name, scopedAs(m.joinTables[name]!)] as const),
+        // A bushy member may read its FROM table on an inner side (plan.md §28.5 I4).
+        ...(materialized.bases.size > 0 ? [[m.table.name, scopedAs(m.table)] as const] : []),
+      ]),
       worst,
     };
   });
@@ -792,6 +960,7 @@ function runCompound(
       distinctBase: part.distinctBase,
       ...(Object.keys(part.joinPartners).length > 0 ? { joinPartners: part.joinPartners } : {}),
       ...(part.sortMergeBases ? { sortMergeBases: part.sortMergeBases } : {}),
+      ...(part.materializeBases ? { materializeBases: part.materializeBases } : {}),
     });
   }
   planned.distincts.forEach((d, i) => contexts.set(d, { ...top, distinctBase: distinctBases[i]! }));

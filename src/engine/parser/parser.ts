@@ -86,9 +86,11 @@
 
 import type { QueryError, SqlValue } from '../types.ts';
 import type {
+  CommonTableExpression,
   AggregateArg,
   AggregateFn,
   AnalyzeStatement,
+  CreateStatisticsStatement,
   CompareOp,
   CompoundStatement,
   DeleteStatement,
@@ -100,6 +102,7 @@ import type {
   InsertStatement,
   JoinClause,
   LimitClause,
+  LockingClause,
   SelectItem,
   SelectList,
   SelectStatement,
@@ -110,7 +113,7 @@ import type {
   UpdateAssignment,
   UpdateStatement,
 } from './ast.ts';
-import { aggregateKeyOf, baseTableOf, columnKey, mapChildren, selectItemKey, walkExpr } from './ast.ts';
+import { aggregateKeyOf, baseTableOf, columnKey, mapChildren, outerReferencesOf, selectItemKey, walkExpr } from './ast.ts';
 import { exprToSql, sqlString } from './print.ts';
 import { arithmetic, negate } from '../value.ts';
 import { TokenizeError, tokenize } from './tokenizer.ts';
@@ -134,7 +137,7 @@ class ParseError extends Error {
 const OUT_OF_SCOPE: Record<string, string> = {
   USING: 'USING is not in the v0 subset — write the equality out: JOIN t ON a.x = t.y.',
   DISTINCT: 'DISTINCT applies to the whole SELECT list — write `SELECT DISTINCT a, b …` — or to an aggregate\'s argument, as in `COUNT(DISTINCT x)`.',
-  CREATE: 'QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.',
+  CREATE: 'The one CREATE QueryLens runs is CREATE STATISTICS name ON a, b FROM t. Edit the seed data to change a table.',
   DROP: 'QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.',
 };
 
@@ -158,6 +161,12 @@ interface Cursor {
   allowExists: boolean;
   /** True while an `EXISTS` subquery's `WHERE` is being parsed: no subquery may sit inside it. */
   inSubquery: boolean;
+  /**
+   * True from the start of a scalar subquery's body until its SELECT takes it (plan.md §28.5 Q4): that SELECT's `WHERE`
+   * may name a table of the query around it — a correlated subquery — which the enclosing query checks once its own
+   * `FROM` is known.
+   */
+  correlating: boolean;
   /** The text being parsed — a scalar subquery keeps its own slice of it (plan.md §27.5 S6). */
   sql: string;
   peek: () => Token;
@@ -205,7 +214,7 @@ function makeCursor(tokens: Token[], sql: string): Cursor {
     throw new ParseError(`Expected ${what}, found ${describe(token)}.`, token);
   }
 
-  return { allowAggregates: false, allowExists: false, inSubquery: false, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
+  return { allowAggregates: false, allowExists: false, inSubquery: false, correlating: false, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
 }
 
 /** The v0 aggregate functions. Not tokenizer keywords — they parse as identifiers, recognised by name here. */
@@ -548,14 +557,106 @@ function parseOrderKey(
  * read. The alias becomes the name the query uses; the stored table goes in `source`. A write names one table, and
  * takes none.
  */
-function parseTableRef(c: Cursor, aliases = false): TableRef {
+function parseTableRef(c: Cursor, aliases = false, derived = false): TableRef {
+  if (c.peek().type === 'lparen' && isKeyword(c.peekAt(1), 'SELECT')) {
+    if (derived) return parseDerivedTable(c);
+    throw new ParseError(
+      'A subquery in FROM is not supported inside a subquery.',
+      c.peek(),
+      'A subquery in FROM goes in the outer query’s own FROM or JOIN (plan.md §28.5 Q3). Inside IN, EXISTS or a subquery used as a value, name a table.',
+    );
+  }
   const token = c.expectIdentifier('a table name');
   const span = { from: token.from, to: token.to };
   if (!aliases) return { name: token.value, span };
   const as = isKeyword(c.peek(), 'AS') ? c.next() : undefined;
   if (!as && c.peek().type !== 'identifier') return { name: token.value, span };
+  // `FROM accounts FOR UPDATE` is a locking read (plan.md §28.5 Q5), not the table under the name `for` — a word
+  // PostgreSQL reserves too.
+  if (!as && c.peek().upper === 'FOR') return { name: token.value, span };
   const alias = c.expectIdentifier(`a name for \`${token.value}\` after AS`);
   return { name: alias.value, source: token.value, span: { from: token.from, to: alias.to } };
+}
+
+/**
+ * Runs `body` with the outer clause's flags set aside — a subquery's own clauses are its own — and puts them back.
+ */
+function inOwnScope<T>(c: Cursor, body: () => T): T {
+  const outer = { allowAggregates: c.allowAggregates, allowExists: c.allowExists };
+  c.allowAggregates = false;
+  c.allowExists = false;
+  c.correlating = false;
+  try {
+    return body();
+  } finally {
+    c.allowAggregates = outer.allowAggregates;
+    c.allowExists = outer.allowExists;
+  }
+}
+
+/** The `)` that closes a subquery in FROM or a WITH query (plan.md §28.5 Q3) — one SELECT, so no set operator before it. */
+function expectSubqueryClose(c: Cursor, what: string): Token {
+  const close = c.peek();
+  if (close.type === 'rparen') return c.next();
+  if (isSetOp(close)) {
+    throw new ParseError(
+      `\`${close.upper}\` is not supported inside ${what}.`,
+      close,
+      `${what[0]!.toUpperCase()}${what.slice(1)} is one SELECT here. Combine the results in the outer query instead.`,
+    );
+  }
+  c.guardScope(close);
+  throw new ParseError(`Expected \`)\` to close ${what}, found ${describe(close)}.`, close);
+}
+
+/** `(a, b, …)`: the names a derived table's or WITH query's columns go by (plan.md §28.5 Q3), each once. */
+function parseColumnNames(c: Cursor, owner: string): { names: string[]; to: number } {
+  c.next(); // '('
+  const names: string[] = [];
+  for (;;) {
+    const name = c.expectIdentifier(`a column name for \`${owner}\``);
+    if (names.includes(name.value)) {
+      throw new ParseError(`\`${owner}\` names the column \`${name.value}\` twice.`, name, 'Each column needs a name of its own.');
+    }
+    names.push(name.value);
+    if (c.peek().type !== 'comma') break;
+    c.next();
+  }
+  const close = c.peek();
+  if (close.type !== 'rparen') {
+    c.guardScope(close);
+    throw new ParseError(`Expected \`)\` after \`${owner}\`'s column names, found ${describe(close)}.`, close);
+  }
+  c.next();
+  return { names, to: close.to };
+}
+
+/**
+ * `(SELECT …) [AS] name [(a, b)]` in FROM or a JOIN (plan.md §28.5 Q3): a derived table, read under `name` as a table
+ * is. Its SELECT is parsed in a scope of its own and may be anything a SELECT is but a set operation; `derived.ts`
+ * decides, before planning, whether it is merged into the outer query or run first. The name is required, as
+ * PostgreSQL requires it: the outer query needs something to call its columns by.
+ */
+function parseDerivedTable(c: Cursor): TableRef {
+  const open = c.next(); // '('
+  const select = inOwnScope(c, () => parseSelectBody(c, 'scalar'));
+  const close = expectSubqueryClose(c, 'a subquery in FROM');
+  const as = isKeyword(c.peek(), 'AS') ? c.next() : undefined;
+  if (!as && (c.peek().type !== 'identifier' || c.peek().upper === 'FOR')) {
+    throw new ParseError(
+      'A subquery in FROM needs a name.',
+      { from: open.from, to: close.to },
+      'Name it after the `)`: `FROM (SELECT …) AS big` — the outer query reads its columns as `big.column`. PostgreSQL asks for one too.',
+    );
+  }
+  const alias = c.expectIdentifier('a name for the subquery after AS');
+  const list = c.peek().type === 'lparen' ? parseColumnNames(c, alias.value) : undefined;
+  const sql = c.sql.slice(select.span.from, select.span.to).replace(/\s+/g, ' ');
+  return {
+    name: alias.value,
+    derived: { select, sql, ...(list ? { columnNames: list.names } : {}) },
+    span: { from: open.from, to: list?.to ?? alias.to },
+  };
 }
 
 /** `[INNER | LEFT [OUTER]] JOIN identifier ON qualifiedColumn '=' qualifiedColumn`, if present (plan.md §25.4 C3). */
@@ -564,7 +665,7 @@ function parseJoin(c: Cursor): JoinClause | undefined {
   // `FROM a, b` (plan.md §27.5 S4): a cross join, written as a textbook writes one — a WHERE then says how they match.
   if (first.type === 'comma') {
     c.next();
-    const table = parseTableRef(c, true);
+    const table = parseTableRef(c, true, true);
     return { table, joinType: 'cross', comma: true, span: { from: first.from, to: table.span.to } };
   }
   const word = isKeyword(first, 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'INNER') ? first.upper : null;
@@ -580,7 +681,7 @@ function parseJoin(c: Cursor): JoinClause | undefined {
     else if (word === 'CROSS') joinType = 'cross';
   }
   c.expectKeyword('JOIN', word !== null ? `after ${word}` : 'to begin a join');
-  const table = parseTableRef(c, true);
+  const table = parseTableRef(c, true, true);
   if (joinType === 'cross') {
     if (isKeyword(c.peek(), 'ON')) {
       throw new ParseError(
@@ -1115,7 +1216,10 @@ function parseInSubquery(c: Cursor): { subquery: InSubquery; close: Token } {
       'IN needs every matching value, not just some of them.',
     );
   }
-  checkJoinValidity({ kind: 'columns', items: [columnItem], span: columnItem.span }, [], where, from);
+  // A column of another table is the outer query's (plan.md §29.5 V1): a correlated IN, checked by that query once its
+  // own FROM is read. Here only the subquery's own columns are.
+  const correlated = where !== undefined && hasOuterRefs(where, from);
+  checkJoinValidity({ kind: 'columns', items: [columnItem], span: columnItem.span }, [], correlated ? withoutOuterRefs(where, from) : where, from);
 
   const close = c.peek();
   if (close.type !== 'rparen') {
@@ -1129,10 +1233,75 @@ function parseInSubquery(c: Cursor): { subquery: InSubquery; close: Token } {
       column: { name: tail.name, span: { from: tail.from, to: tail.to } },
       from,
       ...(where ? { where } : {}),
+      ...(correlated ? { correlated: true as const } : {}),
       span: { from: selectToken.from, to: close.from },
     },
     close,
   };
+}
+
+/** Whether `where` names a table other than `from` — the query around it. */
+function hasOuterRefs(where: Expr, from: TableRef): boolean {
+  let found = false;
+  walkExpr(where, (e) => {
+    if (e.kind === 'column' && e.table !== undefined && e.table !== from.name) found = true;
+  });
+  return found;
+}
+
+/** The outer query's columns a correlated IN's subquery names (plan.md §29.5 V1). */
+function outerRefsOfIn(e: Extract<Expr, { kind: 'in' }>): Extract<Expr, { kind: 'column' }>[] {
+  const refs: Extract<Expr, { kind: 'column' }>[] = [];
+  if (!e.subquery?.correlated || !e.subquery.where) return refs;
+  const own = e.subquery.from.name;
+  walkExpr(e.subquery.where, (ref) => {
+    if (ref.kind === 'column' && ref.table !== undefined && ref.table !== own) refs.push(ref);
+  });
+  return refs;
+}
+
+const CORRELATED_IN_HINT =
+  'A correlated IN runs as a semi-join, which keeps or drops whole rows: it has to be one of the conditions a SELECT’s WHERE joins with AND — `NOT IN (…)` is fine. Elsewhere, an IN subquery runs once, on its own, and may name only its own table.';
+
+/**
+ * Each correlated `[NOT] IN (subquery)` in a SELECT's `WHERE` (plan.md §29.5 V1) must be one of its `AND`ed conditions,
+ * as `EXISTS` must, and name only tables that query has — checked once its `FROM` is known.
+ */
+function checkCorrelatedIns(where: Expr, known: readonly string[]): void {
+  const placed = new Set<Expr>();
+  for (const part of conjunctsOf(where)) {
+    const node = part.kind === 'not' ? part.operand : part;
+    if (node.kind === 'in') placed.add(node);
+  }
+  walkExpr(where, (e) => {
+    if (e.kind !== 'in' || !e.subquery?.correlated) return;
+    const refs = outerRefsOfIn(e);
+    if (!placed.has(e)) {
+      throw new ParseError(`A subquery that reads the outer query’s \`${refs[0]!.table!}\` has to be one of the conditions WHERE joins with AND.`, e.span, CORRELATED_IN_HINT);
+    }
+    const inner = e.subquery.from;
+    for (const ref of refs) {
+      if (known.includes(ref.table!)) continue;
+      throw new ParseError(
+        `There is no table called \`${ref.table!}\` in this subquery or the query around it.`,
+        ref.span,
+        inner.source === ref.table
+          ? `In this subquery \`${ref.table!}\` is called \`${inner.name}\` — write \`${inner.name}.${ref.name}\`.`
+          : `It can see ${[inner.name, ...known].map((t) => `\`${t}\``).join(', ')}.`,
+      );
+    }
+  });
+}
+
+/** A correlated IN anywhere but a SELECT's WHERE (plan.md §29.5 V1) is refused, saying where. */
+function refuseCorrelatedIns(expr: Expr | undefined, where: string): void {
+  if (!expr) return;
+  walkExpr(expr, (e) => {
+    if (e.kind !== 'in') return;
+    const ref = outerRefsOfIn(e)[0];
+    if (!ref) return;
+    throw new ParseError(`A subquery that reads the outer query’s \`${ref.table!}\` is not supported in ${where}.`, ref.span, CORRELATED_IN_HINT);
+  });
 }
 
 /**
@@ -1507,6 +1676,7 @@ function parseScalarSubquery(c: Cursor): Expr {
   const outer = { allowAggregates: c.allowAggregates, allowExists: c.allowExists };
   c.allowAggregates = false;
   c.allowExists = false;
+  c.correlating = true;
   let select: SelectStatement;
   try {
     select = parseSelectBody(c, 'scalar');
@@ -1544,16 +1714,74 @@ function parseScalarSubquery(c: Cursor): Expr {
   return { kind: 'scalar', select, sql, span: { from: open.from, to: close.to } };
 }
 
-/** What a scalar subquery that names the outer query's tables is told (plan.md §27.10: none are correlated in 3.0). */
+/** What a scalar subquery that names a table it cannot see is told (plan.md §28.5 Q4). */
 const CORRELATED_SCALAR_HINT =
-  'A subquery used as a value runs once, on its own, before the outer query — so it cannot read the outer query’s rows. QueryLens has no correlated scalar subqueries; for a per-row test against another table, use EXISTS.';
+  'A subquery used as a value may read the outer query’s columns in its own WHERE, when it reads one table — `(SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)` — and nowhere else in it.';
+
+/**
+ * `where` with each column that does not name `from` set aside — the outer query's, checked there. Under an alias the
+ * stored name is hidden too, as in SQL: in `(SELECT … FROM t AS sq WHERE sq.id = t.id)`, `t.id` is the outer `t`'s.
+ */
+function withoutOuterRefs(where: Expr, from: TableRef): Expr {
+  if (where.kind === 'column') {
+    return where.table === undefined || where.table === from.name ? where : { kind: 'literal', value: null, raw: 'NULL', span: where.span };
+  }
+  return mapChildren(where, (child) => withoutOuterRefs(child, from));
+}
+
+/** The expressions in a SELECT list — where a scalar subquery can sit. */
+function selectExprs(select: SelectList): Expr[] {
+  return select.kind === 'star' ? [] : select.items.flatMap((item) => (item.kind === 'expression' ? [item.expr] : []));
+}
+
+/**
+ * Each scalar subquery in `exprs` that reads the query around it (plan.md §28.5 Q4) must name one of that query's own
+ * tables, `known` — checked here, once the enclosing `FROM` is read, since a SELECT list comes before it.
+ */
+function checkCorrelatedScalars(exprs: readonly Expr[], known: ReadonlySet<string>): void {
+  for (const expr of exprs) {
+    walkExpr(expr, (e) => {
+      if (e.kind !== 'scalar') return;
+      for (const ref of outerReferencesOf(e.select)) {
+        if (known.has(ref.table!)) continue;
+        const visible = [e.select.from.name, ...known];
+        const inner = e.select.from;
+        throw new ParseError(
+          `There is no table called \`${ref.table!}\` in this subquery or the query around it.`,
+          ref.span,
+          inner.source === ref.table
+            ? `In this subquery \`${ref.table!}\` is called \`${inner.name}\` — write \`${inner.name}.${ref.name}\`.`
+            : `It can see ${visible.map((t) => `\`${t}\``).join(', ')}.`,
+        );
+      }
+    });
+  }
+}
+
+/** A correlated scalar subquery anywhere but a SELECT's list and WHERE (plan.md §28.5 Q4) is refused, saying where. */
+function refuseCorrelatedScalars(expr: Expr | undefined, where: string): void {
+  if (!expr) return;
+  walkExpr(expr, (e) => {
+    if (e.kind !== 'scalar') return;
+    const ref = outerReferencesOf(e.select)[0];
+    if (!ref) return;
+    throw new ParseError(
+      `A subquery that reads the outer query’s \`${ref.table!}\` is not supported in ${where}.`,
+      ref.span,
+      'A correlated subquery used as a value goes in a SELECT’s column list or its WHERE. In this clause a subquery runs once, on its own, before the statement.',
+    );
+  });
+}
 
 function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar' = 'whole'): SelectStatement {
+  // Only this SELECT's own WHERE may correlate: a subquery inside it starts afresh.
+  const correlating = c.correlating;
+  c.correlating = false;
   const selectToken = c.expectKeyword('SELECT', mode === 'member' ? 'after the set operator' : 'to begin the query');
   const distinct = isKeyword(c.peek(), 'DISTINCT') ? (c.next(), true) : false;
   let select = parseSelectList(c);
   c.expectKeyword('FROM', 'after the column list');
-  const from = parseTableRef(c, true);
+  const from = parseTableRef(c, true, true);
   const joins: JoinClause[] = [];
   const known = new Set([from.name]);
   for (;;) {
@@ -1573,10 +1801,13 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
     c.allowExists = false;
   }
   if (where) checkExistsSubqueries(where, [...known]);
+  if (where) checkCorrelatedIns(where, [...known]);
+  for (const e of selectExprs(select)) refuseCorrelatedIns(e, 'a SELECT’s column list');
   let groupBy = parseGroupBy(c);
   // Qualifiers first, so `GROUP BY name` in a join is told it needs a table name rather than that `authors.name`
-  // is not grouped.
-  checkJoinValidity(select, joins, where, from);
+  // is not grouped. A correlated subquery's WHERE may name the query around it (plan.md §28.5 Q4), which checks them.
+  checkJoinValidity(select, joins, correlating && !hasJoin ? where && withoutOuterRefs(where, from) : where, from);
+  checkCorrelatedScalars([...selectExprs(select), ...(where ? [where] : [])], known);
   for (const column of groupBy?.columns ?? []) checkColumnQualifier(column, joins, from);
   // A one-table query may qualify its columns with its table's name (plan.md §27.5 S7); its rows are not qualified,
   // so the qualifier goes — before anything compares one clause's columns with another's.
@@ -1600,6 +1831,8 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
       if (e.kind === 'column') checkColumnQualifier(e, joins, from);
       else if (e.kind === 'aggregate' && e.arg.kind === 'column') checkColumnQualifier(e.arg, joins, from);
     });
+    refuseCorrelatedScalars(having, 'HAVING');
+    refuseCorrelatedIns(having, 'HAVING');
     if (!hasJoin) having = unqualifyOwn(having, from.name);
     checkHavingValidity(having, select, groupBy, havingToken);
   }
@@ -1665,9 +1898,46 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   const limit = parseLimit(c);
   // A scalar subquery (plan.md §27.5 S6) ends at its `)`, which the caller reads.
   if (mode === 'scalar') return statement(orderBy, limit);
+  const lock = parseLocking(c);
+  if (lock) {
+    const aggregate = select.kind === 'columns' && select.items.some((item) => item.kind === 'aggregate');
+    const why = hasJoin ? 'a JOIN' : groupBy || having ? 'GROUP BY' : aggregate ? 'an aggregate' : distinct ? 'DISTINCT' : null;
+    if (why) {
+      throw new ParseError(
+        `FOR ${lock.mode.toUpperCase()} is not supported on a query with ${why}.`,
+        lock.span,
+        'A locking read locks the rows it reads, so it goes on a plain SELECT of one table: `SELECT * FROM accounts WHERE id = 1 FOR UPDATE`.',
+      );
+    }
+    if (isSetOp(c.peek())) {
+      throw new ParseError(`FOR ${lock.mode.toUpperCase()} does not go before a ${c.peek().upper}.`, lock.span);
+    }
+  }
   refuseMidCompound(c);
   expectStatementEnd(c);
-  return statement(orderBy, limit);
+  const out = statement(orderBy, limit);
+  return lock ? { ...out, lock, span: { from: out.span.from, to: lock.span.to } } : out;
+}
+
+/**
+ * `FOR UPDATE` or `FOR SHARE`, if present (plan.md §28.5 Q5): a locking read. `FOR` and `SHARE` are not keywords, so a
+ * column of either name still works everywhere else.
+ */
+function parseLocking(c: Cursor): LockingClause | undefined {
+  const forToken = c.peek();
+  if (forToken.type !== 'identifier' || forToken.upper !== 'FOR') return undefined;
+  c.next();
+  const mode = c.peek();
+  if (mode.type === 'keyword' && mode.upper === 'UPDATE') {
+    c.next();
+    return { mode: 'update', span: { from: forToken.from, to: mode.to } };
+  }
+  if (mode.type === 'identifier' && mode.upper === 'SHARE') {
+    c.next();
+    return { mode: 'share', span: { from: forToken.from, to: mode.to } };
+  }
+  c.guardScope(mode);
+  throw new ParseError(`Expected UPDATE or SHARE after FOR, found ${describe(mode)}.`, mode, 'A locking read ends `FOR UPDATE` or `FOR SHARE`.');
 }
 
 /** `LIMIT n [OFFSET m]`, if present — shared by a SELECT and a compound query's whole result. */
@@ -1711,7 +1981,18 @@ function parseLimit(c: Cursor): LimitClause | undefined {
  * result, which is the first member's.
  */
 function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
+  const withClause = isContextual(c.peek(), 'WITH') ? parseWith(c) : undefined;
   const first = parseSelectBody(c, 'first');
+  if (withClause) {
+    if (isSetOp(c.peek())) {
+      throw new ParseError(
+        `WITH before a ${c.peek().upper} is not supported yet.`,
+        c.peek(),
+        'A WITH here names queries for one SELECT. For a set operation, put a subquery in each SELECT’s FROM instead.',
+      );
+    }
+    return { ...first, with: withClause.ctes, span: { from: withClause.from, to: first.span.to } };
+  }
   if (!isSetOp(c.peek())) return first;
 
   const members: SelectStatement[] = [first];
@@ -1813,6 +2094,67 @@ function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
   };
 }
 
+const isContextual = (t: Token, upper: string): boolean => t.type === 'identifier' && t.upper === upper;
+
+/**
+ * `WITH name [(a, b)] AS [[NOT] MATERIALIZED] (SELECT …) [, …]` (plan.md §28.5 Q3), before a SELECT: named queries it
+ * reads as tables. Each may read the ones before it, never itself — `RECURSIVE` is refused.
+ */
+function parseWith(c: Cursor): { ctes: CommonTableExpression[]; from: number } {
+  const withToken = c.next();
+  if (isContextual(c.peek(), 'RECURSIVE')) {
+    throw new ParseError(
+      '`WITH RECURSIVE` is not supported.',
+      c.peek(),
+      'A WITH query here runs once, as a named subquery. A recursive one — which reads its own result until it stops growing, to walk a tree — is out of scope (plan.md §28.5 Q3).',
+    );
+  }
+  const ctes: CommonTableExpression[] = [];
+  for (;;) {
+    const name = c.expectIdentifier('a name for the WITH query');
+    if (ctes.some((x) => x.name === name.value)) {
+      throw new ParseError(`\`${name.value}\` is named twice in this WITH.`, name, 'Each WITH query needs a name of its own.');
+    }
+    const columnNames = c.peek().type === 'lparen' ? parseColumnNames(c, name.value).names : undefined;
+    c.expectKeyword('AS', `after \`${name.value}\``);
+    let materialized: boolean | undefined;
+    if (isKeyword(c.peek(), 'NOT') && isContextual(c.peekAt(1), 'MATERIALIZED')) {
+      c.next();
+      c.next();
+      materialized = false;
+    } else if (isContextual(c.peek(), 'MATERIALIZED')) {
+      c.next();
+      materialized = true;
+    }
+    const open = c.peek();
+    if (open.type !== 'lparen' || !isKeyword(c.peekAt(1), 'SELECT')) {
+      c.guardScope(open);
+      throw new ParseError(
+        `Expected \`(SELECT\` after AS, found ${describe(open.type === 'lparen' ? c.peekAt(1) : open)}.`,
+        open.type === 'lparen' ? c.peekAt(1) : open,
+        `A WITH query is a SELECT in parentheses: \`WITH ${name.value} AS (SELECT …) SELECT … FROM ${name.value}\`.`,
+      );
+    }
+    c.next();
+    const select = inOwnScope(c, () => parseSelectBody(c, 'scalar'));
+    const close = expectSubqueryClose(c, 'a WITH query');
+    ctes.push({
+      name: name.value,
+      select,
+      ...(columnNames ? { columnNames } : {}),
+      ...(materialized === undefined ? {} : { materialized }),
+      nameSpan: { from: name.from, to: name.to },
+      span: { from: name.from, to: close.to },
+    });
+    if (c.peek().type !== 'comma') break;
+    c.next();
+  }
+  if (isKeyword(c.peek(), 'INSERT', 'UPDATE', 'DELETE')) {
+    throw new ParseError(`WITH before ${c.peek().upper} is not supported.`, c.peek(), 'A WITH here names queries for a SELECT.');
+  }
+  return { ctes, from: withToken.from };
+}
+
 export type ParseOutcome = { ok: true; ast: SelectStatement } | { ok: false; error: QueryError };
 
 /** The SELECT-only entry point — every existing caller's contract, unchanged. A compound query is refused here. */
@@ -1850,6 +2192,8 @@ function parseDeleteBody(c: Cursor): DeleteStatement {
   c.expectKeyword('FROM', 'after DELETE');
   const from = parseTableRef(c);
   const where = parseOptionalWhere(c);
+  refuseCorrelatedScalars(where, 'a DELETE');
+  refuseCorrelatedIns(where, 'a DELETE');
   expectStatementEnd(c);
 
   const end = where?.span.to ?? from.span.to;
@@ -1938,6 +2282,10 @@ function parseUpdateBody(c: Cursor): UpdateStatement {
   c.expectKeyword('SET', 'after the table name');
   const set = parseSetClause(c);
   const where = parseOptionalWhere(c);
+  refuseCorrelatedScalars(where, 'an UPDATE');
+  for (const a of set.assignments) refuseCorrelatedScalars(a.value, 'an UPDATE');
+  refuseCorrelatedIns(where, 'an UPDATE');
+  for (const a of set.assignments) refuseCorrelatedIns(a.value, 'an UPDATE');
   expectStatementEnd(c);
 
   const end = where?.span.to ?? set.span.to;
@@ -1988,9 +2336,10 @@ export const MAX_HISTOGRAM_BUCKETS = 100;
 
 /**
  * Words the parser reads by their spelling in one place only, and so are not keywords: a column may still be called
- * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5) is where.
+ * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5) and `CREATE STATISTICS s (dependencies, ndistinct) ON …`
+ * (plan.md §28.5 Q1) are where.
  */
-export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS']);
+export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT', 'MATERIALIZED', 'RECURSIVE']);
 
 function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
   const analyzeToken = c.expectKeyword('ANALYZE', 'to begin an analyze');
@@ -2019,6 +2368,81 @@ function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
   return { kind: 'analyze', table, span: { from: analyzeToken.from, to: table.span.to } };
 }
 
+/* -------------------------------------------------------------------------- */
+/* CREATE STATISTICS                                                           */
+/* -------------------------------------------------------------------------- */
+
+/** The extended statistics kinds PostgreSQL has; QueryLens builds the first two (plan.md §28.5 Q1). */
+const STATISTICS_KINDS = ['dependencies', 'ndistinct'] as const;
+
+/** `CREATE STATISTICS name [(kind [, kind])] ON column, column FROM table` (plan.md §28.5 Q1). */
+function parseCreateStatisticsBody(c: Cursor): CreateStatisticsStatement {
+  const createToken = c.expectKeyword('CREATE', 'to begin CREATE STATISTICS');
+  c.next(); // STATISTICS, already seen by the caller
+  const nameToken = c.peek();
+  if (nameToken.type !== 'identifier') {
+    throw new ParseError(`Expected a name for the statistics after CREATE STATISTICS, found ${describe(nameToken)}.`, nameToken, 'For example: CREATE STATISTICS dept_office ON department, office FROM employees');
+  }
+  c.next();
+  const kinds: CreateStatisticsStatement['kinds'] = [];
+  if (c.peek().type === 'lparen') {
+    c.next();
+    for (;;) {
+      const kind = c.peek();
+      const word = kind.value.toLowerCase();
+      if (kind.type !== 'identifier' || !(STATISTICS_KINDS as readonly string[]).includes(word)) {
+        throw new ParseError(
+          word === 'mcv' ? 'QueryLens builds dependencies and ndistinct statistics, not mcv.' : `Expected dependencies or ndistinct, found ${describe(kind)}.`,
+          kind,
+          'A statistics object holds dependencies (how far one column fixes the other), ndistinct (how many distinct pairs), or both.',
+        );
+      }
+      c.next();
+      const k = word as (typeof STATISTICS_KINDS)[number];
+      if (!kinds.includes(k)) kinds.push(k);
+      if (c.peek().type === 'comma') {
+        c.next();
+        continue;
+      }
+      const close = c.peek();
+      if (close.type !== 'rparen') throw new ParseError(`Expected \`)\` after the statistics kinds, found ${describe(close)}.`, close);
+      c.next();
+      break;
+    }
+  }
+  c.expectKeyword('ON', 'before the columns the statistics cover');
+  const columns: { name: string; span: Span }[] = [];
+  for (;;) {
+    const column = c.expectIdentifier('a column name');
+    columns.push({ name: column.value, span: { from: column.from, to: column.to } });
+    if (c.peek().type !== 'comma') break;
+    c.next();
+  }
+  if (columns.length !== 2) {
+    const at = columns[2] ?? columns[0]!;
+    throw new ParseError(
+      `QueryLens's extended statistics cover exactly two columns, not ${String(columns.length)}.`,
+      at.span,
+      'Name two columns that move together: ON department, office.',
+    );
+  }
+  if (columns[0]!.name === columns[1]!.name) {
+    const at = columns[1]!;
+    throw new ParseError('The two columns must be different.', at.span);
+  }
+  c.expectKeyword('FROM', 'before the table the statistics are on');
+  const table = parseTableRef(c);
+  expectStatementEnd(c);
+  return {
+    kind: 'createStatistics',
+    name: nameToken.value,
+    kinds: kinds.length === 0 ? [...STATISTICS_KINDS] : STATISTICS_KINDS.filter((k) => kinds.includes(k)),
+    columns: [columns[0]!, columns[1]!],
+    table,
+    span: { from: createToken.from, to: table.span.to },
+  };
+}
+
 export type StatementOutcome = { ok: true; ast: Statement } | { ok: false; error: QueryError };
 
 /**
@@ -2032,6 +2456,10 @@ export function parseStatement(sql: string): StatementOutcome {
     const first = c.peek();
     if (first.type === 'keyword' && first.upper === 'EXPLAIN') return parseExplainBody(c);
     if (first.type === 'keyword' && first.upper === 'ANALYZE') return parseAnalyzeBody(c);
+    const second = c.peekAt(1);
+    if (first.type === 'keyword' && first.upper === 'CREATE' && second.type === 'identifier' && second.upper === 'STATISTICS') {
+      return parseCreateStatisticsBody(c);
+    }
     if (first.type === 'keyword' && first.upper === 'DELETE') return parseDeleteBody(c);
     if (first.type === 'keyword' && first.upper === 'INSERT') return parseInsertBody(c);
     if (first.type === 'keyword' && first.upper === 'UPDATE') return parseUpdateBody(c);

@@ -86,6 +86,8 @@ describe('the generators reach what the oracle is meant to check', () => {
     antiJoins: new Map<string, number>(),
     existsResiduals: 0,
     existsOnce: 0,
+    /** Reads with a correlated `[NOT] IN` (plan.md §29.5 V1) that returned rows: `in` / `not-in`, and IN's keyless ones. */
+    correlatedIns: new Map<string, number>(),
     /** Compound reads (plan.md §27.5 S3) that returned rows: by operator (UNION's by distinct strategy), self-compounds, ordered ones. */
     compounds: new Map<string, number>(),
     /** Join and grouped-join reads with a RIGHT, FULL or CROSS step (plan.md §27.5 S4) that returned rows; cross ones by form. */
@@ -207,6 +209,13 @@ describe('the generators reach what the oracle is meant to check', () => {
             }
           }
         }
+        if (q.kind !== 'compound' && result.rows.length > 0) {
+          for (const p of q.where) {
+            if (p.k !== 'insub' || !(p.sub.key || p.sub.correlated)) continue;
+            const key = p.neg ? 'not-in' : p.sub.key ? 'in' : 'in:keyless';
+            stats.correlatedIns.set(key, (stats.correlatedIns.get(key) ?? 0) + 1);
+          }
+        }
         if (q.kind === 'join') stats.joins.set(options.joinStrategy ?? 'nested-loop', (stats.joins.get(options.joinStrategy ?? 'nested-loop') ?? 0) + (result.rows.length > 0 ? 1 : 0));
         if (q.kind === 'aggregate' && q.joins && result.rows.length > 0) {
           const strategy = options.aggregateStrategy ?? 'hash';
@@ -227,7 +236,7 @@ describe('the generators reach what the oracle is meant to check', () => {
           const steps = q.kind === 'join' || q.kind === 'aggregate' ? (q.joins ?? []) : [];
           const keys = [
             ...(steps.some((j) => j.source) ? [q.kind === 'aggregate' ? 'self-join:grouped' : 'self-join'] : []),
-            ...('where' in q ? q.where.flatMap((w) => (w.k === 'exists' && w.sub.source ? [w.neg ? 'self-not-exists' : 'self-exists'] : [])) : []),
+            ...('where' in q ? q.where.flatMap((w) => (w.k === 'exists' && w.sub.source ? [w.neg ? 'self-not-exists' : 'self-exists'] : w.k === 'insub' && w.sub.source ? [w.neg ? 'self-not-in' : 'self-in'] : [])) : []),
           ];
           for (const key of keys) stats.aliases.set(key, (stats.aliases.get(key) ?? 0) + 1);
         }
@@ -262,7 +271,11 @@ describe('the generators reach what the oracle is meant to check', () => {
   });
 
   it('fires every optimizer rule', () => {
-    for (const rule of OPTIMIZER_RULES) expect(stats.rules.get(rule) ?? 0, `rule ${rule} fired too rarely`).toBeGreaterThan(5);
+    // A bushy plan wins over four tables and these generators join at most three, so `bushy-join` (plan.md §28.5 I4)
+    // has a suite of its own, `bushy.test.ts`, with floors of its own.
+    for (const rule of OPTIMIZER_RULES.filter((r) => r !== 'bushy-join')) {
+      expect(stats.rules.get(rule) ?? 0, `rule ${rule} fired too rarely`).toBeGreaterThan(5);
+    }
   });
 
   it('generates every predicate form, including the negated ones and the NULL-in-list trap', () => {
@@ -370,6 +383,14 @@ describe('the generators reach what the oracle is meant to check', () => {
     expect(stats.existsOnce, 'uncorrelated EXISTS, run once').toBeGreaterThan(15);
   });
 
+  it('runs a correlated IN and NOT IN to rows, and an IN correlated only past its own equality (plan.md §29.5 V1)', () => {
+    // Measured with the fixed seed above (2026-12-07): 85 NOT IN, 9 IN with a key of its own besides IN's equality (two
+    // equalities to meet, so rarely met), 15 IN correlated only through a residual. Each passes the differential (its
+    // answer against SQLite's) and the NoREC reference, which asks SQL's own IN row by row.
+    const floors = { 'not-in': 50, in: 5, 'in:keyless': 8 };
+    for (const [key, floor] of Object.entries(floors)) expect(stats.correlatedIns.get(key) ?? 0, `correlated ${key}`).toBeGreaterThan(floor);
+  });
+
   it('runs RIGHT, FULL and CROSS joins to rows, a cross join in both forms and with its key in WHERE (plan.md §27.5 S4)', () => {
     // Measured with the fixed seed above: RIGHT 62, FULL 72; cross joins 13–32 in each of their four forms.
     for (const key of ['right', 'full']) expect(stats.newJoins.get(key) ?? 0, `joins with ${key}`).toBeGreaterThan(30);
@@ -380,7 +401,8 @@ describe('the generators reach what the oracle is meant to check', () => {
 
   it('reads a table twice under two names — joined to itself and in its own EXISTS — to rows (plan.md §27.5 S7)', () => {
     // Measured with the fixed seed above: 45 self-joins and 57 grouped ones, 32 same-table EXISTS and 50 NOT EXISTS.
-    const floors = { 'self-join': 20, 'self-join:grouped': 25, 'self-exists': 15, 'self-not-exists': 25 };
+    // Since V1 shares EXISTS's slot with a correlated IN (2026-12-07): 37 and 59; 32 and 25, and 29 same-table NOT IN.
+    const floors = { 'self-join': 20, 'self-join:grouped': 25, 'self-exists': 15, 'self-not-exists': 18, 'self-not-in': 15 };
     for (const [key, floor] of Object.entries(floors)) expect(stats.aliases.get(key) ?? 0, `aliases, ${key}`).toBeGreaterThan(floor);
   });
 
@@ -416,5 +438,94 @@ describe('the generators reach what the oracle is meant to check', () => {
     expect(stats.emptyTables).toBeGreaterThan(N / 100);
     expect(stats.nullsSeen).toBeGreaterThan(N / 4);
     expect(stats.writesChangingRows / stats.writes).toBeGreaterThan(0.5);
+  });
+});
+
+describe('the derived-table generator reaches both shapes, in every form (plan.md §28.5 Q3)', () => {
+  const sessions = fc.sample(fc.tuple(sessionArb('derived'), optionsArb), { seed: COVERAGE_SEED, numRuns: 1000 });
+  const counts = new Map<string, number>();
+  const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const [{ tables, steps }, options] of sessions) {
+    let current: TableSpec[] = [...tables];
+    for (const q of steps) {
+      const result = runQuery(renderQuery(q), toDatabase(current), options);
+      if (isWrite(q)) {
+        current = applyWrite(current, q, result);
+        continue;
+      }
+      if (q.kind !== 'derived' || result.error) continue;
+      const how = result.events.some((e) => e.stage === 'parse' && e.label.startsWith('`d` is inlined')) ? 'inlined' : 'materialized';
+      bump(`all:${how}`);
+      if (result.rows.length === 0) continue;
+      bump(`rows:${q.form}:${how}`);
+      bump(`rows:${q.inner.shape}`);
+      if (how === 'inlined' && result.events.some((e) => e.stage === 'execute' && e.op.startsWith('Index') && e.table === 'd')) bump('rows:inlined:index');
+    }
+  }
+
+  it('inlines and materializes, each to rows, and an inlined query takes an index (plan.md §28.5 Q3)', () => {
+    // Measured with the fixed seed above, over 1,000 sessions (2026-12-03): 414 inlined and 586 materialized; to rows,
+    // 67 and 70 inlined as a subquery in FROM and a WITH query, 24 and 80 materialized by their shape, 96 written
+    // MATERIALIZED; 56 DISTINCT and 99 grouped; 21 inlined queries answered from an index on the derived table's name.
+    const floors = {
+      'all:inlined': 300,
+      'all:materialized': 400,
+      'rows:subquery:inlined': 35,
+      'rows:with:inlined': 35,
+      'rows:subquery:materialized': 12,
+      'rows:with:materialized': 40,
+      'rows:materialized:materialized': 50,
+      'rows:distinct': 25,
+      'rows:grouped': 50,
+      'rows:inlined:index': 10,
+    };
+    for (const [key, floor] of Object.entries(floors)) expect(counts.get(key) ?? 0, `derived tables, ${key}`).toBeGreaterThan(floor);
+  });
+});
+
+describe('the correlated-subquery generator reaches both strategies, and a group that is missing (plan.md §28.5 Q4)', () => {
+  const sessions = fc.sample(fc.tuple(sessionArb('correlated'), optionsArb), { seed: COVERAGE_SEED, numRuns: 1000 });
+  const counts = new Map<string, number>();
+  const bump = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const [{ tables, steps }, options] of sessions) {
+    let current: TableSpec[] = [...tables];
+    for (const q of steps) {
+      const result = runQuery(renderQuery(q), toDatabase(current), options);
+      if (isWrite(q)) {
+        current = applyWrite(current, q, result);
+        continue;
+      }
+      if (q.kind !== 'correlated' || result.error) continue;
+      const ran = result.events.filter((e) => e.stage === 'execute');
+      const how = ran.some((e) => e.op === 'GroupJoin') ? 'unnest' : ran.some((e) => e.op === 'Apply') ? 'apply' : 'neither';
+      bump(`all:${how}`);
+      if (ran.some((e) => e.op === 'GroupJoin' && e.label.includes('finds no group'))) bump('unnest:missing-group');
+      if (q.sub.pick.k === 'agg' && q.sub.pick.agg.fn === 'COUNT' && result.rows.some((r) => r.sv === 0)) bump(`zero-count:${how}`);
+      if (q.sub.source === q.table) bump('self');
+      if (result.rows.length === 0) continue;
+      bump(`rows:${q.place}`);
+      bump(`rows:${q.sub.pick.k}`);
+    }
+  }
+
+  it('runs as an apply and unnested, finds groups missing, and COUNTs zero (plan.md §28.5 Q4)', () => {
+    // Measured with the fixed seed above, over 1,000 sessions (2026-12-04): 582 ran as an apply and 229 unnested (189
+    // outer queries had no row to run either for); 202 unnested queries met an outer row with no group, and 126 and 61
+    // returned a COUNT of 0; 336 read the outer table again. To rows: 379 in the SELECT list, 95 in WHERE, 93 both;
+    // 494 aggregates and 73 columns.
+    const floors = {
+      'all:apply': 290,
+      'all:unnest': 110,
+      'unnest:missing-group': 100,
+      'zero-count:apply': 60,
+      'zero-count:unnest': 30,
+      self: 160,
+      'rows:select': 190,
+      'rows:where': 45,
+      'rows:both': 45,
+      'rows:agg': 240,
+      'rows:col': 35,
+    };
+    for (const [key, floor] of Object.entries(floors)) expect(counts.get(key) ?? 0, `correlated subqueries, ${key}`).toBeGreaterThan(floor);
   });
 });

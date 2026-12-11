@@ -14,13 +14,16 @@ import { enforceUniqueOnInsert } from './unique.ts';
 import type { ExecContext } from './operators.ts';
 import { entryFor, height, indexNameOf, indexSpecsOf, insert, keyText, keyValuesOf, pageCountFor } from '../index/index.ts';
 import type { RowPointer } from '../index/index.ts';
+import { writerName } from './versions.ts';
 
 export interface InsertOutcome {
   row: Row;
 }
 
 /** Where the new row lands: the last heap page, if it has room, or a fresh one. */
-function targetPage(ctx: ExecContext): { pageId: number; slot: number; isNewPage: boolean } {
+function targetPage(ctx: ExecContext): { pageId: number; slot: number; isNewPage: boolean; rid?: number } {
+  // A logged heap keeps rows in fixed slots, so the row goes to the table's next slot (plan.md §28.5 I2).
+  if (ctx.log) return ctx.log.insertTarget();
   const lastPage = ctx.heap.pages[ctx.heap.pages.length - 1]!;
   const hasRoom = lastPage.rows.length < ctx.options.rowsPerPage;
   return hasRoom
@@ -68,7 +71,18 @@ export function executeInsert(row: Row, ctx: ExecContext): InsertOutcome {
   // A UNIQUE index is asked first — a rejected INSERT must not have touched the heap or any other tree.
   enforceUniqueOnInsert(ctx, row);
 
-  const { pageId, slot, isNewPage } = targetPage(ctx);
+  if (ctx.versions) {
+    // Under versions (plan.md §29.5 N2) the row is a version made by this transaction, in the table's next slot.
+    const placed = ctx.versions.place(ctx, row);
+    ctx.emit(
+      `Insert writes the new row into slot ${String(placed.slot)} of ${placed.isNewPage ? `a fresh page, ${String(placed.pointer.pageId)}` : `page ${String(placed.pointer.pageId)}`}, as a version made by ${writerName(ctx.versions)}: no other snapshot sees it until ${writerName(ctx.versions)} commits.`,
+      { stage: 'execute', op: 'Insert', rowsProduced: 1 },
+    );
+    insertIntoIndex(ctx, row, placed.pointer);
+    return { row };
+  }
+
+  const { pageId, slot, isNewPage, rid } = targetPage(ctx);
 
   ctx.locks.acquire(
     pageId,
@@ -87,6 +101,7 @@ export function executeInsert(row: Row, ctx: ExecContext): InsertOutcome {
     ctx.pool.markDirty(pageId);
   }
 
+  if (ctx.log) ctx.log.change(pageId, rid ?? slot, null, row);
   ctx.emit(
     isNewPage
       ? `Insert writes the new row onto a fresh page, ${pageId} — the last page was full.`

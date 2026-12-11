@@ -6,7 +6,10 @@ import {
   HERMITAGE_LEVEL_LABELS,
   HERMITAGE_TESTS,
   KNOWN_DIFFERENCES,
+  WRITE_PREDICATE_DOCUMENTED,
+  WRITE_PREDICATE_TESTS,
   hermitageMatrix,
+  writePredicateMatrix,
 } from '../../engine/hermitage.ts';
 import type { AnomalyId, EngineKind, MatrixCell } from '../../engine/hermitage.ts';
 import type { IsolationLevel } from '../../engine/transactionControl.ts';
@@ -36,14 +39,14 @@ const ENGINES: { kind: EngineKind; title: string; blurb: string; reference: stri
   {
     kind: 'mvcc',
     title: 'Versions and snapshots',
-    blurb: 'Readers take no lock. REPEATABLE READ is snapshot isolation; SERIALIZABLE checks reads at commit.',
+    blurb: 'Readers take no lock. REPEATABLE READ is snapshot isolation; SERIALIZABLE is PostgreSQL’s serializable snapshot isolation (SSI).',
     reference: 'PostgreSQL',
   },
   {
     kind: 'innodb',
     title: 'InnoDB (MySQL)',
     blurb:
-      'READ COMMITTED is a snapshot for each statement. REPEATABLE READ is one snapshot for plain reads and the latest committed row for writes, so a lost update gets through. SERIALIZABLE turns every read into a locking read, with next-key locks on the gaps between index keys. MySQL published only some of these cells; the rest are marked.',
+      'READ COMMITTED is a snapshot for each statement. REPEATABLE READ is one snapshot for plain reads and the latest committed row for writes, so a lost update gets through — and its writes take next-key locks on what they scan, while its plain reads lock nothing. SERIALIZABLE turns every read into a locking read, with next-key locks on the gaps between index keys. MySQL published only some of these cells; the rest are marked.',
     reference: 'MySQL 5.6, the cells its page ran',
   },
 ];
@@ -207,6 +210,99 @@ export function IsolationToolPage() {
           </div>
         </div>
       )}
+
+      <WritePredicates />
     </div>
+  );
+}
+
+/**
+ * plan.md §28.5 Q5: the write-predicate variants of PMP and G-single that MySQL's page ran for InnoDB — what its
+ * locking writes are judged by — run at every level, beside what the page published.
+ */
+function WritePredicates() {
+  const cells = useMemo(() => writePredicateMatrix(), []);
+  const [chosen, setChosen] = useState<{ test: AnomalyId; level: IsolationLevel }>({ test: 'PMP', level: 'repeatable-read' });
+  const cell = cells.find((c) => c.test === chosen.test && c.level === chosen.level)!;
+  const test = WRITE_PREDICATE_TESTS.find((t) => t.id === chosen.test)!;
+  const published = WRITE_PREDICATE_DOCUMENTED[chosen.level][chosen.test];
+  return (
+    <section className={`${panelSurface} p-4`} aria-label="InnoDB on a write predicate">
+      <h2 className="text-body font-semibold text-ink">InnoDB on a write predicate</h2>
+      <p className="mb-2 text-label text-ink-dim">
+        MySQL’s page also ran PMP and read skew with the predicate on a write — a <code>DELETE … WHERE value = 20</code>{' '}
+        — which is where InnoDB’s locking writes show: a write is a current read under next-key locks, so it can match
+        rows its own transaction’s snapshot never saw, and miss rows it did. Five of these eight cells were published,
+        and all five agree.
+      </p>
+      <ScrollRegion label="Which write-predicate anomalies can occur on InnoDB, by isolation level" className="overflow-x-auto" stickyFirst>
+        <table className="w-full min-w-[34rem] text-left text-label">
+          <caption className="sr-only">Which write-predicate anomalies can occur on InnoDB, by isolation level</caption>
+          <thead>
+            <tr className="text-ink-dim">
+              <th scope="col" className="py-1 pr-3 font-medium">Anomaly</th>
+              {HERMITAGE_LEVELS.map((level) => (
+                <th key={level} scope="col" className="px-2 py-1 text-center font-medium">
+                  {HERMITAGE_LEVEL_LABELS[level]}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {WRITE_PREDICATE_TESTS.map((t) => (
+              <tr key={t.id}>
+                <th scope="row" className="py-0.5 pr-3 font-normal text-ink">
+                  <span className="font-mono">{t.id}</span> <span className="text-ink-dim">{t.name}</span>
+                </th>
+                {HERMITAGE_LEVELS.map((level) => {
+                  const c = cells.find((x) => x.test === t.id && x.level === level)!;
+                  const known = WRITE_PREDICATE_DOCUMENTED[level][t.id];
+                  const differs = known !== undefined && known !== c.occurred;
+                  const isSelected = chosen.test === t.id && chosen.level === level;
+                  return (
+                    <td key={level} className="px-1 py-0.5 text-center">
+                      <button
+                        type="button"
+                        onClick={() => { setChosen({ test: t.id, level }); }}
+                        aria-pressed={isSelected}
+                        aria-label={`${t.id} on a write at ${HERMITAGE_LEVEL_LABELS[level]}, InnoDB: ${c.occurred ? 'can occur' : 'prevented'}${
+                          differs ? ', differs from the published result' : ''
+                        }${known === undefined ? ', no published result' : ''}`}
+                        className={`w-full rounded-md border px-2 py-1 font-mono ${
+                          isSelected ? 'border-accent' : differs ? 'border-dashed border-ink-dim' : 'border-edge'
+                        } ${c.occurred ? 'text-evict' : 'text-hit'}`}
+                      >
+                        {c.occurred ? '—' : '✓'}
+                        {differs ? '*' : ''}
+                      </button>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </ScrollRegion>
+      <h3 className="mt-3 text-label font-semibold text-ink">
+        <span className="font-mono">{test.id}</span> {test.name} at {HERMITAGE_LEVEL_LABELS[chosen.level]}
+      </h3>
+      <p className="mt-1 text-label text-ink-dim">{test.means}</p>
+      <p className="mt-2 text-label text-ink" role="status">
+        {cell.occurred ? 'It happened.' : 'It did not happen.'}{' '}
+        {published === undefined
+          ? 'MySQL’s page did not run this one.'
+          : `MySQL’s page says it ${published ? 'can occur' : 'is prevented'} at this level${cell.occurred === published ? ', which agrees.' : '.'}`}
+      </p>
+      <div className="mt-3">
+        <DataView
+          caption="The write-predicate schedule behind the selected cell, one row for each thing that happened"
+          columns={SCHEDULE_COLUMNS}
+          rows={scheduleRows(cell.result.steps)}
+          keyOf={(r, i) => `${String(i)}-${String(r.n)}`}
+        >
+          <StepList steps={cell.result.steps} />
+        </DataView>
+      </div>
+    </section>
   );
 }

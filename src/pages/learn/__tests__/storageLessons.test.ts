@@ -24,6 +24,7 @@ import { demoWrites as hashWrites, HASH_LIMITS, planHashIndex } from '../../../u
 import { DEMO_INITIAL_KEYS, demoScripts, LATCH_LIMITS, planLatchCrabbing } from '../../../ui/latchCrabbing.ts';
 import { demoWrites as lsmWrites, LSM_LIMITS, planLsm } from '../../../ui/lsm.ts';
 import { estimateAt, HISTOGRAM_LIMITS, isColumnId } from '../../../ui/histogramColumns.ts';
+import { isPairKinds, pairRows } from '../../../ui/pairStatistics.ts';
 import { parallelRun } from '../../../ui/parallelPresets.ts';
 import { joinRun } from '../../../ui/exchangePresets.ts';
 import { PARALLEL_COMPARE_QUERIES, parallelComparison } from '../../../ui/parallelComparison.ts';
@@ -186,6 +187,7 @@ describe('the storage and execution lessons are wired into the track', () => {
           expect(isColumnId(s.c)).toBe(true);
           expect(within(s.b, HISTOGRAM_LIMITS.minBuckets, HISTOGRAM_LIMITS.maxBuckets)).toBe(true);
           expect(within(s.lo, HISTOGRAM_LIMITS.minValue, s.hi) && within(s.hi, s.lo, HISTOGRAM_LIMITS.maxValue)).toBe(true);
+          if (s.xs !== undefined) expect(isPairKinds(s.xs)).toBe(true);
           break;
       }
     }
@@ -300,6 +302,22 @@ describe('lesson: histograms', () => {
   it('the even amounts: one bucket estimates 181 of 183', () => {
     const e = at(STORAGE_SCENARIOS.histogramEven);
     expect([e.estimate, e.actual]).toEqual([181, 183]);
+  });
+
+  // plan.md §28.5 Q1: the extended-statistics steps.
+  const pairs = (xs: 'dependencies' | 'ndistinct' | 'both') =>
+    Object.fromEntries(pairRows(xs).map((r) => [r.query.id, [r.actual, r.without.estimate, r.without.qError.toFixed(2), r.with.estimate, r.with.qError.toFixed(2)]]));
+
+  it('a dependency: the AND of both columns, 0 estimated for 10 (11.00×), becomes 10 (1.00×)', () => {
+    expect(pairs(STORAGE_SCENARIOS.pairDependencies.xs).and).toEqual([10, 0, '11.00', 10, '1.00']);
+  });
+
+  it('a dependency leaves the groups at 250 for 25 (9.65×); both kinds get every estimate right', () => {
+    const dependencies = pairs(STORAGE_SCENARIOS.pairDependencies.xs);
+    expect(dependencies.group).toEqual([25, 250, '9.65', 250, '9.65']);
+    expect(dependencies.distinct).toEqual([25, 250, '9.65', 250, '9.65']);
+    const both = pairs(STORAGE_SCENARIOS.pairBoth.xs);
+    expect(both).toEqual({ and: [10, 0, '11.00', 10, '1.00'], group: [25, 250, '9.65', 25, '1.00'], distinct: [25, 250, '9.65', 25, '1.00'] });
   });
 });
 

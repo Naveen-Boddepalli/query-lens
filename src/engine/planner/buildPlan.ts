@@ -13,11 +13,11 @@
  * legible when the two are shown side by side.
  */
 
-import type { AggregateArg, AggregateFn, DeleteStatement, Expr, JoinClause, SelectStatement, SemiJoinClause, UpdateStatement } from '../parser/index.ts';
+import type { AggregateArg, AggregateFn, ApplyClause, DeleteStatement, Expr, JoinClause, SelectStatement, SemiJoinClause, UpdateStatement } from '../parser/index.ts';
 import { exprToSql } from '../parser/print.ts';
 import { aggregateKeyOf, columnKey, selectItemKey, walkExpr } from '../parser/index.ts';
 import type { AggregateSpec, Plan, ProjectList } from './plan.ts';
-import type { JoinAlgorithm, Table } from '../types.ts';
+import type { JoinAlgorithm, SubqueryStrategy, Table } from '../types.ts';
 import { indexNameOf, joinIndexFor } from '../index/spec.ts';
 
 /**
@@ -55,17 +55,21 @@ export function isAggregateQuery(ast: SelectStatement): boolean {
  * count nobody selected), then an ORDER BY's (`… ORDER BY SUM(amount) DESC`, plan.md
  * §26 Feature 1 slice a), each once, keyed by its canonical text.
  */
+/** One aggregate call as the aggregate operators compute it, keyed by its canonical text. */
+function aggregateSpecOf(fn: AggregateFn, arg: AggregateArg): AggregateSpec {
+  return {
+    key: aggregateKeyOf(fn, arg),
+    fn,
+    column: arg.kind === 'star' ? null : columnKey(arg),
+    ...(arg.kind === 'column' && arg.distinct ? { distinct: true } : {}),
+  };
+}
+
 export function aggregateSpecsOf(ast: SelectStatement): AggregateSpec[] {
   const specs = new Map<string, AggregateSpec>();
   const add = (fn: AggregateFn, arg: AggregateArg) => {
-    const key = aggregateKeyOf(fn, arg);
-    if (specs.has(key)) return;
-    specs.set(key, {
-      key,
-      fn,
-      column: arg.kind === 'star' ? null : columnKey(arg),
-      ...(arg.kind === 'column' && arg.distinct ? { distinct: true } : {}),
-    });
+    const spec = aggregateSpecOf(fn, arg);
+    if (!specs.has(spec.key)) specs.set(spec.key, spec);
   };
   if (ast.select.kind === 'columns') {
     for (const item of ast.select.items) if (item.kind === 'aggregate') add(item.fn, item.arg);
@@ -248,6 +252,47 @@ export function withSemiJoins(
 }
 
 /**
+ * One correlated scalar subquery on top of `plan` (plan.md §28.5 Q4): an `Apply`, which scans the subquery's table
+ * again for every row — or, unnested, a `GroupJoin` onto that table grouped by its correlation column once. A subquery
+ * that returns a column, not an aggregate, is always an apply: two rows for one outer row must be an error, and a join
+ * would quietly return the outer row twice. Shared with `emit.ts`'s narration.
+ */
+export function buildSubqueryJoin(
+  plan: Plan,
+  clause: ApplyClause,
+  strategy: SubqueryStrategy = 'apply',
+): Extract<Plan, { op: 'Apply' }> | Extract<Plan, { op: 'GroupJoin' }> {
+  const scan: Plan = { op: 'SeqScan', table: clause.table.name, ...(clause.innerFilter ? { filter: clause.innerFilter } : {}) };
+  const aggregate = clause.value.fn === null ? undefined : aggregateSpecOf(clause.value.fn, clause.value.arg);
+  const shared = {
+    child: plan,
+    innerTable: clause.table.name,
+    innerColumn: clause.innerColumn,
+    outerTable: clause.outerTable,
+    outerColumn: clause.outerColumn,
+    ...(aggregate ? { aggregate } : clause.value.fn === null ? { column: clause.value.column } : {}),
+    key: clause.key,
+    sql: clause.sql,
+  };
+  if (strategy === 'apply' || !aggregate) return { op: 'Apply', inner: scan, ...shared };
+  return {
+    op: 'GroupJoin',
+    inner: { op: 'HashAggregate', groupBy: [clause.innerColumn], aggregates: [aggregate], child: scan },
+    ...shared,
+    ...(strategy === 'naive-unnest' ? { countBug: true } : {}),
+  };
+}
+
+/**
+ * `plan` with every correlated scalar subquery `ast` carries stacked on top, in source order, and then the `WHERE`
+ * conjuncts that read their values (plan.md §28.5 Q4).
+ */
+export function withSubqueryJoins(plan: Plan, ast: SelectStatement, strategy: SubqueryStrategy = 'apply'): Plan {
+  const applied = (ast.applies ?? []).reduce<Plan>((below, clause) => buildSubqueryJoin(below, clause, strategy), plan);
+  return ast.applyFilter ? { op: 'Filter', predicate: ast.applyFilter, child: applied } : applied;
+}
+
+/**
  * The `Project` list for a SELECT list. Plain columns and aggregates are read
  * off the row by name; as soon as any item is *computed* (plan.md §25.4 B1b) the
  * whole list becomes expressions — each item is then evaluated, a plain column
@@ -294,6 +339,7 @@ export function buildPlan(
   aggregateStrategy: 'hash' | 'sort' = 'hash',
   joinStrategy: JoinAlgorithm = 'nested-loop',
   joinTables?: Record<string, Table>,
+  subqueryStrategy: SubqueryStrategy = 'apply',
 ): Plan {
   const joined: Plan =
     ast.joins && ast.joins.length > 0
@@ -302,9 +348,11 @@ export function buildPlan(
   // A correlated EXISTS is a semi-join on top of every JOIN (plan.md §27.5 S1): it only keeps or drops rows.
   const scan = withSemiJoins(joined, ast, joinStrategy, joinTables);
 
-  const filtered: Plan = ast.where
+  const where: Plan = ast.where
     ? { op: 'Filter', predicate: ast.where, child: scan }
     : scan;
+  // A correlated scalar subquery (plan.md §28.5 Q4) answers once per row that survives the WHERE parts that need none.
+  const filtered = withSubqueryJoins(where, ast, subqueryStrategy);
 
   const aggregated: Plan = isAggregateQuery(ast)
     ? buildAggregatePlan(ast, filtered, aggregateStrategy)

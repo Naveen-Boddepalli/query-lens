@@ -7,6 +7,233 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-10
+
+The first two releases of the **v5** plan (plan.md §29) — 5.0, *Honest again* (W1, V1, V2), and 5.1, *Two sessions*
+(N0–N2, N4; N3 cut by N0's spike) — built on `version/v5` before either was cut, so they share one version. 5.2–5.4
+are still to build and are not in this release.
+
+### Added
+
+- **A crash with two sessions open** (plan.md §29.5 N4). The *Two sessions* dialog's new *Machine* row (on *Locks*)
+  checkpoints and crashes the machine both sessions share. A crash ends both transactions and loses any waiting or
+  queued statement and every lock; ARIES restarts at once on the engine's log — analysis finds each running
+  transaction whose records reached the durable log a loser, two when both had, and undo walks them back together,
+  newest record first, so their compensation records interleave. The crash's step shows the losers, the changes
+  redone and undo's order, and the link carries the machine's steps. The four-page model is the oracle: fed every run
+  the sessions make on the log, it keeps the same log, cells and recovery on hand-written crashes and 300 fuzzed
+  interleavings. The course map's *Logging and recovery* row no longer says the dialog has no crash.
+- **Versions on the engine's heap** (plan.md §29.5 N2). The *Two sessions* dialog's new *Kept as: Versions* (`ab.v=1`)
+  runs both sessions PostgreSQL's way on the engine itself: each row version carries an `xmin`/`xmax` header in a
+  fixed slot of a heap page; an `UPDATE` stamps the old version and writes the new one into the next slot (a new page
+  when the heap is full), with an entry in every index; a scan reads and skips each version its snapshot cannot see,
+  saying why, and an index lookup that lands on one still pays for the heap page — so dead versions cost real reads in
+  the executor's buffer pool, where the schedules page still prices them with a reference string. Readers take no
+  locks; writers wait for each other, first committer wins at `REPEATABLE READ`, and `SERIALIZABLE` checks its reads
+  at `COMMIT`. A `UNIQUE` check reads each entry's version and waits for another session adding the same key.
+  `ROLLBACK` undoes nothing; `VACUUM` (or `VACUUM t`) takes away what no open snapshot sees. The dialog lists every
+  version a write touched and counts the dead. `/tools/schedule`'s versions are the oracle and agree on every
+  two-transaction Hermitage schedule at every level and on 900 fuzzed scripts. A unique index on a versioned table
+  no longer stops at its first entry, and index-only scans are not used there (there is no visibility map).
+- **Two sessions in the Playground** (plan.md §29.5 N1). A *Two sessions* button opens two SQL boxes, *A* and *B*, on
+  one copy of the Playground's database, one buffer pool and the engine's log, with the engine's lock table deciding:
+  a statement that needs a row the other session holds waits, whole, drawn as an arrow to the session holding it, and
+  runs again when that transaction ends; a deadlock is drawn as a cycle and rolls the younger transaction back through
+  the log. Each session has its own `BEGIN`/`COMMIT`/`ROLLBACK`, under one isolation level chosen in the dialog. The
+  script is the whole state — replayed on every change, carried in the link (`ab`, `ab.level`), undone a step at a
+  time — and a step's *Trace* opens its run in the Playground's stages. The engine half, `runSessions`, takes
+  isolation levels as `/tools/schedule` does, which is its oracle and agrees on every fuzzed script. Off until
+  opened; the dialog is its own chunk. The docs' "the Playground is one session" claims are rewritten to what is
+  still missing — nothing waits part-way through a statement — and held by new probes.
+- **The docs' claims, held by a test** (plan.md §29.5 W1). `docClaims.test.ts` reads every place a docs page says
+  something is missing — each course-map row's *What is missing*, its *Biggest holes*, `limits.mdx`'s **Not** bullets
+  and *What's out of scope entirely* — and holds each claim to a probe in `docClaims.ts`: SQL that must still be
+  refused, code (comments stripped) that must not exist, a route that must not be served. Building a missing thing
+  fails the test until the page is updated, and a reworded passage fails until its entry is. The SQL row's checks
+  moved here from `courseMap.test.ts`, which keeps the links and what the row says runs.
+- **Clustered tables you can reach** (plan.md §29.5 V2). A new preset, `accounts`, holds the same 120 rows twice,
+  inserted out of `id` order: `accounts` is clustered on `id`, `accounts_heap` keeps them as they came. The same range
+  reads 13 pages on the first and 26 on the second, and a lookup by `email` costs 9 against 6 — the second descent a
+  clustered table's secondary index pays. The Custom editor's new *Clustered on* field declares a clustered table and
+  adds the key's `UNIQUE` index when it is not listed; a stored custom database keeps it. No existing preset changed,
+  so no pinned number moved.
+- **Correlated `[NOT] IN (subquery)`** (plan.md §29.5 V1). A subquery after `IN` may now name the outer query's
+  columns: `x IN (SELECT y FROM t WHERE p)` runs as the semi-join `EXISTS (… WHERE t.y = x AND p)`, and `x NOT IN`
+  as an anti-join whose residual, `t.y = x OR t.y IS NULL OR x IS NULL`, is NOT IN's NULL rule — so it returns what
+  SQLite returns, not what `NOT EXISTS` would. The plan narrates the rewrite. A correlated NOT IN needs an equality of
+  its own to join on; like `EXISTS`, it goes only in a SELECT's `WHERE` as a condition joined by `AND`. The oracle
+  generates both, and two `shop` presets set a correlated NOT IN beside its `NOT EXISTS`.
+
+### Fixed
+
+- **Four docs claims the code had outgrown** (W1). *The biggest holes* said replication was not here (§28.5 R1 built
+  it); `limits.mdx` said the Playground has no transactions (§28.5 I3); the course map's *Sorting* row listed a
+  parallel sort and its *Joins* row a hash join over morsels, both built by §28.5 I5. Each page now says what is built,
+  with a link.
+
+## [4.0.0] - 2026-12-04
+
+Every buildable item of the **v4** plan (plan.md §28) — its releases 4.0–4.3 and U6 of 4.4, built on `version/v4`
+before any was cut, so they share one version. U3 (the §9 verdict, 2026-12-31) and U4 (the domain, the launch post,
+the npm organisation, the manual screen-reader pass) are the owner's and do not hold the release.
+
+### Added
+
+- **The course map is held to the code** (plan.md §28.5 U2). A new test, `courseMap.test.ts`, resolves every link on
+  the [course map](/docs/study/course-map) — page, tool, lesson, challenge and heading anchor — and runs its SQL row
+  on the `shop` preset: each construct the row says you can practise must run, and each one its *What is missing*
+  cell names must still be refused, so building one fails the test until the row is updated. It reads the pages
+  as text through `?raw`, which the MDX plugin now leaves alone (it used to compile Vite's `export default "…"`
+  line as MDX).
+- **A trace ceiling** (plan.md §28.5 I1). A trace keeps at most 200,000 steps and its result step. A longer run still
+  finishes with exact rows, and its last step shows the whole run's counters — buffer counts, locks, operator rows
+  and `EXPLAIN ANALYZE`'s actual rows — and says how many steps it took and how many it kept. The parallel tool's
+  big-with-big join took 13.5 million steps and about 2.6 GB. It now keeps 200,001 steps, runs in 1.4 s, and is
+  checked against the engine again in `exchangePresets.test.ts` instead of being skipped. The `optimal` policy's
+  rehearsal sees every page read, kept or not, so what it evicts never changes. The ceiling is twenty times the
+  longest preset trace (9,749 steps), so no preset, lesson or challenge is cut.
+- **The engine logs** (plan.md §28.5 I2). The Playground's *Durability* dialog now turns on a write-ahead log on the
+  engine's own buffer pool, off until you do. With it on, each `INSERT`, `UPDATE` and `DELETE` logs every row it
+  changes before its page changes; the page takes a pageLSN and its frame is dirty; and a dirty page the pool evicts is
+  written only after the log is flushed through it, each shown as a step of the trace. Steal and force are pool
+  options. A checkpoint truncates the log behind the oldest record a restart could need. Each statement is a
+  transaction left open, to commit, roll back, crash and recover in the dialog, and a crash or a recovery hands the
+  Playground its database. A row keeps its slot and a table grows new pages, so the old log's eight spare slots and
+  sixty-row cap are gone. `/tools/wal` and `/tools/recovery` keep their four-page model as the oracle:
+  `engineLog.test.ts` runs the same scripts through both and holds that they agree.
+- **Transactions in the Playground** (plan.md §28.5 I3). With the log on, `BEGIN`, `COMMIT` and `ROLLBACK` run in the
+  SQL box. `BEGIN` opens the session's one transaction, `T1`, `T2` and so on. Every write until it ends belongs to
+  it, and a statement inside it sees its own changes. `COMMIT` forces the log through its commit record. `ROLLBACK`
+  undoes the changes newest first, each as a compensation record and a new `undo` step of its trace, and gives the
+  Playground its rows back. A crash in the middle makes the transaction a loser that recovery undoes. A second
+  `BEGIN`, `COMMIT` or `ROLLBACK` with none open, an isolation level, savepoints and `END` are refused, and so are
+  all three while the log is off (`runQuery` used to send every `BEGIN` to Transaction schedules). A new SQLite
+  oracle, `oracle/transactions.test.ts`, runs 1,000 generated scripts on both engines: they must accept the same
+  statements and hold the same table after every step. The four-page model agrees on each new script in
+  `engineLog.test.ts`. The *Durability* button says when a transaction is open.
+- **Bushy plans run** (plan.md §28.5 I4). When every join of a chain of three or more inner `JOIN`s is a nested loop,
+  the optimizer runs the cheapest plan of any shape. A new rule, `bushy-join`, runs it when the bushy search on
+  [Join order](/tools/join-order) prices a bushy tree below every left-deep one, and its *Why not?* note names the
+  cheapest left-deep plan at its price. A join whose inner side is itself a join reads it through a new
+  `Materialize` node. The inner join runs once, before the outer side is read; its rows are written to pages of
+  their own through the buffer pool, and every outer row rescans those pages. `EXPLAIN ANALYZE` and the relational
+  algebra show it. On the join-order demo query the bushy plan reads 287,592 pages and writes 1,250, against the
+  left-deep plan's 290,252 reads, and the page now runs both. A new SQLite oracle, `oracle/bushy.test.ts`, runs
+  1,000 generated four-table chains and stars a run: SQLite's rows, and bushy exactly when the search says. The
+  bushy search now tries only splits a join predicate crosses. The planner's order search can use the bushy
+  search's one-size-per-subset estimate, as the engine option `joinOrderEstimate: 'subset'`; it is not the default,
+  because it changes the `shop` preset's join order. The Playground chooses each join's algorithm by cost, so it
+  still runs left-deep.
+- **A parallel sort and a shared hash table** (plan.md §28.5 I5), two new sections of
+  [Parallel execution](/tools/parallel). *A parallel sort* runs `ORDER BY` on the same workers, speeds, dispatcher and
+  morsels as the page's first section: each worker sorts every morsel it takes into a run, then the fastest worker
+  merges all the runs at once. The section shows the timeline, the comparisons on each side of that split, and the
+  speedup at every morsel size. Finer morsels balance the workers but leave more runs to merge, and the merge is the
+  part no extra worker shortens. At the defaults it is three quarters of the run, and the speedup is 1.53×. The
+  hash-join section gains a third way, *One shared table*. Nothing moves: every worker inserts its rows into one hash
+  table and then probes it with its own. It ties repartitioning on two big tables, holds one copy of the table where
+  a broadcast holds one per worker, and beats both on a key with only five values. A new test holds the sort's answer
+  to the engine's own, row for row, over random queries; the join's count is held to the engine's as before.
+
+- **Extended statistics** (plan.md §28.5 Q1). `CREATE STATISTICS dept_office ON department, office FROM employees`,
+  PostgreSQL's statement, tells the planner two columns are not independent. `dependencies` measures how far each
+  fixes the other, and an `AND` of an equality on each is priced from it: on the `employees` preset the correlated
+  query's estimate goes from 0 rows to 10, its q-error from 11.0× to 1.00×. `ndistinct` counts the distinct pairs, and
+  a `GROUP BY` or `DISTINCT` of both estimates 25 groups instead of 250. With no kinds named you get both. `EXPLAIN`
+  prints the old estimate beside the new one (`est ~10 rows, ~0 without dept_office`). The object counts at once on a
+  table that has never been analyzed, and from the next `ANALYZE` on one that has, as in PostgreSQL. It covers exactly
+  two columns. There is no `mcv` kind, so a dependency still assumes the values asked for go together, and the docs say
+  so. [Histograms](/tools/histograms) gains a section with the three queries under each kind. Two steps close the
+  histograms lesson, and a new challenge, *Two columns that move together*, starts on the kind that does not help.
+
+- **Serializable snapshot isolation** (plan.md §28.5 Q2), PostgreSQL's `SERIALIZABLE`, in the versions engine. Each
+  read of a serializable transaction leaves a SIREAD mark. A concurrent write under a mark records an
+  rw-antidependency, as it forms. At `COMMIT`, a transaction caught as the pivot of two consecutive rw edges, the far
+  one committed first, is aborted. The isolation matrix's PostgreSQL `SERIALIZABLE` cells now run on it, every
+  verdict unchanged, and the extra aborts the commit-time read check made (G1b, PMP, G-single, and OTV's third
+  transaction) are gone, as on PostgreSQL's page. [Transaction schedules](/tools/schedule) can run either scheme and
+  lists the marks and edges. The [concurrency compare](/tools/concurrency) gains a sixth row and a section of two
+  three-transaction schedules, one where SSI commits what the check refuses and one where it aborts a transaction no
+  cycle needed: its false positive. Over 600 fuzzed schedules SSI never aborts more than the check, and every run it
+  lets commit is serializable by the precedence graph. The check stays the default.
+- **InnoDB's locking writes, and locking reads** (plan.md §28.5 Q5). At `REPEATABLE READ` on InnoDB's versions, an
+  `UPDATE`, a `DELETE` and a new `SELECT … FOR UPDATE` / `FOR SHARE` are current reads under next-key locks: they
+  see what is committed now and lock the records and gaps they scan, so nothing can be inserted into that range
+  until they end, while a plain read stays a snapshot read that locks nothing. The isolation matrix's InnoDB column
+  runs this way, and every cell MySQL published still agrees. The page now also runs the write-predicate variants of
+  PMP and G-single that MySQL's page ran, and the five published cells agree. [Transaction schedules](/tools/schedule)
+  gains *Versions like: PostgreSQL / InnoDB* and a *Locking read* example. A locking read locks on the other engines
+  too: X for `FOR UPDATE` on locks, and a first-committer conflict on PostgreSQL's versions when the row changed
+  since the snapshot. The Playground, with one session, runs it as the plain `SELECT`. A fuzz test of 300 InnoDB
+  schedules whose every read is a locking one finds no cycle, phantom or changed re-read.
+- **[Replication](/tools/replication)** (plan.md §28.5 R1), a new distributed tool: one leader and two to four
+  followers, the log shipped over a seeded network you script — lost messages, a slow follower, a crash, a node cut
+  off. Writes are acknowledged asynchronously, semi-synchronously or synchronously; a failover manager promotes the
+  follower furthest along, and an old leader that returns steps down and throws away what it never shipped. The
+  *Asynchronous failover* scenario draws the write the client was told was done, and lost; reads routed to a lagging
+  follower break read-your-writes and monotonic reads, and routing by the client's position keeps both. A property
+  test holds synchronous and semi-synchronous acknowledgement to losing no acknowledged write on any single failure.
+  A lesson, *Replication: when is a write done?*, walks the failovers and the lagging follower, and a challenge,
+  *Lose what was acknowledged*, asks for two lost acknowledged writes.
+- **Quorums** (plan.md §28.5 R2), a section of [Replication](/tools/replication#quorums): leaderless replication on
+  three to five replicas, a write acknowledged by W of them and a read answered by the newest of R. With R + W ≤ N and
+  a replica that was down, reads come back stale; with R + W > N they never do, which a property test holds over
+  1,500 random scripts. Read repair brings the lagging replica up to date, and a table runs every R and W on the same
+  script with its stale reads and the ticks a read and a write wait. No sloppy quorums or hinted handoff, as the page
+  says. The replication lesson gains a step.
+- **Subqueries in `FROM`, and `WITH`** (plan.md §28.5 Q3). `FROM (SELECT …) AS big` and `WITH big AS (SELECT …)` read a
+  query as a table, in `FROM` or a `JOIN`, and a list after the name renames its columns: `WITH n (cid, c) AS (SELECT
+  customerId, COUNT(*) …)`. One that is a single table's rows, filtered, is merged into the query before planning, so
+  `WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3` finds order 3 through the index
+  on `orders.id`, in 4 disk reads. Anything else runs first into a temporary table with no index. So does a `WITH`
+  query read twice or from a subquery, and one written `AS MATERIALIZED`: the same query then scans 30 rows in 8
+  reads, because no outer condition reaches inside. `AS NOT MATERIALIZED` asks for the merge. The trace says which
+  happened and why, before the plan. No `RECURSIVE`, and none in a `UNION`. The SQLite oracle generates both shapes,
+  as a subquery and as a `WITH` query, with and without `MATERIALIZED`. A new challenge,
+  [Through the fence](/challenges/through-the-fence), and two `shop` chips show the difference.
+- **Correlated scalar subqueries, decorrelated** (plan.md §28.5 Q4). A subquery used as a value may now read the outer
+  row in its own `WHERE`, in a SELECT's column list or its `WHERE`: `SELECT name, (SELECT COUNT(*) FROM orders o WHERE
+  o.customerId = c.id) FROM customers c`. It runs as an **apply**, the subquery's scan again for every customer, as
+  PostgreSQL's SubPlan does, or, with `subqueryStrategy: 'unnest'`, as a **LEFT JOIN onto `orders` grouped once** by
+  `customerId`: on `shop`, 152 trace steps against the apply's 1,131. A customer with no orders has no group, and the
+  join pads it with NULL where the subquery's COUNT says 0, so the engine fills the 0 back in. A new
+  [Compare](/compare?mode=subquery) mode runs both, and a switch runs the naive rewrite too, marking the three rows the
+  COUNT bug gets wrong. A column, not an aggregate, always runs as an apply, so two rows still stop the query. One
+  table, tied to the outer query by one equality; anything else is refused, saying which. The SQLite oracle generates
+  both strategies, a table correlated with itself among them. A new challenge, [Zero, not one](/challenges/zero-not-one),
+  and a `shop` chip.
+
+### Changed
+
+- **The engine stays on the main thread, measured** (plan.md §28.5 U6). The longest preset trace is 4,343 steps,
+  2% of the trace ceiling, and its slowest interaction on the production build holds the main thread 46 ms, under a
+  long task; a Web Worker would move only the run, under half of that. The [architecture](/docs/architecture) page
+  says so, and a test fails if any preset's trace passes 20,000 steps, the point to decide again.
+- **Dependency updates** (Dependabot #49, the dev group): `@axe-core/playwright` 4.13.0 → 4.14.0, `@playwright/test`
+  1.64.0 → 1.65.1, `@tailwindcss/vite` and `tailwindcss` 4.3.3 → 4.3.5, `@vitejs/plugin-react` 6.1.2 → 6.3.0,
+  `eslint` 10.12.0 → 10.15.0, `jsdom` 30.1.2 → 31.0.1, `typescript-eslint` 8.70.0 → 8.73.0, `vite` 8.3.4 → 8.3.8,
+  `vitest` 5.0.1 → 5.1.1, and smaller bumps.
+- **Dependency updates** (Dependabot #35, #40, #46, merged on `main`): `@codemirror/autocomplete` 6.20.3 → 6.20.4,
+  `@codemirror/view` 6.43.14 → 6.43.15, `react-router-dom` 7.18.4 → 7.18.5, and the MCP server's `zod` 4.5.4 →
+  4.6.6.
+
+### Fixed
+
+- **A slow regular expression in the engine's number check** (CodeQL, PR #50). Deciding whether text is a number used
+  `\d+\.?\d*`, which can split a run of digits many ways: a long run of zeros ending in a letter took 27 seconds to
+  reject. The new pattern matches the same strings in linear time (1 ms on that input), and a test pins both.
+- **Four docs claims the code had outgrown** (plan.md §28.5 U2). The course map listed outer joins, join order and
+  clustered tables as missing, and its *Biggest holes* said everything from transactions onward was absent; it now
+  says what is built and names the gaps that remain (mechanisms modelled beside the engine, replication, the SQL a
+  course still needs, tries). [Architecture](/docs/architecture) described six optimizer rules that never consult
+  cost and a parser with at most one `JOIN`; it now lists the eight rules in order, the three decisions cost makes,
+  the join-order search, every plan operator and every algebra symbol. The [engine limits](/docs/reference/limits)
+  said ARIES recovery was not built, two paragraphs above describing it. The README's status still said v2 was
+  being planned.
+- **Accessible names that did not match visible labels** (axe's *label-content-name-mismatch*, in #49): the docs and
+  stages menu buttons and the plan-tree nodes take their names from their visible text, and the search trigger's
+  name begins with what it shows.
+
 ## [3.0.0] - 2026-11-26
 
 QueryLens v3 (plan.md §27), built on `version/v3` and `version/v3-remaining` and merged into `main` after 2.0.0,
@@ -1963,7 +2190,9 @@ the plan for what comes next is §25. (The tag marks the deployed commit; this v
 - Tested CSP security headers
 - 326 unit tests, 14 end-to-end tests
 
-[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.0.0...HEAD
+[5.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.0.0
+[4.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v4.0.0
 [3.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v3.0.0
 [2.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v2.0.0
 [2.0.0-rc.3]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v2.0.0-rc.3

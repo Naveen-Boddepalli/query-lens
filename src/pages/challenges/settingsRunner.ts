@@ -31,6 +31,7 @@ const LOADERS: Record<SettingsTool, () => Promise<{ CHECKERS: Checkers }>> = {
   partitioning: () => import('./settings/partitioning.ts'),
   'two-phase-commit': () => import('./settings/two-phase-commit.ts'),
   raft: () => import('./settings/raft.ts'),
+  replication: () => import('./settings/replication.ts'),
   page: () => import('./settings/page.ts'),
   'hash-index': () => import('./settings/hash-index.ts'),
   lsm: () => import('./settings/lsm.ts'),

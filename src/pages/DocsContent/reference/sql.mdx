@@ -3,8 +3,8 @@ title: Supported SQL
 description: The exact SQL subset QueryLens's parser accepts, and what it says when you write something outside it.
 ---
 
-QueryLens implements four statements — `SELECT`, `DELETE`, `INSERT` and `UPDATE` — plus `EXPLAIN` for a `SELECT`
-and `ANALYZE` for a table, over one table at a time (more, for a chain of `JOIN`s, or SELECTs combined by
+QueryLens implements four statements — `SELECT`, `DELETE`, `INSERT` and `UPDATE` — plus `EXPLAIN` for a `SELECT`,
+`ANALYZE` for a table and [`CREATE STATISTICS`](#create-statistics) for two of its columns, over one table at a time (more, for a chain of `JOIN`s, or SELECTs combined by
 [`UNION`, `INTERSECT` or `EXCEPT`](#union-intersect-except)). This page is the complete
 subset: if it isn't listed here, the parser does not accept it yet, and it will tell you so by name rather than
 failing with a generic syntax error.
@@ -90,6 +90,13 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   **`OFFSET m`** to skip the first `m` rows of the (ordered) result: `LIMIT 10 OFFSET 20` is page three.
   An `OFFSET` needs its `LIMIT`. It is *not* free — the skipped rows are still produced by everything
   beneath and then thrown away, so paging deeper reads more (the trace says so).
+- **`FOR UPDATE`** / **`FOR SHARE`**: a *locking read*, the last clause of a plain SELECT of one table (no
+  `JOIN`, grouping, aggregate or `DISTINCT`). In [Transaction schedules](/tools/schedule) it locks what it reads —
+  X for `FOR UPDATE`, S for `FOR SHARE`, held to the end of the transaction — and under versions it is a current
+  read on InnoDB's and refused on PostgreSQL's when a row changed since the snapshot (see
+  [the limits](/docs/reference/limits#transactions)). The Playground's own SQL box is one session, with no one to
+  lock out, so it runs as the plain SELECT there; in its *Two sessions* dialog it locks what it reads, as in the
+  schedules.
 - Keywords are case-insensitive, `--` starts a line comment, `/* */` a block comment, and a
   trailing `;` is optional.
 
@@ -104,7 +111,7 @@ A `WHERE` clause is a tree. From loosest to tightest binding: `OR`, then `AND`, 
 | `x BETWEEN lo AND hi`, `x NOT BETWEEN lo AND hi` | Sugar for `x >= lo AND x <= hi`, and `NOT (…)` of that. |
 | `x IS NULL`, `x IS NOT NULL` | Whether the value is NULL. The only test that is never UNKNOWN. |
 | `x IN (a, b, …)`, `x NOT IN (a, b, …)` | Equal to any listed value. |
-| `x IN (SELECT col FROM t [WHERE …])`, `x NOT IN (…)` | Equal to any value that query returns (plan.md §25.4 C3, closing C3). |
+| `x IN (SELECT col FROM t [WHERE …])`, `x NOT IN (…)` | Equal to any value that query returns (plan.md §25.4 C3, closing C3). Its `WHERE` may name the outer query's tables (plan.md §29.5 V1); see below. |
 | `EXISTS (SELECT * FROM t [WHERE …])`, `NOT EXISTS (…)` | Whether that query returns any row at all — never UNKNOWN. Its `WHERE` may name the outer query's tables (plan.md §27.5 S1); see below. |
 | `x LIKE pattern`, `x NOT LIKE pattern` | `%` matches any run of characters, `_` exactly one. **Case-sensitive**, no escape character. |
 
@@ -114,15 +121,27 @@ parenthesised predicate, or a [subquery standing for one value](#expressions) �
 **`IN`'s subquery form** is one of three places a `SELECT` may appear inside another query — the others
 are `EXISTS`, below, and a scalar subquery used as a value. It is deliberately small: exactly one plain
 column, and no `JOIN`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`DISTINCT`/aggregate — none of those could
-change *which* values end up in the set `IN` tests membership against. It always runs exactly once,
-before the outer query is planned, and is always **uncorrelated**: its own `WHERE`, if it has one, can
-only name a column on its own `FROM` table — there is no shared scope with the outer query for it to
-read from, the same "no table name needed" rule a bare single-table query already enforces.
+change *which* values end up in the set `IN` tests membership against. When its `WHERE` names only its
+own `FROM` table it is **uncorrelated**, and runs exactly once, before the outer query is planned.
 
 ```sql
 SELECT * FROM posts WHERE authorId IN (SELECT id FROM authors WHERE name = 'ada');
 SELECT * FROM posts WHERE authorId NOT IN (SELECT id FROM authors);
 DELETE FROM posts WHERE authorId IN (SELECT id FROM authors WHERE name = 'ada');
+```
+
+**Correlated, it is an `EXISTS` in disguise** (plan.md §29.5 V1). When its `WHERE` names a column of the outer
+query, the set differs from row to row, so it cannot run first. `x IN (SELECT y FROM t WHERE p)` is rewritten into
+`EXISTS (SELECT * FROM t WHERE t.y = x AND p)` and runs as a semi-join, as below. `x NOT IN (…)` is not `NOT
+EXISTS` — the NULL trap below — so it becomes `NOT EXISTS (… AND (t.y = x OR t.y IS NULL OR x IS NULL))`: an
+anti-join that counts a NULL on either side as a match, which drops the row exactly when `NOT IN` would. That
+condition cannot be what the anti-join is keyed on, so a correlated `NOT IN` needs an equality of its own between
+the subquery and the outer query. The same rules as `EXISTS` place it: a condition a SELECT's `WHERE` joins with
+`AND`, or a `NOT` around one.
+
+```sql
+SELECT o.id FROM orders o
+  WHERE o.customerId NOT IN (SELECT p.customerId FROM orders p WHERE p.productId = o.productId AND p.id <> o.id);
 ```
 
 **`EXISTS` and `NOT EXISTS`** (plan.md §27.5 S1) ask whether a subquery returns any row. Unlike `IN`'s, an
@@ -278,9 +297,21 @@ UPDATE items SET qty = qty + 1, price = -price WHERE id = 5;
   plan holds its answer as a constant — so an index can serve `customerId = (SELECT id FROM customers WHERE name =
   'alice')`, and the plan's narration says what the subquery returned. No row is `NULL`; **more than one row is an
   error** that says how many (PostgreSQL's rule — SQLite quietly uses the first row, see
-  [`scalar-subquery-many-rows`](/docs/reference/answers)). It is **uncorrelated**: it cannot read the outer query's
-  columns, and the error says so and points at `EXISTS`. A computed column is named by its text as written,
+  [`scalar-subquery-many-rows`](/docs/reference/answers)). A computed column is named by its text as written,
   subquery and all.
+- **A correlated subquery as a value** (plan.md §28.5 Q4): in a SELECT's column list or its `WHERE`, the subquery may
+  read the outer row in its own `WHERE` — `SELECT name, (SELECT COUNT(*) FROM orders o WHERE o.customerId = c.id)
+  FROM customers c`. Then it has an answer for each row, and runs one of two ways. By default as an **apply**, the
+  subquery again for every outer row, as PostgreSQL's SubPlan does; or, with the engine's `subqueryStrategy` set to
+  `unnest`, as a **LEFT JOIN onto its table grouped once** by the correlated column — one pass, then a lookup per row.
+  A customer with no orders has no group: the join pads it with NULL, where the subquery's `COUNT` says 0, and the
+  engine fills the 0 back in. Without that fix it is **the COUNT bug** (Kim, 1982; Ganski and Wong, 1987);
+  [Compare](/compare?mode=subquery) runs the naive rewrite too, and marks the rows it gets wrong. The shape is one
+  table, tied to the outer query by one equality (`inner = outer`), with any other conditions on its own table,
+  returning an aggregate or a column. A column always runs as an apply — a join would repeat the outer row for each
+  match — and two rows for one outer row are still an error, either way. Under an alias, the subquery's own table
+  name is the outer query's: in `(SELECT COUNT(*) FROM orders AS o2 WHERE o2.customerId = orders.customerId)`,
+  `orders` is the outer row.
 - **Not yet:** arithmetic on an aggregate (`COUNT(*) + 1`), a computed column beside `GROUP BY`, and
   arithmetic in `ORDER BY` or `GROUP BY`.
 
@@ -310,6 +341,35 @@ SELECT name FROM customers UNION ALL SELECT name FROM products ORDER BY name LIM
   hash or sort, the same choice `SELECT DISTINCT` makes; `INTERSECT` and `EXCEPT` read the right-hand SELECT into a
   hash set, then check each row of the left against it. Every table is laid out once, so two SELECTs over the same
   table read the same pages — the second often finds them already in the buffer pool.
+
+## Subqueries in FROM, and WITH
+
+A SELECT in parentheses can stand for a table in `FROM` or a `JOIN`, under a name it must be given; a `WITH` names one
+or more for the query below it (plan.md §28.5 Q3).
+
+```sql
+SELECT * FROM (SELECT * FROM orders WHERE qty > 1) AS big WHERE big.id = 3;
+WITH big AS (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3;              -- merged: id = 3 takes the index
+WITH big AS MATERIALIZED (SELECT * FROM orders WHERE qty > 1) SELECT * FROM big WHERE id = 3; -- run first: a full scan of 30 rows
+WITH n (cid, c) AS (SELECT customerId, COUNT(*) FROM orders GROUP BY customerId)
+SELECT customers.name, n.c FROM customers JOIN n ON customers.id = n.cid;
+```
+
+- **Merged, or run first.** One that is a table's rows, filtered — `*` or some of its columns, a `WHERE`, nothing else —
+  is **inlined**: merged into the query before planning, so its `WHERE` and the outer one's reach the scan together, and
+  an outer `id = 3` can take the index on `orders.id`. Anything else is **materialized**: run first, on its own, into a
+  temporary table with no index, which the outer `WHERE` filters afterwards — it cannot reach inside. The trace says
+  which, and why, before the plan.
+- **A `WITH` query is inlined when it is read once**, from this query's own `FROM` or a `JOIN` — PostgreSQL 12's rule.
+  Read twice, or from a subquery, it runs once for all of them. `AS MATERIALIZED` runs it first whatever it is;
+  `AS NOT MATERIALIZED` merges it into every reference that can take it. One nothing reads never runs.
+- **Never on the padded side of an outer join.** A filter there means "match only these" inside the subquery and "drop
+  the padded rows" outside it, so a subquery on the right of a `LEFT JOIN` is always run first.
+- **Column names.** A subquery's columns are its list's — `o.id` is just `id` — and a list after its name renames them in
+  order: `AS n (cid, c)`. That is how a `COUNT(*)` gets a name, since an aggregate takes no `AS`. `*` over a `JOIN`, or
+  two columns of one name, are refused.
+- **Each `WITH` query may read the ones before it.** No `RECURSIVE`, no `WITH` before a `UNION`, and no subquery in
+  `FROM` inside `IN`, `EXISTS` or a set operation.
 
 ## EXPLAIN
 
@@ -349,6 +409,22 @@ in place of scanning the live rows itself, until `ANALYZE` runs again — see
 them. No `WHERE`, no `JOIN`: `ANALYZE` names exactly one table. `WITH n BUCKETS` (MySQL's phrase, plan.md §27.5
 T5) sets how many buckets each column's histogram gets, 1 to 100; without it, 10. `WITH` and `BUCKETS` are read
 as words only there, so a column may still be called `buckets`.
+
+## CREATE STATISTICS
+
+```sql
+CREATE STATISTICS dept_office ON department, office FROM employees;
+CREATE STATISTICS dept_office (dependencies) ON department, office FROM employees;
+```
+
+PostgreSQL's statement (plan.md §28.5 Q1): an extended statistics object over two columns of one table, which tells
+the planner they are not independent. `dependencies` records how far each column fixes the other, for an `AND` of an
+equality on each; `ndistinct` the number of distinct pairs, for a `GROUP BY` or `DISTINCT` of both; with no kinds
+named, both. It changes no rows. Its result is what it would hold now, one row per dependency or count, and every
+later query in the session reads it — at once on a table that has never been `ANALYZE`d, and from the next `ANALYZE`
+on one that has, as in PostgreSQL. `EXPLAIN` then prints the estimate it replaced beside the new one:
+`est ~10 rows, ~0 without dept_office`. Exactly two columns; no `mcv` kind; no `DROP STATISTICS` — choosing the
+dataset again starts its tables with none. See [Statistics](/docs/reference/limits#statistics).
 
 ## DELETE, INSERT, UPDATE
 
@@ -392,10 +468,17 @@ with a generic syntax error:
 | A subquery without its parentheses, e.g. `x = SELECT …` | *A subquery needs parentheses.* — write it as a value, `x = (SELECT MAX(y) FROM t)`, or use `IN (SELECT …)` or `EXISTS (SELECT …)`. |
 | A subquery used as a value with two columns, or `*` | *A subquery used as a value must select exactly one column.* |
 | A subquery used as a value that returns two rows | *The subquery … returned 2 rows, but a subquery used as a value must return at most one.* — add an aggregate, a WHERE on a unique column, or `ORDER BY … LIMIT 1`. |
-| A subquery used as a value that reads the outer query's table | *There is no table called `customers` in this query.* — it runs once, on its own; for a per-row test, use `EXISTS`. |
+| A subquery used as a value that names a table neither it nor the outer query has | *There is no table called `x` in this subquery or the query around it.* |
+| A correlated subquery used as a value outside a SELECT's list and `WHERE` | *A subquery that reads the outer query’s `customers` is not supported in HAVING.* (or an UPDATE, a DELETE) — there it runs once, before the statement. |
+| A correlated subquery used as a value that joins, groups, sorts, computes its value, or is tied to the outer query by anything but one equality | Refused, saying which — the shape both an apply and the unnested join run is one table, one `inner = outer` equality, and an aggregate or a column. |
+| A correlated subquery used as a value in a query that groups, or in a `UNION` | Refused: the value is joined in before grouping, and each member of a compound would need its own. |
+| A subquery in `FROM` with no name | *A subquery in FROM needs a name.* — `FROM (SELECT …) AS big`; PostgreSQL asks for one too (SQLite does not). |
+| `WITH RECURSIVE` | *`WITH RECURSIVE` is not supported.* — a WITH query here runs once, as a named subquery. |
 | `EXISTS` under `OR`, or in `HAVING`, `DELETE` or `UPDATE` | *EXISTS has to be one of the conditions WHERE joins with AND* — it runs as a semi-join, which keeps or drops whole rows. |
-| `BEGIN` / `COMMIT` / `ROLLBACK` | *`BEGIN`, `COMMIT` and `ROLLBACK` need two sessions to mean anything, and the Playground runs one statement at a time.* They run in [Transaction schedules](/tools/schedule). |
-| `CREATE` / `DROP` | *QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.* |
+| `BEGIN` / `COMMIT` / `ROLLBACK` | In the Playground with the write-ahead log on (*Durability*): one session, one transaction at a time — see [the limits](/docs/reference/limits#transactions). Without the log: *`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.* Two sessions sharing a table run in the Playground's *Two sessions* dialog, its own log on, and in [Transaction schedules](/tools/schedule). An isolation level is chosen there, not typed; so is *Versions*, where `VACUUM` (or `VACUUM t`) takes away the versions no snapshot can see. |
+| `CREATE TABLE`, `CREATE INDEX` and every other `CREATE` | *The one CREATE QueryLens runs is CREATE STATISTICS name ON a, b FROM t. Edit the seed data to change a table.* |
+| `CREATE STATISTICS s (mcv) …`, or on one or three columns | *QueryLens builds dependencies and ndistinct statistics, not mcv.* — or *QueryLens's extended statistics cover exactly two columns, not 3.* |
+| `DROP` | *QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.* |
 
 ## The seed tables
 

@@ -31,6 +31,7 @@ export const NOVICE_LINES: Record<string, string> = {
   'optimize.join-predicate-pushdown': 'A test that is about only one table moves below the join, so fewer rows reach the join.',
   'optimize.product-to-join': 'Tables listed with a comma pair every row with every other row. The WHERE condition that links them turns those pairs into a real join.',
   'optimize.join-algorithm-selection': 'A join can be done several ways. The optimizer estimates what each would cost and picks the cheapest.',
+  'optimize.bushy-join': 'Joins need not add one table at a time. Two joined pairs can be joined to each other, and here that is cheaper.',
   execute: 'An operator does its part of the work and passes its rows up the plan.',
   'execute.SeqScan': 'A sequential scan reads the table page by page, from start to finish, and checks every row.',
   'execute.IndexScan': 'The index gave the row’s exact page and slot, so only that page has to be read.',
@@ -41,6 +42,7 @@ export const NOVICE_LINES: Record<string, string> = {
   'execute.Sort': 'A sort has to see every row before it can hand one back. Rows that do not fit in memory are sorted in batches, and the batches merged.',
   'execute.Limit': 'LIMIT stops once it has enough rows, so the operators below it stop early too.',
   'execute.Join': 'A join pairs the rows of two tables whose columns match the ON condition.',
+  'execute.Materialize': 'A join used as the inner side of another join is worked out once and stored, so each pass reads the stored rows instead of joining again.',
   'execute.HashAggregate': 'GROUP BY sorts rows into groups with a hash table, keeping one running total per group.',
   'execute.SortAggregate': 'The rows arrive sorted, so each group’s rows come together and one group is totalled at a time.',
   'execute.Having': 'HAVING filters whole groups after they are totalled, as WHERE filters rows before.',
@@ -55,9 +57,12 @@ export const NOVICE_LINES: Record<string, string> = {
   'buffer.miss': 'The buffer pool keeps recently used pages in memory. A miss means this page is not there, so it has to come from disk.',
   'buffer.load': 'Reading from disk is far slower than reading memory, which is why disk reads are the cost a database counts first.',
   'buffer.prefetch': 'The scan is reading pages in order, so the pool reads the next one before it is asked for.',
-  'buffer.write': 'A sort writes its batches to fresh pages. They take a frame in the pool like any page read from disk.',
+  'buffer.write': 'A sort writes its batches, and a Materialize its stored rows, to fresh pages. They take a frame in the pool like any page read from disk.',
   'buffer.evict': 'The pool has a fixed number of frames. To make room for a new page, one already there has to go, and the replacement policy chooses which.',
   'buffer.sweep': 'The clock policy’s hand moves round the frames, lowering each one’s count, until it reaches a frame at zero to evict.',
+  'buffer.log': 'Before a row on a page changes, a note of the change goes into the log: the row as it was and as it will be. With that, a crash can always be put right.',
+  'buffer.undo': 'Rolling back puts each change back, newest first. The undo is noted in the log before the page changes back, so a crash in the middle never undoes anything twice.',
+  'buffer.flush': 'A changed page may only go to disk after the log notes that describe its changes are on disk. Otherwise a crash could leave a change nothing can undo.',
   index: 'An index is a sorted structure of keys, each pointing at the row it came from.',
   'index.open': 'A B+Tree is a short, wide tree of sorted keys. Every lookup goes from the root down to a leaf, one node per level.',
   'index.traverse': 'A node’s keys say which child to follow, the way a dictionary’s page headings tell you which way to turn.',
@@ -109,6 +114,12 @@ export function expertLine({ key, params: p }: EventKey, sql: string, stats: Vie
       return `evict · ${page(p.victim)} from ${frame(p.frame)} for ${page(p.page)}${p.writtenBack ? ', written back' : ''}${p.ring ? ', ring' : ''}${p.hand === undefined ? '' : `, hand at ${String(p.hand)}`}`;
     case 'buffer.sweep':
       return `sweep · ${frame(p.frame)} usage → ${String(p.usage)}, hand at ${String(p.hand)}`;
+    case 'buffer.log':
+      return `log · LSN ${String(p.lsn)}, ${page(p.page)} pageLSN → ${String(p.lsn)}`;
+    case 'buffer.flush':
+      return `flush · log through LSN ${String(p.lsn)} before ${page(p.page)} is written`;
+    case 'buffer.undo':
+      return `undo · LSN ${String(p.undoes)} as CLR ${String(p.lsn)}, ${page(p.page)} pageLSN → ${String(p.lsn)}`;
     case 'index.open':
       return `B+Tree · root ${String(p.node)}, height ${String(p.height)}`;
     case 'index.traverse':

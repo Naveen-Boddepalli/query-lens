@@ -78,6 +78,8 @@ export function emitCompoundPlanEvents(
   rowsPerPage: number,
   aggregateStrategy: 'hash' | 'sort' = 'hash',
   joinStrategy?: JoinAlgorithm,
+  joinOrderEstimate: 'step' | 'subset' = 'step',
+  bushyJoins = true,
 ): CompoundPlan {
   const first = members[0]!;
   const allTables: Record<string, Table> = {};
@@ -97,6 +99,8 @@ export function emitCompoundPlanEvents(
       m.joinTables,
       joinStrategy,
       m.writtenJoinOrder,
+      joinOrderEstimate,
+      bushyJoins,
     );
     return { plan, held };
   });

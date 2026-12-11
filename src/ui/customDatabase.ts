@@ -82,6 +82,13 @@ function isValidTable(key: string, value: unknown): value is Table {
       named.add(name);
     }
   }
+  if (t.clusteredKey !== undefined) {
+    // A clustering key is one of the table's own UNIQUE indexes, column for column (types.ts's `Table.clusteredKey`).
+    const key = t.clusteredKey;
+    if (!Array.isArray(key) || key.length === 0 || !key.every((c) => typeof c === 'string')) return false;
+    const specs = (t.indexes ?? []) as { columns: string[]; unique?: boolean }[];
+    if (!specs.some((spec) => spec.unique === true && spec.columns.join('\u0000') === key.join('\u0000'))) return false;
+  }
   return true;
 }
 
@@ -142,6 +149,25 @@ export function parseUniqueIndexes(raw: string): string[][] {
     .filter((columns) => columns.length > 0);
 }
 
+/**
+ * A clustering key typed as `a` or `a+b` (plan.md §29.5 V2): the columns, in key order. Empty when nothing is typed —
+ * the table is then stored in the order its rows arrive, as every table is unless it says otherwise.
+ */
+export function parseClusteredKey(raw: string): string[] {
+  return raw.split('+').map((c) => c.trim()).filter((c) => c !== '');
+}
+
+/** Why `key` cannot cluster a table of `columns`, or `null` when it can. */
+export function validateClusteredKey(columns: readonly string[], key: readonly string[]): string | null {
+  if (key.length === 0) return null;
+  if (key.some((c) => c.includes(','))) return 'A table is clustered on one key: join its columns with +, not commas.';
+  for (const column of key) {
+    if (!columns.includes(column)) return `The clustering key names "${column}", which is not one of the columns.`;
+  }
+  if (new Set(key).size !== key.length) return 'The clustering key lists a column twice.';
+  return null;
+}
+
 /** Why a set of composite indexes cannot be declared over `columns`, or `null` when they can. */
 export function validateCompositeIndexes(columns: readonly string[], indexes: readonly (readonly string[])[]): string | null {
   const seen = new Set<string>();
@@ -158,7 +184,7 @@ export function validateCompositeIndexes(columns: readonly string[], indexes: re
 }
 
 /** A table's indexes in words, for the table lists: `indexed on id, title · composite (a, b)`; empty when it has none. */
-export function describeIndexes(table: Pick<Table, 'indexedColumns' | 'indexes'>): string {
+export function describeIndexes(table: Pick<Table, 'indexedColumns' | 'indexes' | 'clusteredKey'>): string {
   const plain = table.indexedColumns ?? [];
   const uniqueColumns = new Set((table.indexes ?? []).filter((spec) => spec.unique && spec.columns.length === 1).map((spec) => spec.columns[0]!));
   const composite = (table.indexes ?? []).filter((spec) => spec.columns.length > 1 && !spec.unique);
@@ -167,6 +193,7 @@ export function describeIndexes(table: Pick<Table, 'indexedColumns' | 'indexes'>
   // A column declared both plain and unique is described once, as unique.
   const plainOnly = [...plain, ...single].filter((c) => !uniqueColumns.has(c));
   const parts = [
+    ...(table.clusteredKey ? [`clustered on (${table.clusteredKey.join(', ')})`] : []),
     ...(plainOnly.length > 0 ? [`indexed on ${plainOnly.join(', ')}`] : []),
     ...(composite.length > 0 ? [`composite ${composite.map((spec) => `(${spec.columns.join(', ')})`).join(', ')}`] : []),
     ...(unique.length > 0 ? [`unique ${unique.map((spec) => `(${spec.columns.join(', ')})`).join(', ')}`] : []),

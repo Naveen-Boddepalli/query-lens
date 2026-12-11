@@ -28,6 +28,8 @@ import { deleteKey, entryFor, height, indexNameOf, indexSpecsOf, insert, keyText
 import type { RowPointer } from '../index/index.ts';
 import { summarizeSteps } from './delete.ts';
 import { summarizeInsert } from './insert.ts';
+import { hiddenVersion, ridOf } from './operators.ts';
+import { writerName } from './versions.ts';
 
 const UPDATE: WriteVerb = { name: 'UPDATE', does: 'modify' };
 
@@ -115,6 +117,12 @@ function scanForMatches(ctx: ExecContext, filter: Expr | undefined): Match[] {
 
     let touchedPage = false;
     page.rows.forEach((row, slot) => {
+      // A version this statement's snapshot cannot see is read and passed over (plan.md §29.5 N2).
+      const hidden = hiddenVersion(ctx.heap, page, slot);
+      if (hidden) {
+        ctx.emit(`SeqScan reads ${hidden.where} and skips it: ${hidden.why}.`, { stage: 'execute', op: 'SeqScan', rowsProduced: produced });
+        return;
+      }
       if (!passes(filter, row)) return;
       matched.push({ row, pointer: { pageId: page.pageId, slot } });
       touchedPage = true;
@@ -131,6 +139,37 @@ function scanForMatches(ctx: ExecContext, filter: Expr | undefined): Match[] {
   }
 
   return matched;
+}
+
+/**
+ * An update on a table kept as versions (plan.md §29.5 N2): the old version stays where it is with this transaction
+ * in its `xmax`, and the new one goes into a slot of its own. Every index gets an entry for the new version — a
+ * `UNIQUE` one checks first — and keeps the old one's, which still points at the old version.
+ */
+function writeNewVersion(ctx: ExecContext, row: Row, updated: Row, pointer: RowPointer, produced: number): void {
+  const writer = ctx.versions!;
+  const was = writer.stamp(pointer);
+  const oldWhere = writer.where(pointer);
+  const indexes = indexSpecsOf(ctx.table);
+  for (const spec of indexes) enforceUniqueOnUpdate(ctx, spec, keyValuesOf(updated, spec.columns));
+  const placed = writer.place(ctx, updated, was.row);
+  const entries: string[] = [];
+  for (const spec of indexes) {
+    const name = indexNameOf(spec.columns);
+    const tree = ctx.trees[name];
+    const values = keyValuesOf(updated, spec.columns);
+    if (!tree || values[0] === null) continue;
+    const { key, pointer: stored } = entryFor(spec.columns, updated, placed.pointer, ctx.table.clusteredKey);
+    insert(tree, key, stored);
+    entries.push(`\`${name}\` gets key ${keyText(values)} for it`);
+  }
+  const who = writerName(writer);
+  ctx.emit(
+    `Update leaves ${JSON.stringify(row)} in ${oldWhere}, with ${who} now in its xmax, and writes the new version ${JSON.stringify(updated)} into slot ${String(placed.slot)} of ${placed.isNewPage ? `a fresh page, ${String(placed.pointer.pageId)}` : `page ${String(placed.pointer.pageId)}`}, made by ${who}. The old version stays for any snapshot that still sees it.${
+      entries.length > 0 ? ` Every index gets an entry for the new version and keeps the old one's: ${entries.join(', ')}.` : ''
+    }`,
+    { stage: 'execute', op: 'Update', rowsProduced: produced },
+  );
 }
 
 export function executeUpdate(plan: Plan, assignments: UpdateAssignment[], ctx: ExecContext): UpdateOutcome {
@@ -150,6 +189,12 @@ export function executeUpdate(plan: Plan, assignments: UpdateAssignment[], ctx: 
     before.push(row);
     after.push(updated);
     produced += 1;
+    if (ctx.versions) {
+      writeNewVersion(ctx, row, updated, pointer, produced);
+      continue;
+    }
+    // Logged first, then made (plan.md §28.5 I2): the record is in the log buffer before the page changes.
+    ctx.log?.change(pointer.pageId, ridOf(ctx, pointer), row, updated);
 
     const indexDetail = reindexRow(ctx, row, updated, pointer);
     ctx.emit(

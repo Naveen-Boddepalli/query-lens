@@ -27,8 +27,9 @@ import { publishRepro } from '../ui/errorReport.ts';
 import { ReportStepLink } from '../ui/ReportStepLink.tsx';
 import type { Moment } from '../ui/stepReport.ts';
 import { PipelineTracker } from '../ui/PipelineTracker.tsx';
-import { appendStep, carryOn, openLog, recordWrite } from '../ui/durableLog.ts';
-import type { DurableLog } from '../ui/durableLog.ts';
+import type { Durability } from '../ui/DurabilityDialog.tsx';
+import { readSessionsParam, sessionsQuery, NO_SESSIONS } from '../ui/sessionsLink.ts';
+import type { SessionsLink } from '../ui/sessionsLink.ts';
 import { PlaybackControls } from '../ui/PlaybackControls.tsx';
 import { SqlEditor } from '../ui/SqlEditor.tsx';
 import { DataEditor } from '../ui/DataEditor.tsx';
@@ -112,6 +113,9 @@ const PRESENT_INITIAL = new URLSearchParams(SEARCH).get('present') === '1';
  *  rendered before the Playground's. */
 const TOUR_INITIAL = new URLSearchParams(SEARCH).get('tour') === '1';
 
+/** plan.md §29.5 N1: `?ab=…` is a two-session script; a link that carries one opens the dialog and replays it. */
+const SESSIONS_INITIAL = readSessionsParam(SEARCH);
+
 /** plan.md §27.5 L2: `?detail=novice|expert`, else the `/settings` default, else the engine's own words. */
 const DETAIL_INITIAL: DetailLevel = readDetailParam(SEARCH) ?? readDefaultDetail() ?? 'standard';
 
@@ -158,6 +162,9 @@ const WorkspaceDialog = lazy(() =>
 );
 
 // plan.md §25.4 E4: the write-ahead log, crash and recovery, loaded when a visitor opens it.
+const SessionsDialog = lazy(() =>
+  import('../ui/SessionsDialog.tsx').then((m) => ({ default: m.SessionsDialog })),
+);
 const DurabilityDialog = lazy(() =>
   import('../ui/DurabilityDialog.tsx').then((m) => ({ default: m.DurabilityDialog })),
 );
@@ -179,6 +186,10 @@ export function PlaygroundPage() {
   const [schemaEditorOpen, setSchemaEditorOpen] = useState(false);
   const [workspacesOpen, setWorkspacesOpen] = useState(false);
   const [durabilityOpen, setDurabilityOpen] = useState(false);
+  // Two sessions (plan.md §29.5 N1): the script is the whole state, kept here so the link carries it and the dialog
+  // reopens where it was. Off until opened (rule 10).
+  const [sessionsOpen, setSessionsOpen] = useState(SESSIONS_INITIAL !== null && SESSIONS_INITIAL.script.length > 0);
+  const [sessions, setSessions] = useState<SessionsLink>(SESSIONS_INITIAL ?? NO_SESSIONS);
   const [editingData, setEditingData] = useState(false);
   // The tables whose rows differ from the preset's seed (plan.md §27.5 S2) — by an edit, a write statement or a link.
   // A link carries exactly these; a single-table preset only ever has its one table here.
@@ -212,9 +223,9 @@ export function PlaygroundPage() {
   const askToPredict = predictOn && !presenting;
 
   const options = useMemo(() => ({ ...DEFAULT_ENGINE_OPTIONS, policy }), [policy]);
-  // The write statements run here, as log steps (plan.md §25.4 E4). Kept as plain data; the machine runs only when
-  // the Durability dialog is opened.
-  const [durable, setDurable] = useState<DurableLog>(() => openLog(START.db, DEFAULT_ENGINE_OPTIONS.rowsPerPage));
+  // The write-ahead log on the engine's own pool (plan.md §28.5 I2): null while it is off, which it is until the
+  // Durability dialog turns it on. While it is on and holds this database, every write runs through it.
+  const [durability, setDurability] = useState<Durability | null>(null);
   const tableName = DATASETS[datasetId].table;
   const table = db.tables[tableName];
   // Which table **Edit data** opens (plan.md §27.5 S2): the main one, unless a multi-table preset's picker says another.
@@ -368,7 +379,11 @@ export function PlaygroundPage() {
   // `present` is a view flag, not part of the shared moment — appended after
   // `encodeShareState` so a copied link still opens the presenter.
   // `detail` (plan.md §27.5 L2) is one too: how the moment is told, not which moment it is.
-  useAddressBarQuery([shareQuery, presenting ? 'present=1' : '', detail === 'standard' ? '' : `detail=${detail}`].filter(Boolean).join('&'));
+  useAddressBarQuery(
+    [shareQuery, sessionsQuery(sessions), presenting ? 'present=1' : '', detail === 'standard' ? '' : `detail=${detail}`]
+      .filter(Boolean)
+      .join('&'),
+  );
 
   // plan.md §25.4 A3 — everything a "confusing step" report needs, from state
   // the page already holds. Read at render, not from `location`, which trails
@@ -397,10 +412,14 @@ export function PlaygroundPage() {
     }
   }
 
+  const [traceMsg, setTraceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
   const run = useCallback(
     (database: Database = db) => {
-      const next = ran(sql, runQuery(sql, database, options));
+      const logOn = durability && durability.kit.inSync(durability.log, database) ? { engineLog: { log: durability.log, kit: durability.kit } } : {};
+      const next = ran(sql, runQuery(sql, database, options, logOn));
       setResult(next);
+      setTraceMsg(null); // a session step's line no longer describes what is shown
       if (next.error) {
         setTraceDiff({ sql, diff: null });
       } else {
@@ -424,10 +443,22 @@ export function PlaygroundPage() {
             tables: { ...database.tables, [next.write.table]: { ...target, rows: next.write.rows } },
           });
           markEdited(next.write.table);
-          const write = next.write;
-          setDurable((log) =>
-            recordWrite(log, database, sql, { table: write.table, kind: write.kind, rows: write.rows }),
-          );
+          const leftLog = next.engineLog;
+          if (leftLog) setDurability((d) => (d ? { ...d, log: leftLog } : d));
+        }
+      }
+
+      // BEGIN, COMMIT and ROLLBACK (plan.md §28.5 I3) change the log, and a ROLLBACK the rows: it gives back what the
+      // transaction changed, so the Playground holds what the log now holds.
+      if (next.transaction) {
+        const leftLog = next.engineLog;
+        if (leftLog) setDurability((d) => (d ? { ...d, log: leftLog } : d));
+        const restored = next.transaction.database;
+        if (restored) {
+          setDb(restored);
+          for (const [name, t] of Object.entries(restored.tables)) {
+            if (JSON.stringify(t.rows) !== JSON.stringify(database.tables[name]?.rows)) markEdited(name);
+          }
         }
       }
 
@@ -442,8 +473,20 @@ export function PlaygroundPage() {
           });
         }
       }
+
+      // CREATE STATISTICS (plan.md §28.5 Q1) the same way: the definition joins the table, for the next query and the
+      // next ANALYZE to read.
+      if (next.statistics) {
+        const { table, definition } = next.statistics;
+        const target = database.tables[table];
+        if (target) {
+          setDb({
+            tables: { ...database.tables, [table]: { ...target, statistics: [...(target.statistics ?? []), definition] } },
+          });
+        }
+      }
     },
-    [sql, db, options, playback, predictOn],
+    [sql, db, options, playback, predictOn, durability],
   );
 
   function applyRows(rows: Row[]) {
@@ -549,7 +592,6 @@ export function PlaygroundPage() {
   // download>`, the DownloadPngButton pattern — no `blob:` lifecycle, and the
   // deployed CSP has no `navigate-to`, so a download link is unrestricted.
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [traceMsg, setTraceMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   function downloadTrace() {
     const json = serializeTraceFile({
@@ -719,7 +761,11 @@ export function PlaygroundPage() {
               </>
             )}
             <button type="button" onClick={() => { setDurabilityOpen(true); }} className={btnSecondary}>
-              Durability{durable.statements.length > 0 ? ` (${String(durable.statements.length)})` : ''}
+              Durability{durability && durability.log.statements.length > 0 ? ` (${String(durability.log.statements.length)})` : ''}
+              {durability?.log.session && <span className="ml-1 font-mono text-ink-dim">· {durability.log.session} open</span>}
+            </button>
+            <button type="button" onClick={() => { setSessionsOpen(true); }} className={btnSecondary}>
+              Two sessions{sessions.script.length > 0 ? ` (${String(sessions.script.length)})` : ''}
             </button>
             <label className="ml-auto flex items-center gap-2 text-label text-ink-dim">
               Eviction
@@ -974,16 +1020,16 @@ export function PlaygroundPage() {
         <Suspense fallback={null}>
           <DurabilityDialog
             db={db}
-            log={durable}
-            onAppend={(step) => { setDurable((log) => appendStep(log, step)); }}
-            onRestart={() => { setDurable(openLog(db, options.rowsPerPage)); }}
-            onUse={(recovered, heap) => {
+            options={options}
+            durability={durability}
+            onChange={(next, recovered) => {
+              setDurability(next);
+              if (!recovered) return;
+              // What the log holds is what the Playground holds: a rollback, a crash or a recovery changes the rows.
               setDb(recovered);
-              // Recovery rewrites whichever tables the log touched; carrying every one in the link is the safe reading.
+              // It may rewrite whichever tables the log touched; carrying every one in the link is the safe reading.
               setEditedTables(new Set(Object.keys(recovered.tables)));
-              setDurable((log) => carryOn(log, recovered, heap));
-              setDurabilityOpen(false);
-              // A read can show the recovered rows at once; a write must not be run a second time.
+              // A read can show the rows at once; a write must not be run a second time.
               const again = ran(sql, runQuery(sql, recovered, options));
               if (!again.write) {
                 setResult(again);
@@ -993,6 +1039,29 @@ export function PlaygroundPage() {
               }
             }}
             onClose={() => { setDurabilityOpen(false); }}
+          />
+        </Suspense>
+      )}
+
+      {sessionsOpen && (
+        <Suspense fallback={null}>
+          <SessionsDialog
+            db={db}
+            options={options}
+            link={sessions}
+            onChange={setSessions}
+            onShowRun={(runSql, run, who) => {
+              // One step's run, in the Playground's own stages. Its rows are the session's, not the Playground's,
+              // and the editor keeps its own query — so say whose run this is.
+              const shown = ran(runSql, run);
+              setTraceMsg({ kind: 'ok', text: `Showing ${who}: ${runSql}. The editor’s query is unchanged; Run shows it again.` });
+              setResult(shown);
+              setPinnedStage(null);
+              setAnswers({});
+              playback.land(landingStep(shown, predictOn));
+              setSessionsOpen(false);
+            }}
+            onClose={() => { setSessionsOpen(false); }}
           />
         </Suspense>
       )}

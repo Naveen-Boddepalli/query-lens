@@ -184,13 +184,15 @@ describe('IN (subquery) — execution', () => {
     expect(whereStep?.label).toMatch(/already ran once, before this plan was built, finding 1 distinct value/);
   });
 
-  it('is uncorrelated: the subquery cannot read anything from the outer query at all', () => {
-    // `posts` is a real table in this database, but the *subquery's* own scope only ever knows its own FROM table
-    // (`authors`) — a qualified reference to the outer query's table is rejected the same "single table" way any
-    // reference to an unrelated table already would be.
-    const result = parseStatement('SELECT * FROM posts WHERE authorId IN (SELECT id FROM authors WHERE posts.id = 1)');
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.message).toMatch(/does not need a table name|no table called/);
+  it('reads the outer query only where a correlated IN can run (plan.md §29.5 V1), and is otherwise uncorrelated', () => {
+    // Naming the outer query's table makes it correlated: a SELECT's WHERE rewrites it into an EXISTS (correlatedIn.ts).
+    const select = parseStatement('SELECT * FROM posts WHERE authorId IN (SELECT id FROM authors WHERE posts.id = 1)');
+    expect(select.ok).toBe(true);
+    if (select.ok && select.ast.kind === 'select' && select.ast.where?.kind === 'in') expect(select.ast.where.subquery?.correlated).toBe(true);
+    // A DELETE runs its IN once, first — so there it may still name only its own table.
+    const del = parseStatement('DELETE FROM posts WHERE authorId IN (SELECT id FROM authors WHERE posts.id = 1)');
+    expect(del.ok).toBe(false);
+    if (!del.ok) expect(del.error.message).toMatch(/not supported in a DELETE/);
   });
 });
 
