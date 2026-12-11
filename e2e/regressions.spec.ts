@@ -573,11 +573,14 @@ test('the navbar stays reachable at the footer and upward wheel scrolls off the 
     }
   }
 
-  // On /tools/buffer-pool, the sticky Inspector rail clears the sticky TopNav.
-  await page.goto('/tools/buffer-pool');
-  await page.evaluate(() => { window.scrollTo({ top: 400, behavior: 'instant' }); });
+  // On /tools/partitioning, the Inspector rail sticks cleanly below TopNav while the stage scrolls.
+  await page.goto('/tools/partitioning');
+  const rail = page.getByRole('complementary', { name: 'Settings' });
+  await expect(rail).toBeVisible();
+  expect(await rail.evaluate((el) => getComputedStyle(el).position)).toBe('sticky');
+  await page.evaluate(() => { window.scrollTo({ top: 450, behavior: 'instant' }); });
   const navBox = await page.getByRole('banner').boundingBox();
-  const railBox = await page.getByRole('complementary', { name: 'Settings' }).boundingBox();
+  const railBox = await rail.boundingBox();
   expect(navBox).not.toBeNull();
   expect(railBox).not.toBeNull();
   expect(railBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height - 1);
