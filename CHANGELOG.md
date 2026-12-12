@@ -11,6 +11,11 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Free-space maps** (plan.md §29.5 K3). Durability shows where the next insert will go. Logged inserts reuse
+  slots released by committed deletes and rolled-back inserts. Checkpoints save the map pages, and recovery
+  replays later changes. Row-lock schedules follow the same slot order. On Versions, inserts and updates can
+  reuse slots once `VACUUM` removes the old versions.
+
 - **Indexes that last** (plan.md §29.5 K1). With the log on, a table's B+Trees are built from its heap on its first
   logged write and then kept with the log, changed only by the writes themselves: an `INSERT` goes into the kept tree
   and splits a real leaf, and the split is still there for the next statement; a `DELETE` takes its entry out with the

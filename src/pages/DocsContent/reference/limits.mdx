@@ -553,6 +553,7 @@ index entries of the rows it touches.
   pool. A `UNIQUE` check reads each entry's version too, and waits for a writer still adding the same key. Writers
   take row locks; first committer wins at `REPEATABLE READ`, and `SERIALIZABLE` adds the commit-time read check.
   `ROLLBACK` undoes nothing, and `VACUUM` (all tables, or `VACUUM t`) takes away what no open snapshot can see. The
+  free-space map offers those slots to the next insert or update, starting with the lowest slot. The
   dialog lists every version a write has touched, with its page, slot, `xmin`, `xmax` and state, and counts the
   dead. Its oracle is the schedules page's own versions: on the same script both make the same steps wait, resume
   and die, every read returns the same rows, and the tables end the same — on every two-transaction Hermitage
@@ -707,8 +708,7 @@ index entries of the rows it touches.
   real thing, and replace it where they are on. An upgrade from S to X is granted to a sole holder ahead of anyone
   queued for X, where InnoDB queues it and may call the pair a deadlock.
 - **Not yet, on *Versions*:** the versions keep no log — they run beside the engine's write-ahead log, not on it,
-  so there is nothing to recover; a slot `VACUUM` empties stays empty, with no free-space map to hand it to the next
-  insert; there is no visibility map, so a versioned table is never read by an index-only scan; and a clustered
+  so there is nothing to recover; there is no visibility map, so a versioned table is never read by an index-only scan; and a clustered
   table is read as loaded, a write to it refused.
 - A statement outside `BEGIN … COMMIT` is its own transaction. A statement that fails changes nothing and
   leaves the transaction open, as MySQL does; PostgreSQL would instead refuse everything until
@@ -811,8 +811,12 @@ index entries of the rows it touches.
   hold the same table after every step) and on the four-page model of `/tools/wal`, which must keep the same log.
 - **A row keeps its slot for as long as the log runs.** A row is a cell of its page, named by its slot (its *rid*); a
   delete empties the slot rather than sliding the later rows down, so a change touches one cell of one page, as in a
-  slotted page. An insert takes the next slot, and a full last page means a new page, so a table grows as far as it
-  needs to: there is no cap on rows inserted or changed.
+  slotted page. The **free-space map** in Durability shows which slot the next insert will take. A delete releases
+  its slot at commit so a rollback can still restore the row. Rolling back an insert releases its slot too.
+  An insert takes the first free slot on the first page with room. Only a full heap needs a new page.
+- **Map pages survive a crash.** Each table has a metadata page saved at checkpoint, outside the buffer pool.
+  Each heap log record also tells recovery whether its slot became empty or occupied. Recovery replays those
+  changes and the corresponding undo records before the map becomes available again.
 - **A checkpoint truncates the log.** After its end record, the log is cut before the oldest record a restart could
   need — the oldest of the checkpoint's begin record, the oldest recLSN in the dirty page table, and the first record of
   each running transaction — and the dialog says how many records went. The model on `/tools/wal` keeps its whole log.

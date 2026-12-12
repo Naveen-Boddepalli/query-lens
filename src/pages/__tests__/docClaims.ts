@@ -138,10 +138,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Storage: heap files and pages',
-    text: 'Variable-length overflow, free-space maps',
+    text: 'Variable-length overflow',
     claims: [
       { phrase: 'Variable-length overflow', probes: [absent(/\b(overflowPage|OverflowPage|toast)\b/)] },
-      { phrase: 'free-space maps', probes: [absent(/\b(freeSpaceMap|FreeSpaceMap|fsm)\b/)] },
     ],
   },
   {
@@ -359,10 +358,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'limits: not yet',
-    text: "- **Not yet, on *Versions*:** the versions keep no log — they run beside the engine's write-ahead log, not on it, so there is nothing to recover; a slot `VACUUM` empties stays empty, with no free-space map to hand it to the next insert; there is no visibility map, so a versioned table is never read by an index-only scan; and a clustered table is read as loaded, a write to it refused.",
+    text: "- **Not yet, on *Versions*:** the versions keep no log — they run beside the engine's write-ahead log, not on it, so there is nothing to recover; there is no visibility map, so a versioned table is never read by an index-only scan; and a clustered table is read as loaded, a write to it refused.",
     claims: [
       { phrase: 'the versions keep no log', probes: [holds(() => !/\b(engineLog|EngineLog|StatementLog)\b/.test(sourceOf('engine/sessionVersions.ts')))] },
-      { phrase: 'no free-space map', probes: [absent(/\b(freeSpaceMap|FreeSpaceMap|fsmPage)\b/)] },
       { phrase: 'there is no visibility map', probes: [absent(/\b(visibilityMap|VisibilityMap|allVisible)\b/)] },
       { phrase: 'a write to it refused', probes: [holds(() => /clustered table/.test(sourceOf('engine/sessionVersions.ts')))] },
     ],
