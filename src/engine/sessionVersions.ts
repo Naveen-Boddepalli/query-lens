@@ -336,7 +336,7 @@ export function runVersionedSessions(
       notes.push(
         removed === 0
           ? 'VACUUM found no dead version: every old version is one an open snapshot may still need.'
-          : `VACUUM removes ${said.join(' and ')}. Their slots are empty now, and their index entries go with them; a scan no longer reads them. An old version an open snapshot may still need is kept.`,
+          : `VACUUM removes ${said.join(' and ')}. Their index entries go too. The free-space map lets the next insert or update reuse their slots. An old version an open snapshot may still need is kept.`,
       );
       record(step, phase, { notes });
       return 'done';

@@ -105,6 +105,24 @@ describe('two sessions on versions (plan.md §29.5 N2)', () => {
     expect(r.heap!.filter((v) => v.state !== 'live')).toEqual([]);
   });
 
+  it('reuses vacuumed slots in order without overwriting a snapshot’s version', () => {
+    const r = expectAgree([
+      A('DELETE FROM customers WHERE id = 2'),
+      B('BEGIN'),
+      B('SELECT id FROM customers WHERE id = 1'),
+      A('DELETE FROM customers WHERE id = 1'),
+      A('VACUUM customers'),
+      A("INSERT INTO customers (id, name, city) VALUES (50, 'new', 'Paris')"),
+      B('SELECT id FROM customers WHERE id = 1'),
+      B('COMMIT'),
+      A('VACUUM customers'),
+      A("UPDATE customers SET city = 'Rome' WHERE id = 3"),
+    ], 'repeatable-read', shop);
+    expect(r.records[6]!.run!.rows).toEqual([{ id: 1 }]);
+    expect(r.heap!.find((v) => v.slot === 1)?.row.id).toBe(50);
+    expect(r.heap!.find((v) => v.slot === 0)?.row).toMatchObject({ id: 3, city: 'Rome' });
+  });
+
   it('first committer wins: a write to a row committed since the snapshot is rolled back', () => {
     const r = expectAgree([
       A('BEGIN'),

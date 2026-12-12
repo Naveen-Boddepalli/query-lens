@@ -8,6 +8,7 @@
  * place, so what the statement does next — a later row's `UNIQUE` check — reads what it has already done.
  */
 
+import type { FreeSpaceMap } from '../storage/freeSpaceMap.ts';
 import type { Heap, Page } from '../storage/page.ts';
 import { txnName } from '../mvcc.ts';
 import type { RowPointer } from '../index/index.ts';
@@ -19,6 +20,8 @@ export class VersionWriter {
   readonly xid: number;
   /** The logical rows this statement replaces or deletes: a `UNIQUE` check does not count their old versions. */
   readonly replacing = new Set<number>();
+  private readonly free: FreeSpaceMap;
+  private nextFree = 0;
   private nextSlot: number;
   private nextRow: number;
   private readonly heap: Heap;
@@ -27,7 +30,11 @@ export class VersionWriter {
     this.heap = heap;
     this.xid = snapshot.xid;
     this.rowsPerPage = rowsPerPage;
-    this.nextSlot = Math.max(0, ...heap.pages.flatMap((p) => (p.rids ?? []).map((r) => r + 1)));
+    // VACUUM removes only versions no snapshot needs. A dead version still on a page
+    // occupies its slot, even if this writer cannot see it.
+    const used = new Set(heap.pages.flatMap((p) => p.rids ?? []));
+    this.nextSlot = heap.pages.length * rowsPerPage;
+    this.free = Array.from({ length: this.nextSlot }, (_, i) => i).filter((i) => !used.has(i));
     this.nextRow = nextRow;
   }
 
@@ -56,8 +63,7 @@ export class VersionWriter {
    * absent, it is a new row. Returns where it went.
    */
   place(ctx: ExecContext, image: Row, row?: number): { pointer: RowPointer; slot: number; isNewPage: boolean; header: TupleHeader } {
-    const slot = this.nextSlot;
-    this.nextSlot += 1;
+    const slot = this.free[this.nextFree++] ?? this.nextSlot++;
     const index = Math.floor(slot / this.rowsPerPage);
     let isNewPage = false;
     while (index >= this.heap.pages.length) {
