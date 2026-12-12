@@ -340,7 +340,7 @@ function withRows(db: Database, table: string, rows: Row[]): Database {
 function undo(
   db: Database,
   entries: readonly Logged[],
-  ridOf: (row: Row) => number,
+  slotOf: (row: Row) => number,
 ): { db: Database; notes: string[]; restored: number } {
   let next = db;
   const notes: string[] = [];
@@ -357,9 +357,8 @@ function undo(
       }
       rows.splice(at, 1);
     } else if (entry.kind === 'delete') {
-      // Back where it was. Row ids are handed out in table order and inserts only append, so the row goes in front
-      // of the first row with a larger id; its old position alone is wrong once rows ahead of it have been removed.
-      const at = rows.findIndex((r) => ridOf(r) > entry.rid);
+      // An earlier slot may have been reused while this row was absent. Restore physical order.
+      const at = rows.findIndex((r) => slotOf(r) > slotOf(entry.row));
       rows.splice(at < 0 ? rows.length : at, 0, entry.row);
     } else {
       const at = rows.indexOf(entry.after);
@@ -537,12 +536,15 @@ export function runSchedule(
     return id;
   };
 
-  // Every row starts with an id in table order. Rows only ever leave or are appended, so id order stays table order.
+  // Row identity survives an update. A different row can later occupy the same physical slot.
+  const slots = new Map<number, number>();
+  const slotOf = (row: Row): number => slots.get(ridOf(row)) ?? ridOf(row);
   // A row also has a home page, the one it was made on: a slotted heap does not slide the rows behind a deleted one
   // forward, and a page lock has to follow the row, not whichever position a later delete pushes it into.
   const homePages = new Map<number, number>();
   for (const table of Object.values(db.tables)) {
     table.rows.forEach((row, at) => {
+      slots.set(ridOf(row), at);
       homePages.set(ridOf(row), Math.floor(at / options.rowsPerPage));
     });
   }
@@ -1220,7 +1222,7 @@ export function runSchedule(
       current = latest();
       return [`${session}'s transaction T${String(txn.number)} is rolled back: its versions are now invisible to everyone.`];
     }
-    const undone = undo(current, [...txn.log].sort((a, b) => b.step - a.step), ridOf);
+    const undone = undo(current, [...txn.log].sort((a, b) => b.step - a.step), slotOf);
     current = undone.db;
     transactions.delete(session);
     return [
@@ -1532,7 +1534,7 @@ export function runSchedule(
         // as dead tuples until a VACUUM.
         notes.push(...rollBackTransaction(session));
       } else {
-        const undone = undo(current, [...txn.log].sort((a, b) => b.step - a.step), ridOf);
+        const undone = undo(current, [...txn.log].sort((a, b) => b.step - a.step), slotOf);
         current = undone.db;
         const whole = undone.restored === txn.log.length;
         notes.push(
@@ -1836,13 +1838,26 @@ export function runSchedule(
         writtenRows.set(table, [...(writtenRows.get(table) ?? []), ...made]);
       }
 
-      // Carry each updated row's identity across to the row that replaced it, and number a new row at once, so that
-      // id order keeps meaning table order.
+      // Reconstruct available slots independently of the engine log. An open delete reserves its
+      // slot until commit, including a delete made by the inserting session itself.
+      const reuse = rowLevel && !mvcc && !timestamped && run.write.kind === 'insert';
+      const occupied = new Set<number>();
+      if (reuse) {
+        for (const row of before) occupied.add(slotOf(row));
+        for (const open of transactions.values()) {
+          for (const { entry } of open.log) {
+            if (entry.table === table && entry.kind === 'delete') occupied.add(slotOf(entry.row));
+          }
+        }
+      }
       for (const entry of entries) {
         if (entry.kind === 'update') rowIds.set(entry.after, ridOf(entry.before));
         else if (entry.kind === 'insert') {
-          ridOf(entry.row);
-          homePages.set(ridOf(entry.row), Math.floor(written.indexOf(entry.row) / options.rowsPerPage));
+          let slot = reuse ? 0 : written.indexOf(entry.row);
+          while (occupied.has(slot)) slot += 1;
+          occupied.add(slot);
+          if (reuse) slots.set(ridOf(entry.row), slot);
+          homePages.set(ridOf(entry.row), Math.floor(slot / options.rowsPerPage));
         }
       }
 
@@ -1967,7 +1982,7 @@ export function runSchedule(
         else openXids.add(xid);
         current = latest();
       } else {
-        current = withRows(current, table, written);
+        current = withRows(current, table, reuse ? [...written].sort((a, b) => slotOf(a) - slotOf(b)) : written);
       }
       // A row this statement just made is locked by it from the first moment, which no one else could have asked for.
       if (rowLevel && txn) {
@@ -2060,7 +2075,7 @@ export function runSchedule(
     // A read that would have returned something else without another session's uncommitted changes.
     const others = othersOpenLog(session);
     if (!mvcc && !run.write && !run.analyze && others.length > 0) {
-      const committedView = undo(current, [...others].sort((a, b) => b.step - a.step), ridOf).db;
+      const committedView = undo(current, [...others].sort((a, b) => b.step - a.step), slotOf).db;
       const clean = runQuery(sql, committedView, options);
       if (!clean.error && JSON.stringify(clean.rows) !== JSON.stringify(rows)) {
         const against = [...new Set(others.map((l) => l.session))];
@@ -2078,7 +2093,7 @@ export function runSchedule(
     // The same for a write: its WHERE (or the values it computes) was answered from another session's uncommitted
     // change, so it changed what it would not have changed — or wrote what it would not have written — without it.
     if (!mvcc && run.write && others.length > 0) {
-      const committedView = undo(view, [...others].sort((a, b) => b.step - a.step), ridOf).db;
+      const committedView = undo(view, [...others].sort((a, b) => b.step - a.step), slotOf).db;
       const clean = runQuery(sql, committedView, options);
       if (!clean.error && clean.write && JSON.stringify(clean.rows) !== JSON.stringify(run.rows)) {
         const against = [...new Set(others.map((l) => l.session))];
@@ -2181,7 +2196,7 @@ export function runSchedule(
   // What would survive a crash: the database with every still-open transaction undone.
   const stillOpen = [...transactions.keys()];
   const allOpen = [...transactions.values()].flatMap((t) => t.log).sort((a, b) => b.step - a.step);
-  const committed = mvcc ? viewOf(template, store, committedXids, -1) : undo(current, allOpen, ridOf).db;
+  const committed = mvcc ? viewOf(template, store, committedXids, -1) : undo(current, allOpen, slotOf).db;
   const dead = mvcc ? deadVersions() : [];
 
   return {

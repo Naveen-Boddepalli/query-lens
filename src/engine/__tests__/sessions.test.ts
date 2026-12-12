@@ -46,6 +46,20 @@ function expectAgree(script: SessionStep[], isolation?: IsolationLevel, make: ()
 }
 
 describe('a second session waits on the first (plan.md §29.5 N1)', () => {
+  it('a reused first slot makes B wait before it can lock the second row', () => {
+    const r = expectAgree([
+      A('BEGIN'),
+      B('DELETE FROM customers WHERE id = 1'),
+      A("INSERT INTO customers (id, name, city) VALUES (50, 'n50', 'Paris')"),
+      B('DELETE FROM customers WHERE id = 2'),
+      A('DELETE FROM customers WHERE id = 2'),
+      A('COMMIT'),
+    ]);
+    expect(r.records.map((x) => x.phase)).toEqual(['ran', 'ran', 'ran', 'waiting', 'ran', 'ran', 'resumed']);
+    expect(r.deadlocks).toBe(0);
+    expect(r.database.tables.customers!.rows[0]!.id).toBe(50);
+  });
+
   it('B’s update of a row A changed waits, runs when A commits, and the schedule tool agrees', () => {
     const r = expectAgree([
       A('BEGIN'),
