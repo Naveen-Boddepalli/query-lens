@@ -268,6 +268,23 @@ export function DurabilityDialog({ db, options, durability, onChange, onClose }:
             </section>
           )}
 
+          {log && !log.crashed && (
+            <section aria-label="Free-space map" className="space-y-1 text-label">
+              <h3 className="text-body font-semibold">Free-space map</h3>
+              <p className="text-ink-dim">An insert takes the first available slot. A delete reserves its slot until commit.</p>
+              {Object.entries(log.freeSpace).map(([table, slots]) => {
+                const first = slots[0];
+                const page = first === undefined ? undefined : log.tables[table]!.pages[Math.floor(first / log.rowsPerPage)];
+                return (
+                  <p key={table}>
+                    <code>{table}</code> · {slots.length} free {slots.length === 1 ? 'slot' : 'slots'} ·{' '}
+                    {first === undefined ? 'next insert grows the heap' : `next insert takes slot ${String(first)} on page ${String(page)}`}
+                  </p>
+                );
+              })}
+            </section>
+          )}
+
           {log && (
             <section aria-label="Controls" className="flex flex-wrap items-end gap-3 rounded-xl border border-edge bg-surface-2 p-3">
               <label className="flex flex-col gap-1 text-label text-ink-dim">

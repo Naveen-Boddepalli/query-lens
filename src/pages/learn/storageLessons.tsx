@@ -369,6 +369,13 @@ export const STORAGE_STEPS: Record<string, LessonStep[]> = {
         </>
       ),
       link: to('pageRoomy', 'Select a tuple'),
+      tryThis: (
+        <>
+          In the Playground, turn on the log in Durability and run {code('DELETE FROM users WHERE id = 2')}.
+          Predict when slot 1 on page 0 becomes available. Check the free-space map before and after committing
+          the delete. While rollback could restore the row, that slot must stay reserved.
+        </>
+      ),
     },
     {
       heading: 'Shrink the page until the rows do not fit',

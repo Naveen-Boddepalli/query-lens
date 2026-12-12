@@ -158,3 +158,25 @@ test('with the log on, the second write runs on the B+Tree the first one left', 
   await page.getByLabel('Scrub to step').press('End');
   await expect(page.getByText(/Its B\+Tree is the one the log kept from the last write to .users./).first()).toBeVisible();
 });
+
+test('the free-space map releases a slot at commit and reuses it after recovery', async ({ page }) => {
+  await page.goto('/playground');
+  await logOn(page);
+  await run(page, 'DELETE FROM users WHERE id = 2');
+  const open = page.getByRole('button', { name: /^Durability/ });
+  await open.click();
+  const dialog = page.getByRole('dialog', { name: 'Durability' });
+  const map = dialog.getByRole('region', { name: 'Free-space map' });
+  await expect(map).toContainText('next insert grows the heap');
+  await dialog.getByRole('button', { name: 'Commit Q1' }).click();
+  await expect(map).toContainText('next insert takes slot 1 on page 0');
+  await dialog.getByRole('button', { name: 'Checkpoint', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Crash', exact: true }).click();
+  await expect(map).toBeHidden();
+  await dialog.getByRole('button', { name: 'Recover', exact: true }).click();
+  await expect(map).toContainText('next insert takes slot 1 on page 0');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await run(page, "INSERT INTO users VALUES (99, 'new', 'new@example.com', 40)");
+  await open.click();
+  await expect(map).toContainText('next insert grows the heap');
+});
