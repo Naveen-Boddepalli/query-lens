@@ -543,6 +543,8 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *  - 2026-12-10, plan.md §29.5 K1: a logged write asks the log for its kept B+Trees instead of building them, a few
  *    lines in `runQuery` (the trees themselves, `keptIndexes.ts`, load with the log's own files). /practice, which ran
  *    0.2 under its budget, went 0.2 over: 215 → 219, measured + 3, rounded up — above the release's 218, so 219 stands.
+ *  - 2026-12-12, plan.md §29.5 K3: the free-space map, checkpoint replay and slot display bring the opt-in
+ *    Durability dialog to 27.7 kB and Two sessions to just over 31 kB. Allow 29 and 32 respectively.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 207, note: 'the landing page' },
@@ -640,8 +642,8 @@ export const OPT_IN: readonly { key: string; kb: number; note: string; after?: s
   { key: 'src/ui/Footer.tsx', kb: 5, after: 'index.html', note: 'the footer and the docs navigation it maps — below the fold on every page, so fetched after the page itself, not with the shell (§25.4 H8)' },
   { key: 'src/ui/ParallelCompare.tsx', kb: 9, after: 'src/pages/ComparePage.tsx', note: 'Compare’s serial-against-parallel mode (plan.md §27.5 P3): the morsel model and its scaling table — fetched only when that mode is chosen' },
   { key: 'src/ui/narrationDetail.ts', kb: 7, after: 'src/pages/PlaygroundPage.tsx', note: 'the narration\'s novice and expert lines (plan.md §27.5 L2) and the event keys they are looked up by — fetched only when one of those levels is chosen' },
-  { key: 'src/ui/DurabilityDialog.tsx', kb: 27, after: 'src/pages/PlaygroundPage.tsx', note: 'the Durability dialog (§25.4 E4, §28.5 I2): the engine\'s write-ahead log, crash and recovery — fetched only when the Playground\'s Durability button is pressed' },
-  { key: 'src/ui/SessionsDialog.tsx', kb: 31, after: 'src/pages/PlaygroundPage.tsx', note: 'the Two sessions dialog (§29.5 N1): two SQL boxes, the engine\'s lock table and log through `runSessions`, the wait-for drawing — fetched only when the Playground\'s Two sessions button is pressed, or a link carries `ab`' },
+  { key: 'src/ui/DurabilityDialog.tsx', kb: 29, after: 'src/pages/PlaygroundPage.tsx', note: 'the Durability dialog (§25.4 E4, §28.5 I2): the engine\'s write-ahead log, crash and recovery — fetched only when the Playground\'s Durability button is pressed' },
+  { key: 'src/ui/SessionsDialog.tsx', kb: 32, after: 'src/pages/PlaygroundPage.tsx', note: 'the Two sessions dialog (§29.5 N1): two SQL boxes, the engine\'s lock table and log through `runSessions`, the wait-for drawing — fetched only when the Playground\'s Two sessions button is pressed, or a link carries `ab`' },
   { key: 'src/pages/challenges/ScriptChallengeView.tsx', kb: 39, after: 'src/pages/ChallengePage.tsx', note: 'a transaction or durability challenge: the schedule runner, the protocol comparison and the log machine — fetched only when one of those challenges is opened' },
   { key: 'src/pages/challenges/SettingsChallengeView.tsx', kb: 8, after: 'src/pages/ChallengePage.tsx', note: 'a storage, execution or isolation challenge: the form and the runner — no driver; each tool\'s own checks are the rows below, fetched when one of its challenges is opened' },
   ...SETTINGS_TOOL_CHECKS.map(([tool, kb, what]) => ({
