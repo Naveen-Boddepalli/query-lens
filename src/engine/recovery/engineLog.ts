@@ -17,8 +17,8 @@
  * (plan.md §29.5 K3) for the first page with room and takes its first free slot; only a map with nothing free means a
  * new page, so a table grows only as far as it needs to. A slot a delete emptied joins the map when the delete
  * commits — until then its undo may need it back — and one an insert took rejoins it when the insert is rolled back.
- * The map is kept with the log between statements but not logged, as PostgreSQL's is not: a crash loses it, and
- * recovery builds it again from the heap it recovered, where every empty slot is free.
+ * Each heap update or compensation record also describes the slot's occupancy. A checkpoint saves a map
+ * page per table. A restart replays later records against those pages before accepting another insert.
  *
  * Index pages are not logged. The engine keeps the trees across writes and rebuilds them after a crash. The heap is
  * the whole durable state; the index pages a statement read leave the pool when it ends.
@@ -97,9 +97,11 @@ export interface EngineLog {
   indexes?: KeptIndexes;
   /**
    * Each table's free-space map (plan.md §29.5 K3): the empty slots of its pages that no running transaction holds, which
-   * an insert takes before growing the heap. Kept between statements, not logged: recovery builds it again.
+   * an insert takes before growing the heap. Only available while the engine is up.
    */
   freeSpace: Record<string, FreeSpaceMap>;
+  /** Durable metadata pages. Occupancy includes uncommitted changes, like the heap during redo. */
+  mapPages: Record<string, { pageLSN: number; capacity: number; free: FreeSpaceMap }>;
   disk: Record<PageId, PageImage>;
   resident: Record<PageId, ResidentPage>;
   /** The pool's frames between statements: only heap pages stay. */

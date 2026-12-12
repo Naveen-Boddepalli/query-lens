@@ -113,7 +113,17 @@ class Session {
     expect(this.log.crashed).toBe(m.crashed);
     expect(this.log.masterLSN).toBe(m.masterLSN);
     expect(this.log.txns.map(({ firstLSN: _f, ...t }) => t)).toEqual(m.txns);
-    expect(memoryCells(this.log)).toEqual(databaseCells(m));
+    const cells = databaseCells(m);
+    expect(memoryCells(this.log)).toEqual(cells);
+    if (!m.crashed) {
+      for (const [name, table] of Object.entries(this.log.tables)) {
+        const slots = Array.from({ length: table.pages.length * this.log.rowsPerPage }, (_, rid) => rid);
+        expect(this.log.freeSpace[name]).toEqual(slots.filter((rid) => {
+          const key = `${name}#${String(rid)}`;
+          return cells[key] === null && this.log.owners[key] === undefined;
+        }));
+      }
+    }
     expect(this.log.committed).toEqual(committedCells(m, this.initial));
     const report = [...model.steps].reverse().find((s) => s.recovery)?.recovery;
     if (this.lastOp?.recovery) expect(this.lastOp.recovery).toEqual(report);
@@ -264,6 +274,26 @@ describe('the engine logs (plan.md §28.5 I2)', () => {
     s.run(insert);
     expect(s.log.tables.users!.pages).toHaveLength(3);
     expect(s.db.tables.users!.rows[1]).toMatchObject({ id: 99 });
+    s.agreesExactly();
+  });
+
+  it('replays map pages across a checkpoint, log truncation and a second crash during undo', () => {
+    const s = new Session(users(), 8);
+    s.run('DELETE FROM users WHERE id = 2');
+    s.op({ op: 'commit', txn: 'Q1' });
+    s.op({ op: 'write-page', page: 0 });
+    s.run('DELETE FROM users WHERE id = 7');
+    s.op({ op: 'checkpoint' });
+    expect(s.log.logStart).toBeGreaterThan(1);
+    expect(s.log.mapPages.users).toEqual({ pageLSN: s.log.flushedLSN, capacity: 12, free: [1, 6] });
+    expect(s.log.freeSpace.users).toEqual([1]);
+    s.run("INSERT INTO users VALUES (99, 'new', 'new@example.com', 40)");
+    s.op({ op: 'flush-log' });
+    s.op({ op: 'crash' });
+    expect(s.op({ op: 'recover', crashAfter: 1 }).recovery?.interrupted).toBe(true);
+    s.op({ op: 'recover' });
+    expect(s.log.freeSpace.users).toEqual([1]);
+    expect(s.log.mapPages.users!.free).toEqual([1]);
     s.agreesExactly();
   });
 

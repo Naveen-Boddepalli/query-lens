@@ -94,6 +94,9 @@ export function openEngineLog(db: Database, options: Pick<EngineOptions, 'rowsPe
     tables,
     nextPageId: next,
     freeSpace,
+    mapPages: Object.fromEntries(Object.entries(tables).map(([name, t]) => [
+      name, { pageLSN: 0, capacity: t.pages.length * per, free: freeSpace[name]! },
+    ])),
     disk,
     resident: {},
     pool: emptyPool(options.bufferFrames),
@@ -545,13 +548,15 @@ export function applyLogOp(log: EngineLog, op: LogOp, options: EngineOptions): L
         .sort((a, b) => a.page - b.page);
       const txns = s.txns.filter((t) => t.status === 'active' && t.lastLSN !== null).map((t) => ({ txn: t.txn, lastLSN: t.lastLSN! }));
       notes.push(
-        `Checkpoint begins at LSN ${String(begin.lsn)}. The dirty page table (${String(dirtyPages.length)} ${dirtyPages.length === 1 ? 'page' : 'pages'}) and the transaction table (${String(txns.length)} active) are copied as they are now. No page is written and nobody waits — which is what makes it fuzzy.`,
+        `Checkpoint begins at LSN ${String(begin.lsn)}. The dirty page table (${String(dirtyPages.length)} ${dirtyPages.length === 1 ? 'page' : 'pages'}) and the transaction table (${String(txns.length)} active) are copied as they are now. No heap page is written and nobody waits — which is what makes it fuzzy.`,
       );
       const end = run.appendSystem({ type: 'end-checkpoint', beginLSN: begin.lsn, dirtyPages, txns });
       run.flush(end.lsn, 'checkpoint');
+      // Force the WAL before publishing map pages, and publish them before truncating their history.
+      s.mapPages = replayMapPages(s);
       s.masterLSN = begin.lsn;
       notes.push(
-        `The checkpoint ends at LSN ${String(end.lsn)} with the tables it copied at LSN ${String(begin.lsn)}, and the log is forced through it. The master record now points at LSN ${String(begin.lsn)}: that is where a restart will begin.`,
+        `The checkpoint ends at LSN ${String(end.lsn)} with the tables it copied at LSN ${String(begin.lsn)}, and the log is forced through it. The free-space map pages are saved through that LSN. The master record now points at LSN ${String(begin.lsn)}: that is where a restart will begin.`,
       );
       // Truncation: a restart reads from the checkpoint, redoes from the oldest recLSN, and undoes each running
       // transaction back to its first record. Nothing older can be needed again.
@@ -578,12 +583,12 @@ export function applyLogOp(log: EngineLog, op: LogOp, options: EngineOptions): L
       // Index pages are not logged (plan.md §29.5 K1), so nothing says which of their changes reached the disk.
       const hadTrees = s.indexes !== undefined;
       delete s.indexes;
-      // Nor is the free-space map (plan.md §29.5 K3): recovery builds it again from the heap it recovers.
+      // Discard the working maps. The checkpoint copies survive.
       s.freeSpace = {};
       // What the Playground holds now is what the disk holds: the pool's copies went with the machine.
       s.expected = diskDatabase(s);
       notes.push(
-        `The machine stops. Gone: ${String(lost.frames)} ${lost.frames === 1 ? 'page' : 'pages'} in the pool (${String(lost.dirty)} dirty), ${String(lost.records)} unflushed log ${lost.records === 1 ? 'record' : 'records'}, and ${String(lost.txns)} running ${lost.txns === 1 ? 'transaction' : 'transactions'}. Kept: the disk, the durable log (through LSN ${String(s.flushedLSN)}) and the master record. The free-space map goes: it is not logged, and recovery builds it again.${hadTrees ? ' The kept B+Trees go too: their pages are not logged, so no record says which of their changes reached the disk, and the next write builds them again from the recovered heap.' : ''}`,
+        `The machine stops. Gone: ${String(lost.frames)} ${lost.frames === 1 ? 'page' : 'pages'} in the pool (${String(lost.dirty)} dirty), ${String(lost.records)} unflushed log ${lost.records === 1 ? 'record' : 'records'}, and ${String(lost.txns)} running ${lost.txns === 1 ? 'transaction' : 'transactions'}. Kept: the disk, the durable log (through LSN ${String(s.flushedLSN)}) and the master record. The saved free-space map pages survive with the log.${hadTrees ? ' The kept B+Trees go too: their pages are not logged, so no record says which of their changes reached the disk, and the next write builds them again from the recovered heap.' : ''}`,
       );
       break;
     }
@@ -623,17 +628,34 @@ function freeEmptied(log: EngineLog, keys: Iterable<string>, why: string): strin
   return `The free-space map takes ${freed.length > 3 ? `${String(freed.length)} slots` : freed.join(' and ')} back, free for the next insert: ${why}.`;
 }
 
-/** Every table's free-space map built from what memory holds: every empty slot of its pages. After a recovery, no one holds one. */
-function rebuildFreeSpace(log: EngineLog): void {
-  const freeSpace: EngineLog['freeSpace'] = {};
-  for (const [name, t] of Object.entries(log.tables)) {
-    const free: number[] = [];
-    t.pages.forEach((page, i) => {
-      for (let rid = i * log.rowsPerPage; rid < (i + 1) * log.rowsPerPage; rid += 1) if (cellNow(log, page, cellKey(name, rid)) === null) free.push(rid);
-    });
-    freeSpace[name] = free;
+/**
+ * Each update and compensation record doubles as a map delta: a null after-image frees the slot.
+ * Replay independently of heap pageLSNs, since a heap page may already be on disk. Newly allocated
+ * heap pages start empty even when the insert that grew them never reached the durable log.
+ * A checkpoint can include an open delete. Its slot stays reserved in the working map until commit,
+ * and recovery applies all losers' compensation records before exposing the saved map to writers.
+ */
+function replayMapPages(log: EngineLog): EngineLog['mapPages'] {
+  const free = new Map<string, Set<number>>();
+  for (const [name, page] of Object.entries(log.mapPages)) {
+    const slots = new Set(page.free);
+    const capacity = log.tables[name]!.pages.length * log.rowsPerPage;
+    for (let rid = page.capacity; rid < capacity; rid += 1) slots.add(rid);
+    free.set(name, slots);
   }
-  log.freeSpace = freeSpace;
+  for (const record of log.log) {
+    if (record.type !== 'update' && record.type !== 'clr') continue;
+    const { table, rid } = parseCellKey(record.key);
+    if (record.lsn <= log.mapPages[table]!.pageLSN) continue;
+    const slots = free.get(table)!;
+    if (record.after === null) slots.add(rid);
+    else slots.delete(rid);
+  }
+  return Object.fromEntries([...free].map(([name, slots]) => [name, {
+    pageLSN: log.flushedLSN,
+    capacity: log.tables[name]!.pages.length * log.rowsPerPage,
+    free: [...slots].sort((a, b) => a - b),
+  }]));
 }
 
 /** After cells changed outside a statement, each touched table's live slots follow what memory now holds. */
@@ -802,10 +824,11 @@ function restart(run: Operation, crashAfter: number | undefined): RecoveryReport
   // Every table's slots follow the recovered cells: a loser's insert is gone, its delete back.
   reslot(s, Object.keys(s.committed));
   // No transaction survives a restart, so every empty slot is free: the free-space map is built again from the heap.
-  rebuildFreeSpace(s);
+  s.mapPages = replayMapPages(s);
+  s.freeSpace = Object.fromEntries(Object.entries(s.mapPages).map(([name, page]) => [name, page.free]));
   const free = Object.values(s.freeSpace).reduce((n, m) => n + m.length, 0);
   notes.push(
-    `Recovery is complete: ${String(report.redo.filter((x) => x.action === 'redo').length)} changes redone, ${String(report.undo.filter((x) => x.action === 'undo').length)} undone. The pages it touched are dirty in the pool and will be written in the ordinary way. The free-space map is built again from the recovered heap: every empty slot is free, ${String(free)} in all, since no transaction survived to hold one.`,
+    `Recovery is complete: ${String(report.redo.filter((x) => x.action === 'redo').length)} changes redone, ${String(report.undo.filter((x) => x.action === 'undo').length)} undone. The pages it touched are dirty in the pool and will be written in the ordinary way. The log brings the free-space map pages up to date: every empty slot is free, ${String(free)} in all, since no transaction survived to hold one.`,
   );
   return report;
 }
