@@ -121,6 +121,30 @@ export const SCRIPT_CHALLENGES: ScriptChallenge[] = [
     ),
   },
   {
+    id: 'reuse-the-slot',
+    title: 'Fill the middle slot',
+    brief: (
+      <>
+        Accounts 1, 2 and 3 occupy three consecutive slots. Delete account 2 and insert account 4 so the
+        committed heap reads 1, 4, 3 in slot order. Use exactly those two writes and finish every transaction.
+      </>
+    ),
+    hint: <>Try moving {code('COMMIT')}. At what point can the free-space map offer the middle slot to an insert?</>,
+    starter: [
+      'A: BEGIN',
+      'A: DELETE FROM accounts WHERE id = 2',
+      "A: INSERT INTO accounts VALUES (4, 'Devi', 100)",
+      'A: COMMIT',
+    ].join('\n'),
+    setup: { kind: 'schedule', locking: 'row', rows: 3, isolation: 'repeatable-read' },
+    misconception: (
+      <>
+        A deleted row disappears from a scan immediately, but rollback may still need its slot. Once the delete
+        commits, the first available slot wins. Use {code('ORDER BY')} when query results need a particular order.
+      </>
+    ),
+  },
+  {
     id: 'make-it-wait',
     title: 'Make a statement wait',
     brief: (

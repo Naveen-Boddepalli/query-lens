@@ -28,6 +28,12 @@ describe('script challenges', () => {
     }
   });
 
+  it('shows why the insert must wait for commit and rejects a key change in place', () => {
+    const c = challenge('reuse-the-slot');
+    expect(runScript(c, c.starter).facts).toContainEqual({ label: 'committed ids in slot order', value: '1, 3, 4' });
+    expect(passes(c.id, 'A: UPDATE accounts SET id = 4 WHERE id = 2')).toBe(false);
+  });
+
   it('look up by id', () => {
     for (const c of SCRIPT_CHALLENGES) expect(scriptChallengeById(c.id)).toBe(c);
     expect(scriptChallengeById('use-the-index')).toBeUndefined();
@@ -50,6 +56,12 @@ describe('script challenges', () => {
       'A: UPDATE accounts SET balance = 0 WHERE id = 1',
       'B: SELECT balance FROM accounts WHERE id = 1',
       'A: ROLLBACK',
+    ),
+    'reuse-the-slot': lines(
+      'A: BEGIN',
+      'A: DELETE FROM accounts WHERE id = 2',
+      'A: COMMIT',
+      "B: INSERT INTO accounts VALUES (4, 'Devi', 100)",
     ),
     'make-it-wait': lines(
       'A: BEGIN',

@@ -150,6 +150,11 @@ const SCHEDULE_CHECKS: Record<string, (c: ScheduleContext) => boolean> = {
     result.steps.some((s, at) =>
       s.anomalies.some((a) => a.kind === 'dirty-read' && a.against.some((other) => inside(result, at, other, 'rolled-back'))),
     ),
+  'reuse-the-slot': ({ result }) => {
+    const writes = result.steps.flatMap((step) => step.run?.write ? [step.run.write.kind] : []);
+    return result.open.length === 0 && result.stuck.length === 0 && !result.steps.some((s) => s.error) &&
+      writes.join(',') === 'delete,insert' && result.committed.tables.accounts!.rows.map((row) => row.id).join(',') === '1,4,3';
+  },
   // A statement was blocked, and later ran: no victim, nobody still waiting.
   'make-it-wait': ({ result }) =>
     result.steps.some((s) => s.phase === 'blocked') &&
@@ -417,6 +422,10 @@ export function runScript(challenge: ScriptChallenge, text: string): ScriptRun {
     problem: null,
     passed: check({ result, rows: setup.rows }),
     facts: [
+      ...(challenge.id === 'reuse-the-slot' ? [{
+        label: 'committed ids in slot order',
+        value: result.committed.tables.accounts!.rows.map((row) => row.id).join(', '),
+      }] : []),
       { label: 'statements that had to wait', value: String(result.steps.filter((s) => s.phase === 'blocked').length) },
       { label: 'rolled back by the engine', value: String(result.steps.filter((s) => s.phase === 'victim').length) },
       { label: 'deadlocks', value: String(result.deadlocks) },
