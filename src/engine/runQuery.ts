@@ -493,7 +493,9 @@ export function runQuery(
       throw e;
     }
     hooks.afterWrite?.(trees);
-    const { rows, versioned } = versionedRows([...table.rows, inserted]);
+    // A logged insert may take a slot the free-space map gave it before the last row (plan.md §29.5 K3): the table's
+    // rows are in slot order, as a scan reads them.
+    const { rows, versioned } = versionedRows(logged ? logged.inSlotOrder([...table.rows, inserted]) : [...table.rows, inserted]);
     const left = leave('insert', rows);
 
     emit(

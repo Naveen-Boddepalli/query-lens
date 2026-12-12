@@ -21,8 +21,8 @@ export interface InsertOutcome {
 }
 
 /** Where the new row lands: the last heap page, if it has room, or a fresh one. */
-function targetPage(ctx: ExecContext): { pageId: number; slot: number; isNewPage: boolean; rid?: number } {
-  // A logged heap keeps rows in fixed slots, so the row goes to the table's next slot (plan.md §28.5 I2).
+function targetPage(ctx: ExecContext): { pageId: number; slot: number; isNewPage: boolean; rid?: number; said?: string } {
+  // A logged heap keeps rows in fixed slots (plan.md §28.5 I2), and its free-space map says which one (§29.5 K3).
   if (ctx.log) return ctx.log.insertTarget();
   const lastPage = ctx.heap.pages[ctx.heap.pages.length - 1]!;
   const hasRoom = lastPage.rows.length < ctx.options.rowsPerPage;
@@ -82,13 +82,13 @@ export function executeInsert(row: Row, ctx: ExecContext): InsertOutcome {
     return { row };
   }
 
-  const { pageId, slot, isNewPage, rid } = targetPage(ctx);
+  const { pageId, slot, isNewPage, rid, said } = targetPage(ctx);
 
   ctx.locks.acquire(
     pageId,
     'exclusive',
     isNewPage
-      ? `Take an exclusive lock on page ${pageId} — a fresh page for the new row, since the last one is full.`
+      ? `Take an exclusive lock on page ${pageId} — a fresh page for the new row, since ${ctx.log ? 'no page has room' : 'the last one is full'}.`
       : `Take an exclusive lock on page ${pageId} — INSERT is about to add a row to it.`,
   );
 
@@ -103,9 +103,10 @@ export function executeInsert(row: Row, ctx: ExecContext): InsertOutcome {
 
   if (ctx.log) ctx.log.change(pageId, rid ?? slot, null, row);
   ctx.emit(
-    isNewPage
-      ? `Insert writes the new row onto a fresh page, ${pageId} — the last page was full.`
-      : `Insert writes the new row onto page ${pageId}, which had room for it.`,
+    said ??
+      (isNewPage
+        ? `Insert writes the new row onto a fresh page, ${pageId} — the last page was full.`
+        : `Insert writes the new row onto page ${pageId}, which had room for it.`),
     { stage: 'execute', op: 'Insert', rowsProduced: 1 },
   );
   ctx.locks.release(pageId, 'exclusive');

@@ -25,6 +25,7 @@ import type { Cell, CrashCell, CrashImage, FrameState, LogRecord, PageId, Recove
 import { LogMachine, StatementLog, cellKey, cellNow, inSync, isRefusal, loggedNote, parseCellKey, settingsRefusal } from './engineLog.ts';
 import type { EngineLog, EngineTxn, PageImage } from './engineLog.ts';
 import { undoIndexEntry } from './keptIndexes.ts';
+import { freeSlots } from '../storage/freeSpaceMap.ts';
 
 export type LogOp =
   | { op: 'commit'; txn: string }
@@ -65,6 +66,7 @@ export function openEngineLog(db: Database, options: Pick<EngineOptions, 'rowsPe
   const tables: EngineLog['tables'] = {};
   const disk: EngineLog['disk'] = {};
   const committed: Record<string, Cell> = {};
+  const freeSpace: EngineLog['freeSpace'] = {};
   let next = 0;
   for (const name of Object.keys(db.tables).sort()) {
     const rows = db.tables[name]!.rows;
@@ -80,6 +82,8 @@ export function openEngineLog(db: Database, options: Pick<EngineOptions, 'rowsPe
       disk[next + i] = { cells, pageLSN: 0 };
     }
     tables[name] = { pages, rids: rows.map((_, i) => i), nextRid: rows.length };
+    // The last page's empty slots are the free-space map's to begin with (plan.md §29.5 K3).
+    freeSpace[name] = Array.from({ length: count * per - rows.length }, (_, i) => rows.length + i);
     next += count;
   }
   return {
@@ -89,6 +93,7 @@ export function openEngineLog(db: Database, options: Pick<EngineOptions, 'rowsPe
     force: choice.force,
     tables,
     nextPageId: next,
+    freeSpace,
     disk,
     resident: {},
     pool: emptyPool(options.bufferFrames),
@@ -351,8 +356,8 @@ class Operation {
     }
   }
 
-  /** The newest committed value of every cell `txn` changed, now that it has committed. */
-  commitValues(txn: EngineTxn): void {
+  /** The newest committed value of every cell `txn` changed, now that it has committed. Returns those cells. */
+  commitValues(txn: EngineTxn): Set<string> {
     const seen = new Set<string>();
     for (let lsn = txn.lastLSN; lsn !== null; ) {
       const r = this.record(lsn);
@@ -363,6 +368,7 @@ class Operation {
       }
       lsn = r.prevLSN;
     }
+    return seen;
   }
 
   /** Commits `t`: its commit record, the log forced through it, its end record — and under force, its pages written. */
@@ -387,8 +393,10 @@ class Operation {
     this.append({ type: 'end', txn: t.txn });
     t.status = 'ended';
     t.outcome = 'committed';
-    this.commitValues(t);
+    const changed = this.commitValues(t);
     this.finish(t.txn, true);
+    const freed = freeEmptied(s, changed, `the ${changed.size === 1 ? 'change' : 'changes'} that emptied ${changed.size === 1 ? 'it' : 'them'} committed, so no undo can need ${changed.size === 1 ? 'it' : 'them'} again`);
+    if (freed) notes.push(freed);
   }
 
   /**
@@ -437,6 +445,8 @@ class Operation {
     t.status = 'ended';
     t.outcome = 'rolled-back';
     this.finish(t.txn, false);
+    const freed = freeEmptied(s, updates.map((u) => u.key), `${t.txn}'s insert there is undone`);
+    if (freed) notes.push(freed);
     reslot(s, updates.map((u) => u.key));
     return undefined;
   }
@@ -568,10 +578,12 @@ export function applyLogOp(log: EngineLog, op: LogOp, options: EngineOptions): L
       // Index pages are not logged (plan.md §29.5 K1), so nothing says which of their changes reached the disk.
       const hadTrees = s.indexes !== undefined;
       delete s.indexes;
+      // Nor is the free-space map (plan.md §29.5 K3): recovery builds it again from the heap it recovers.
+      s.freeSpace = {};
       // What the Playground holds now is what the disk holds: the pool's copies went with the machine.
       s.expected = diskDatabase(s);
       notes.push(
-        `The machine stops. Gone: ${String(lost.frames)} ${lost.frames === 1 ? 'page' : 'pages'} in the pool (${String(lost.dirty)} dirty), ${String(lost.records)} unflushed log ${lost.records === 1 ? 'record' : 'records'}, and ${String(lost.txns)} running ${lost.txns === 1 ? 'transaction' : 'transactions'}. Kept: the disk, the durable log (through LSN ${String(s.flushedLSN)}) and the master record.${hadTrees ? ' The kept B+Trees go too: their pages are not logged, so no record says which of their changes reached the disk, and the next write builds them again from the recovered heap.' : ''}`,
+        `The machine stops. Gone: ${String(lost.frames)} ${lost.frames === 1 ? 'page' : 'pages'} in the pool (${String(lost.dirty)} dirty), ${String(lost.records)} unflushed log ${lost.records === 1 ? 'record' : 'records'}, and ${String(lost.txns)} running ${lost.txns === 1 ? 'transaction' : 'transactions'}. Kept: the disk, the durable log (through LSN ${String(s.flushedLSN)}) and the master record. The free-space map goes: it is not logged, and recovery builds it again.${hadTrees ? ' The kept B+Trees go too: their pages are not logged, so no record says which of their changes reached the disk, and the next write builds them again from the recovered heap.' : ''}`,
       );
       break;
     }
@@ -591,6 +603,37 @@ export function applyLogOp(log: EngineLog, op: LogOp, options: EngineOptions): L
     ...(recovery === undefined ? {} : { recovery }),
     ...(truncated === undefined ? {} : { truncated }),
   };
+}
+
+/**
+ * A transaction has ended (plan.md §29.5 K3): each slot it changed that is empty now — a delete it committed, an insert
+ * it rolled back — is free, and joins its table's free-space map. No one else holds it: it was this transaction's.
+ */
+function freeEmptied(log: EngineLog, keys: Iterable<string>, why: string): string | null {
+  const freed: string[] = [];
+  for (const key of keys) {
+    const { table, rid } = parseCellKey(key);
+    const t = log.tables[table];
+    const page = t?.pages[Math.floor(rid / log.rowsPerPage)];
+    if (page === undefined || cellNow(log, page, key) !== null) continue;
+    log.freeSpace = { ...log.freeSpace, [table]: freeSlots(log.freeSpace[table], [rid]) };
+    freed.push(`slot ${String(rid)} of \`${table}\``);
+  }
+  if (freed.length === 0) return null;
+  return `The free-space map takes ${freed.length > 3 ? `${String(freed.length)} slots` : freed.join(' and ')} back, free for the next insert: ${why}.`;
+}
+
+/** Every table's free-space map built from what memory holds: every empty slot of its pages. After a recovery, no one holds one. */
+function rebuildFreeSpace(log: EngineLog): void {
+  const freeSpace: EngineLog['freeSpace'] = {};
+  for (const [name, t] of Object.entries(log.tables)) {
+    const free: number[] = [];
+    t.pages.forEach((page, i) => {
+      for (let rid = i * log.rowsPerPage; rid < (i + 1) * log.rowsPerPage; rid += 1) if (cellNow(log, page, cellKey(name, rid)) === null) free.push(rid);
+    });
+    freeSpace[name] = free;
+  }
+  log.freeSpace = freeSpace;
 }
 
 /** After cells changed outside a statement, each touched table's live slots follow what memory now holds. */
@@ -758,8 +801,11 @@ function restart(run: Operation, crashAfter: number | undefined): RecoveryReport
   s.crashed = false;
   // Every table's slots follow the recovered cells: a loser's insert is gone, its delete back.
   reslot(s, Object.keys(s.committed));
+  // No transaction survives a restart, so every empty slot is free: the free-space map is built again from the heap.
+  rebuildFreeSpace(s);
+  const free = Object.values(s.freeSpace).reduce((n, m) => n + m.length, 0);
   notes.push(
-    `Recovery is complete: ${String(report.redo.filter((x) => x.action === 'redo').length)} changes redone, ${String(report.undo.filter((x) => x.action === 'undo').length)} undone. The pages it touched are dirty in the pool and will be written in the ordinary way.`,
+    `Recovery is complete: ${String(report.redo.filter((x) => x.action === 'redo').length)} changes redone, ${String(report.undo.filter((x) => x.action === 'undo').length)} undone. The pages it touched are dirty in the pool and will be written in the ordinary way. The free-space map is built again from the recovered heap: every empty slot is free, ${String(free)} in all, since no transaction survived to hold one.`,
   );
   return report;
 }

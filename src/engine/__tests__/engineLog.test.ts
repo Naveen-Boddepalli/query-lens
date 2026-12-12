@@ -230,7 +230,7 @@ describe('the engine logs (plan.md §28.5 I2)', () => {
     expect(s.run("UPDATE users SET name = 'y' WHERE id = 1").error).toBeUndefined();
   });
 
-  it('leaves a deleted row’s slot empty, and gives an insert the next slot — on a new page when the last is full', () => {
+  it('reserves an uncommitted delete’s slot for undo even when the heap is full', () => {
     const s = new Session(users(), 8);
     s.run('DELETE FROM users WHERE id = 2');
     const t = s.log.tables.users!;
@@ -240,6 +240,30 @@ describe('the engine logs (plan.md §28.5 I2)', () => {
     expect(s.log.tables.users!.pages).toHaveLength(4);
     expect(s.db.tables.users!.rows.at(-1)).toMatchObject({ id: 99 });
     expect(databaseOfLog(s.log).tables.users!.rows).toEqual(s.db.tables.users!.rows);
+    s.agreesExactly();
+  });
+
+  it('reuses committed holes in physical order and returns a rolled-back insert’s slot after restart', () => {
+    const s = new Session(users(), 8);
+    s.run('DELETE FROM users WHERE id IN (2, 7)');
+    s.op({ op: 'commit', txn: 'Q1' });
+    expect(s.log.freeSpace.users).toEqual([1, 6]);
+    const insert = "INSERT INTO users VALUES (99, 'new', 'new@example.com', 40)";
+    const before = s.log;
+    s.run(insert);
+    expect(before.freeSpace.users).toEqual([1, 6]);
+    expect(s.db.tables.users!.rows[1]).toMatchObject({ id: 99 });
+    expect(s.log.freeSpace.users).toEqual([6]);
+    s.op({ op: 'abort', txn: 'Q2' });
+    expect(s.log.freeSpace.users).toEqual([1, 6]);
+    s.run(insert);
+    s.op({ op: 'flush-log' });
+    s.op({ op: 'crash' });
+    s.op({ op: 'recover' });
+    expect(s.log.freeSpace.users).toEqual([1, 6]);
+    s.run(insert);
+    expect(s.log.tables.users!.pages).toHaveLength(3);
+    expect(s.db.tables.users!.rows[1]).toMatchObject({ id: 99 });
     s.agreesExactly();
   });
 
@@ -391,7 +415,7 @@ describe('transactions in the SQL box (plan.md §28.5 I3)', () => {
     const undo = r.events.filter((e): e is Extract<StepEvent, { action: 'undo' }> => e.stage === 'buffer' && e.action === 'undo');
     // Q1 has LSN 1 and T2 wrote 2–6; T2's abort is 7, so the undo records are 8–12, for 6, 5, 4, 3, 2.
     expect(undo.map((e) => [e.undoes, e.lsn])).toEqual([[6, 8], [5, 9], [4, 10], [3, 11], [2, 12]]);
-    expect(r.events.at(-1)!.label).toMatch(/^ROLLBACK: T2 rolls back: its abort record is LSN 7\. Its 5 changes were undone .* end record is LSN 13\. The rows are as they were before BEGIN\.$/);
+    expect(r.events.at(-1)!.label).toMatch(/^ROLLBACK: T2 rolls back: its abort record is LSN 7\. Its 5 changes were undone .* end record is LSN 13\. The free-space map takes slot 12 of `users` back, free for the next insert: T2's insert there is undone\. The rows are as they were before BEGIN\.$/);
     expect(r.transaction?.txn).toBe('T2');
     expect(r.transaction?.kind).toBe('rollback');
     // Q1's change, made before BEGIN, is not T2's to undo.

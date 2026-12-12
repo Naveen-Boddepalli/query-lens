@@ -13,10 +13,14 @@
  *
  * The heap here keeps a row in its slot for as long as the log runs. A row's place is its **rid**: page
  * `pages[⌊rid / rowsPerPage⌋]`, a cell named `table#rid`. A delete leaves the slot empty instead of sliding the later
- * rows down, so a change touches one cell on one page, as in a slotted page. An insert takes the next slot, and a
- * full last page means a new page, so a table grows as far as it needs to.
+ * rows down, so a change touches one cell on one page, as in a slotted page. An insert asks the table's free-space map
+ * (plan.md §29.5 K3) for the first page with room and takes its first free slot; only a map with nothing free means a
+ * new page, so a table grows only as far as it needs to. A slot a delete emptied joins the map when the delete
+ * commits — until then its undo may need it back — and one an insert took rejoins it when the insert is rolled back.
+ * The map is kept with the log between statements but not logged, as PostgreSQL's is not: a crash loses it, and
+ * recovery builds it again from the heap it recovered, where every empty slot is free.
  *
- * Index pages are not logged. The engine builds a table's indexes from its heap for each statement, so the heap is
+ * Index pages are not logged. The engine keeps the trees across writes and rebuilds them after a crash. The heap is
  * the whole durable state; the index pages a statement read leave the pool when it ends.
  *
  * `/tools/wal` and `/tools/recovery` keep their four-page model (`wal.ts`), and it is this log's oracle (plan.md
@@ -31,15 +35,17 @@ import type { Heap, Page } from '../storage/page.ts';
 import type { BufferPool, PoolAttachment } from '../storage/bufferPool.ts';
 import type { BufferState } from '../storage/policy.ts';
 import type { Cell, LogRecord, PageId, TxnState } from './wal.ts';
+import { firstFree, freeSlots, takeSlot } from '../storage/freeSpaceMap.ts';
+import type { FreeSpaceMap } from '../storage/freeSpaceMap.ts';
 import { viewKept } from './keptIndexes.ts';
 import type { KeptIndexes } from './keptIndexes.ts';
 
 export interface LoggedTable {
   /** The table's heap pages, in order: slot `rid` is on `pages[⌊rid / rowsPerPage⌋]`. */
   pages: PageId[];
-  /** The slot of each row the table has now, in table order. */
+  /** The slot of each row the table has now, in table order, which is slot order. */
   rids: number[];
-  /** The slot the next insert takes. */
+  /** One past the highest slot an insert has ever taken. */
   nextRid: number;
 }
 
@@ -89,6 +95,11 @@ export interface EngineLog {
    * write. Not logged: a crash throws them away, and the next write builds them again from the recovered heap.
    */
   indexes?: KeptIndexes;
+  /**
+   * Each table's free-space map (plan.md §29.5 K3): the empty slots of its pages that no running transaction holds, which
+   * an insert takes before growing the heap. Kept between statements, not logged: recovery builds it again.
+   */
+  freeSpace: Record<string, FreeSpaceMap>;
   disk: Record<PageId, PageImage>;
   resident: Record<PageId, ResidentPage>;
   /** The pool's frames between statements: only heap pages stay. */
@@ -137,6 +148,7 @@ export function copyLog(log: EngineLog): EngineLog {
     tables: Object.fromEntries(
       Object.entries(log.tables).map(([name, t]) => [name, { pages: [...t.pages], rids: [...t.rids], nextRid: t.nextRid }]),
     ),
+    freeSpace: { ...log.freeSpace },
     disk: { ...log.disk },
     resident: Object.fromEntries(
       Object.entries(log.resident).map(([page, r]) => [page, { ...r, cells: { ...r.cells }, holders: [...r.holders] }]),
@@ -451,29 +463,53 @@ export class StatementLog {
   }
 
   /**
-   * Where an insert's row goes: the next slot, on a new page when the last one is full. A new page starts empty on
-   * disk — its allocation is not logged, only the row put on it.
+   * Where an insert's row goes (plan.md §29.5 K3): the free-space map's first free slot, on the first page with room —
+   * or, when the map has none, the first slot of a new page, whose other slots join the map. A new page starts empty on
+   * disk: its allocation is not logged, only the row put on it. `slot` is where the row's index entries point in this
+   * statement's heap; `said` is what the map decided, in words.
    */
-  insertTarget(): { pageId: PageId; slot: number; rid: number; isNewPage: boolean } {
-    const t = this.state.tables[this.table.name]!;
+  insertTarget(): { pageId: PageId; slot: number; rid: number; isNewPage: boolean; said: string } {
+    const name = this.table.name;
+    const t = this.state.tables[name]!;
     const per = this.state.rowsPerPage;
-    const rid = t.nextRid;
-    const index = Math.floor(rid / per);
+    const map = this.state.freeSpace[name];
+    let rid = firstFree(map);
+    let said: string;
     let isNewPage = false;
-    if (index >= t.pages.length) {
+    if (rid === undefined) {
+      isNewPage = true;
+      const index = t.pages.length;
       const pageId = this.state.nextPageId;
       this.state.nextPageId += 1;
       t.pages.push(pageId);
       const cells: Record<string, Cell> = {};
-      for (let r = index * per; r < (index + 1) * per; r += 1) cells[cellKey(this.table.name, r)] = null;
+      for (let r = index * per; r < (index + 1) * per; r += 1) cells[cellKey(name, r)] = null;
       this.state.disk[pageId] = { cells, pageLSN: 0 };
       // Its empty slots are what a recovery gives back for them, unless a committed insert fills one.
       Object.assign(this.state.committed, cells);
-      isNewPage = true;
+      rid = index * per;
+      const rest = Array.from({ length: per - 1 }, (_, i) => rid! + 1 + i);
+      this.state.freeSpace[name] = freeSlots(map, rest);
+      said = `The free-space map of \`${name}\` lists no free slot, so the heap grows: the insert writes the new row into slot ${String(rid)}, the first of a fresh page, ${String(pageId)}${rest.length > 0 ? `, and the map takes the page's other ${rest.length === 1 ? 'slot' : `${String(rest.length)} slots`}` : ''}.`;
+    } else {
+      this.state.freeSpace[name] = takeSlot(map, rid);
+      const pageId = t.pages[Math.floor(rid / per)]!;
+      said = `The free-space map of \`${name}\` points to page ${String(pageId)}, the first with room. The insert takes its first free slot, ${String(rid)}, without growing the heap.`;
     }
+    const index = Math.floor(rid / per);
     const pageId = t.pages[index]!;
-    const slot = t.rids.filter((r) => Math.floor(r / per) === index).length;
-    return { pageId, slot, rid, isNewPage };
+    const live = t.rids.filter((r) => Math.floor(r / per) === index);
+    // Past the page's live rows, the next position; between them, an empty slot's own fraction (keptIndexes.ts).
+    const after = live.every((r) => r < rid);
+    const slot = after || !this.view ? live.filter((r) => r < rid).length : this.view.position(pageId, rid - index * per);
+    return { pageId, slot, rid, isNewPage, said };
+  }
+
+  /** The table's rows after this statement, given in table order with an insert's row last: in slot order. */
+  inSlotOrder(rows: readonly Row[]): Row[] {
+    const t = this.state.tables[this.table.name]!;
+    const rids = [...t.rids.filter((rid) => !this.removed.has(rid)), ...this.inserted];
+    return rows.map((row, i) => ({ row, rid: rids[i] ?? Number.MAX_SAFE_INTEGER })).sort((a, b) => a.rid - b.rid).map((x) => x.row);
   }
 
   /**
@@ -521,7 +557,7 @@ export class StatementLog {
   /** The log the statement leaves: its transaction left open, as every statement's is until the dialog decides. */
   finish(sql: string, kind: WriteKind, rows: readonly Row[]): EngineLog {
     const t = this.state.tables[this.table.name]!;
-    t.rids = [...t.rids.filter((rid) => !this.removed.has(rid)), ...this.inserted];
+    t.rids = [...t.rids.filter((rid) => !this.removed.has(rid)), ...this.inserted].sort((a, b) => a - b);
     t.nextRid = Math.max(t.nextRid, ...this.inserted.map((r) => r + 1));
     // The trees as the statement left them, kept for the next one.
     if (this.view && Object.keys(this.view.trees).length > 0) {

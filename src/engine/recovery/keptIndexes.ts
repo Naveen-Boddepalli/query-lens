@@ -6,8 +6,10 @@
  *
  * A kept entry points at its row's **physical slot** — page and slot on that page, which a row keeps for as long as the
  * log runs. A statement's heap lists only a page's live rows, so its pointers are positions among them; the kept trees
- * are translated to those positions when a statement begins and back when it ends. A separator that names a slot whose
- * row has since gone keeps its place between its neighbours with a half position, and comes back to the same slot.
+ * are translated to those positions when a statement begins and back when it ends. A slot with no row — one a separator
+ * still names after its row has gone, or an empty one an insert takes from the free-space map (plan.md §29.5 K3) —
+ * gets a fractional position between its live neighbours, one of its own for each such slot on the page, so it keeps
+ * its order among them and comes back to the same slot.
  *
  * Index pages are not logged (K2 would log them). A rollback undoes each change's index entries the way it undoes the
  * row — logically, entry by entry, as its compensation records are written — and a crash loses the kept trees, which
@@ -51,11 +53,26 @@ function slotsOf(heap: Heap, per: number): Map<PageId, number[]> {
   return new Map(heap.pages.map((p, i) => [p.pageId, (p.rids ?? []).map((rid) => rid - i * per)]));
 }
 
+/**
+ * The position of `physical` among a page's live slots (ascending): a live slot's index, or for an empty one a fraction
+ * strictly between the live slots around it, distinct for every empty slot of the page and in slot order.
+ */
+export function positionAmong(live: readonly number[], physical: number, rowsPerPage: number): number {
+  const at = live.indexOf(physical);
+  if (at >= 0) return at;
+  return live.filter((s) => s < physical).length - 1 + (physical + 1) / (rowsPerPage + 1);
+}
+
+/** The empty slot a fractional position names: `positionAmong`'s inverse. */
+const emptySlotAt = (position: number, rowsPerPage: number): number => Math.round((position - Math.floor(position)) * (rowsPerPage + 1)) - 1;
+
 /** A statement's view of the kept trees, and how to keep what it leaves. */
 export interface KeptView {
   trees: Record<string, BPlusTree>;
   /** Whether the trees came from the log (true) or were built from the heap because none was kept yet. */
   kept: boolean;
+  /** Where a pointer to slot `physical` of `page` points in this statement's heap: `positionAmong` that page's live rows. */
+  position: (page: PageId, physical: number) => number;
 }
 
 /**
@@ -66,16 +83,7 @@ export function viewKept(log: EngineLog, table: Table, heap: Heap, firstPageId: 
   const per = log.rowsPerPage;
   const kept = log.indexes?.[table.name];
   const live = slotsOf(heap, per);
-  // A slot whose row has gone (a separator may still name it) sits half a position before the next live one.
-  const half = new Map<string, number>();
-  const toPosition = (page: number, physical: number): number => {
-    const slots = live.get(page) ?? [];
-    const at = slots.indexOf(physical);
-    if (at >= 0) return at;
-    const position = slots.filter((s) => s < physical).length - 0.5;
-    half.set(`${String(page)}|${String(position)}`, physical);
-    return position;
-  };
+  const toPosition = (page: number, physical: number): number => positionAmong(live.get(page) ?? [], physical, per);
   let trees: Record<string, BPlusTree>;
   if (kept) {
     trees = {};
@@ -91,24 +99,27 @@ export function viewKept(log: EngineLog, table: Table, heap: Heap, firstPageId: 
     trees = buildIndexes(heap, indexSpecsOf(table), undefined, firstPageId, build, table.clusteredKey);
   }
   const back = (after: Record<string, BPlusTree>, log2: EngineLog): Record<string, BPlusTree> => {
-    // A position past a page's live rows at the start is a row this statement put there: the page's new slots, in order.
+    // A whole position past a page's live rows at the start is a row this statement put after them: the page's new
+    // slots past its last live one, in order. A row put into an empty slot between them has that slot's fraction.
     const t = log2.tables[table.name]!;
     const added = new Map<PageId, number[]>();
     const before = new Set(heap.pages.flatMap((p) => p.rids ?? []));
     for (const rid of [...t.rids].sort((a, b) => a - b)) {
       if (before.has(rid)) continue;
       const page = t.pages[Math.floor(rid / per)]!;
-      added.set(page, [...(added.get(page) ?? []), rid % per]);
+      const slot = rid % per;
+      if (slot < Math.max(-1, ...(live.get(page) ?? []))) continue;
+      added.set(page, [...(added.get(page) ?? []), slot]);
     }
     const toPhysical = (page: number, position: number): number => {
-      if (!Number.isInteger(position)) return half.get(`${String(page)}|${String(position)}`) ?? Math.ceil(position);
+      if (!Number.isInteger(position)) return emptySlotAt(position, per);
       const slots = live.get(page) ?? [];
       if (position < slots.length) return slots[position]!;
       return added.get(page)?.[position - slots.length] ?? position;
     };
     return Object.fromEntries(Object.entries(after).map(([name, tree]) => [name, remap(tree, toPhysical)]));
   };
-  return { trees, kept: kept !== undefined, back };
+  return { trees, kept: kept !== undefined, back, position: toPosition };
 }
 
 const rowOf = (cell: Cell): Row | null => (cell === null ? null : (JSON.parse(String(cell)) as Row));
