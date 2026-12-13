@@ -545,26 +545,30 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    0.2 under its budget, went 0.2 over: 215 → 219, measured + 3, rounded up — above the release's 218, so 219 stands.
  *  - 2026-12-12, plan.md §29.5 K3: the free-space map, checkpoint replay and slot display bring the opt-in
  *    Durability dialog to 27.7 kB and Two sessions to just over 31 kB. Allow 29 and 32 respectively.
+ *  - 2026-12-14, after K3 and V3 (plan.md §29.5): four shell-weight routes were left under the 0.5 kB that CI's
+ *    bigger build needs — /learn 119.8 of 120, /progress 121.6 of 122, /tools 118.6 of 119, /tools/grammar 116.7 of
+ *    117 — so measured + 3, rounded up: /learn 120 → 123, /progress 122 → 125, /tools 119 → 122, /tools/grammar
+ *    117 → 120.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 207, note: 'the landing page' },
   { route: '/playground', roots: [P('PlaygroundPage')], kb: 384, note: 'the Playground: the editor, every stage panel, the engine — the heaviest route, and the one most people land on' },
   { route: '/stages', roots: ['src/ui/StagesLayout.tsx', P('StagesIndex')], kb: 207, note: 'the stage explainers, index' },
   { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 244, note: 'one stage explainer' },
-  { route: '/learn', roots: [P('LearnPage')], kb: 120, note: 'the lesson track' },
+  { route: '/learn', roots: [P('LearnPage')], kb: 123, note: 'the lesson track' },
   { route: '/learn/:id', roots: [P('LessonPage')], kb: 247, note: 'one lesson' },
   { route: '/examples', roots: [P('ExamplesPage')], kb: 117, note: 'preset queries' },
   { route: '/gallery', roots: [P('GalleryPage')], kb: 207, note: 'named moments' },
   { route: '/compare', roots: [P('ComparePage')], kb: 222, note: 'index vs scan, policy vs policy, hash vs sort, join algorithms, B+Tree vs. LSM, apply vs. unnest' },
   { route: '/trace', roots: [P('TracePage')], kb: 211, note: 'the trace inspector' },
-  { route: '/progress', roots: [P('ProgressPage')], kb: 122, note: 'the progress dashboard' },
+  { route: '/progress', roots: [P('ProgressPage')], kb: 125, note: 'the progress dashboard' },
   { route: '/practice', roots: [P('PracticePage')], kb: 219, note: 'generated questions with engine-computed answers, and a Leitner schedule' },
   { route: '/challenges', roots: [P('ChallengesPage')], kb: 234, note: 'challenge index' },
   { route: '/challenges/:id', roots: [P('ChallengePage')], kb: 354, note: 'one challenge' },
   { route: '/settings', roots: [P('SettingsPage')], kb: 117, note: 'preferences' },
   { route: '/study', roots: [P('StudyPage')], kb: 122, note: 'the §9 study runner (unlisted); the instrument travels in the link, not the bundle (§25.4 A2)' },
   { route: '/assignments/new', roots: [P('AssignmentsNewPage')], kb: 208, note: 'assignment-link builder' },
-  { route: '/tools', roots: [P('ToolsIndexPage')], kb: 119, note: 'the tools index' },
+  { route: '/tools', roots: [P('ToolsIndexPage')], kb: 122, note: 'the tools index' },
   { route: '/tools/buffer-pool', roots: [T('BufferPoolToolPage')], kb: 219, note: 'buffer-pool sandbox' },
   { route: '/tools/parser', roots: [T('ParserToolPage')], kb: 237, note: 'tokenizer + parser sandbox' },
   { route: '/tools/btree', roots: [T('BTreeToolPage')], kb: 239, note: 'B+Tree sandbox' },
@@ -577,7 +581,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/wal', roots: [T('WalToolPage')], kb: 132, note: 'write-ahead log: a pool, a disk, a log and the rule between them' },
   { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 228, note: 'one schedule under six concurrency-control protocols, each really run' },
   { route: '/tools/schedule', roots: [T('ScheduleToolPage')], kb: 239, note: 'transaction schedules (the engine, a shared database, two sessions)' },
-  { route: '/tools/grammar', roots: [T('GrammarToolPage')], kb: 117, note: 'the SQL grammar diagram' },
+  { route: '/tools/grammar', roots: [T('GrammarToolPage')], kb: 120, note: 'the SQL grammar diagram' },
   { route: '/tools/hash-join', roots: [T('HashJoinToolPage')], kb: 129, note: 'Grace hash join' },
   { route: '/tools/join-order', roots: [T('JoinOrderToolPage')], kb: 212, note: 'Selinger join-order search over the subset lattice' },
   { route: '/tools/raft', roots: [T('RaftToolPage')], kb: 135, note: 'Raft: election and replication over a scripted schedule, its safety properties checked (plan.md §27.5 X3)' },
