@@ -45,7 +45,7 @@ const explain = (sql: string, db: Database) => runQuery(`EXPLAIN ANALYZE ${sql}`
 
 describe('parsing CREATE STATISTICS', () => {
   it.each([
-    ['CREATE STATISTICS s ON a, b FROM t', ['dependencies', 'ndistinct']],
+    ['CREATE STATISTICS s ON a, b FROM t', ['dependencies', 'ndistinct', 'mcv']],
     ['create statistics s (dependencies) on a, b from t;', ['dependencies']],
     ['CREATE STATISTICS s (NDISTINCT) ON a, b FROM t', ['ndistinct']],
     ['CREATE STATISTICS s (ndistinct, dependencies, ndistinct) ON a, b FROM t', ['dependencies', 'ndistinct']],
@@ -55,8 +55,7 @@ describe('parsing CREATE STATISTICS', () => {
   });
 
   it.each([
-    ['CREATE STATISTICS s (mcv) ON a, b FROM t', /not mcv/],
-    ['CREATE STATISTICS s (histogram) ON a, b FROM t', /Expected dependencies or ndistinct/],
+    ['CREATE STATISTICS s (histogram) ON a, b FROM t', /Expected dependencies, ndistinct or mcv/],
     ['CREATE STATISTICS s ON a FROM t', /exactly two columns, not 1/],
     ['CREATE STATISTICS s ON a, b, c FROM t', /exactly two columns, not 3/],
     ['CREATE STATISTICS s ON a, a FROM t', /must be different/],
@@ -78,7 +77,7 @@ describe('running CREATE STATISTICS', () => {
   it('hands back the definition and what it would hold, and changes no rows', () => {
     const db = employees();
     const before = db.tables['employees']!.rows;
-    const r = runQuery('CREATE STATISTICS dept_office ON department, office FROM employees', db);
+    const r = runQuery('CREATE STATISTICS dept_office (dependencies, ndistinct) ON department, office FROM employees', db);
     expect(r.error).toBeUndefined();
     expect(r.statistics).toEqual({ table: 'employees', definition: BOTH });
     expect(r.rows).toEqual([
@@ -215,5 +214,40 @@ describe('the planner reading it', () => {
     expect(analyzed.analyze?.stats.extended).toEqual([computeExtended(table.rows, BOTH)]);
     table.stats = analyzed.analyze!.stats;
     expect(priced(CORRELATED, db).estRows).toBe(10);
+  });
+});
+
+describe('most-common pairs', () => {
+  const mcv: ExtendedStatisticsDef = { ...BOTH, name: 'pairs', kinds: ['mcv'] };
+  const wrong = CORRELATED.replace('building-1', 'building-2');
+
+  it('prints the five most frequent pairs, breaking ties in scan order', () => {
+    const result = runQuery('CREATE STATISTICS pairs (MCV, mcv) ON department, office FROM employees', employees());
+    expect(result.statistics?.definition).toEqual(mcv);
+    expect(result.rows).toHaveLength(5);
+    expect(result.rows[0]).toEqual({ statistics: 'pairs', kind: 'mcv', columns: '["engineering","building-1"]', value: 10 });
+  });
+
+  it.each([false, true])('compares all estimates and prefers mcv over an earlier dependency (analyzed %s)', (analyzed) => {
+    const db = employees([BOTH, mcv], analyzed);
+    expect(priced(CORRELATED, db).estBasis).toContain('10/250');
+    expect(explain(CORRELATED, db).join(' ')).toContain('est ~10 rows (mcv pairs), ~10 dependencies, ~0 without; actual 10 rows');
+    expect(explain(wrong, db).join(' ')).toContain('est ~0 rows (mcv pairs), ~10 dependencies, ~0 without) Result: 0 rows');
+    const rare = "SELECT * FROM employees WHERE 'building-6' = office AND department = 'legal'";
+    expect(runQuery(rare, db).rows).toHaveLength(10);
+    expect(priced(rare, db)).toMatchObject({ estRows: 0, estBasis: expect.stringContaining('200/250 remaining') });
+  });
+
+  it('caps an unlisted estimate at the remaining row count and keeps the snapshot until refreshed', () => {
+    const db = employees([mcv]);
+    const t = db.tables.employees!;
+    t.rows = t.rows.slice(0, 51);
+    t.stats = analyzeTable(t);
+    expect(priced(wrong, db).estRows).toBe(1);
+    t.rows.push(...t.rows.slice(0, 10));
+    // The scan scales the old 10/51 frequency by the current 61 rows.
+    expect(priced(CORRELATED, db)).toMatchObject({ estRows: 12, estBasis: expect.stringContaining('10/51') });
+    t.stats = analyzeTable(t);
+    expect(priced(CORRELATED, db).estRows).toBe(20);
   });
 });

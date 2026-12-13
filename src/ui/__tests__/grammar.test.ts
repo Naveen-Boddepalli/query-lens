@@ -60,7 +60,7 @@ describe('grammar data — every rule is demonstrated by a query the real parser
     ['analyze — with a trailing semicolon', 'ANALYZE users;'],
     ['analyze — with a bucket count', 'ANALYZE users WITH 20 BUCKETS;'],
     ['statement (createStatistics)', 'CREATE STATISTICS s ON name, age FROM users'],
-    ['createStatistics — with kinds and a semicolon', 'CREATE STATISTICS s (dependencies, ndistinct) ON name, age FROM users;'],
+    ['createStatistics — with kinds and a semicolon', 'CREATE STATISTICS s (dependencies, ndistinct, mcv) ON name, age FROM users;'],
     ['statement (delete)', 'DELETE FROM users'],
     ['statement (insert)', "INSERT INTO users VALUES (1, 'a')"],
     ['statement (update)', 'UPDATE users SET age = 1'],

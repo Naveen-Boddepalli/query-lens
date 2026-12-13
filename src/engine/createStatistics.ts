@@ -1,7 +1,7 @@
 /**
  * `CREATE STATISTICS` (plan.md §28.5 Q1): an extended statistics object over two columns of one table, PostgreSQL's
  * statement and spelling. It defines what to learn about the pair — how far one fixes the other (`dependencies`), how
- * many distinct pairs there are (`ndistinct`) — and nothing else: no row changes and the table keeps its shape. The
+ * many distinct pairs there are (`ndistinct`) and which pairs are common (`mcv`): no row changes and the table keeps its shape. The
  * definition goes back to the caller, which keeps it on the table as it keeps `ANALYZE`'s statistics.
  *
  * When the planner reads it follows the rule every column's statistics follow here: a table that has never been
@@ -62,6 +62,7 @@ export function runCreateStatistics(ast: CreateStatisticsStatement, db: Database
     );
   }
   if (now.ndistinct !== undefined) facts.push(`there are ${String(now.ndistinct)} distinct pairs of \`${a}\` and \`${b}\``);
+  if (now.mcv) facts.push(`the mcv list holds ${String(now.mcv.entries.length)} pairs with their row counts`);
   const when = table.stats
     ? `\`${table.name}\` was analyzed before these existed, so the planner goes on reading that snapshot and leaves \`${ast.name}\` out until ANALYZE ${table.name} runs again — as PostgreSQL does.`
     : `\`${table.name}\` has not been analyzed, so the planner reads its live rows — these included — from the next query on. ANALYZE ${table.name} would store a snapshot instead.`;

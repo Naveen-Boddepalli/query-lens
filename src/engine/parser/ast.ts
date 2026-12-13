@@ -516,14 +516,14 @@ export interface AnalyzeStatement {
 }
 
 /**
- * `CREATE STATISTICS name [(dependencies, ndistinct)] ON a, b FROM table` (plan.md §28.5 Q1), PostgreSQL's spelling: an
+ * `CREATE STATISTICS name [(dependencies, ndistinct, mcv)] ON a, b FROM table` (plan.md §28.5 Q1), PostgreSQL's spelling: an
  * extended statistics object over two of the table's columns. A statistics statement, as `ANALYZE` is — it defines
- * what to compute, and changes no row and no table's shape. Without kinds, both.
+ * what to compute, and changes no row and no table's shape. Without kinds, all three.
  */
 export interface CreateStatisticsStatement {
   kind: 'createStatistics';
   name: string;
-  kinds: ('dependencies' | 'ndistinct')[];
+  kinds: ('dependencies' | 'ndistinct' | 'mcv')[];
   columns: [{ name: string; span: Span }, { name: string; span: Span }];
   table: TableRef;
   span: Span;

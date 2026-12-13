@@ -48,7 +48,7 @@ export interface CostEstimate {
    * Set when extended statistics (plan.md §28.5 Q1) priced this node: the object's name and the rows the estimate
    * would have been without it, every column independent.
    */
-  without?: { rows: number; statistics: string };
+  without?: { rows: number; statistics: string; dependencyRows?: number };
 }
 
 /** Per-node estimates for one plan tree, keyed by node identity. */
@@ -143,7 +143,15 @@ interface Selectivity {
   /** Terse enough to sit on a plan node. */
   basis: string;
   /** Set when extended statistics changed the answer (plan.md §28.5 Q1): the fraction without them, and their name. */
-  without?: { fraction: number; statistics: string };
+  without?: { fraction: number; statistics: string; dependency?: number };
+}
+
+function comparisonRows(total: number, without: NonNullable<Selectivity['without']>) {
+  return {
+    rows: clampRows(total * without.fraction),
+    statistics: without.statistics,
+    ...(without.dependency === undefined ? {} : { dependencyRows: clampRows(total * without.dependency) }),
+  };
 }
 
 /**
@@ -152,8 +160,10 @@ interface Selectivity {
  * whichever direction has the higher degree. At `d = 1` the second equality excludes nothing; at `d = 0` it is the
  * independent product again. Null when no object covers two of the conjuncts.
  */
-function dependencySelectivity(parts: readonly Expr[], table: Table): { selectivity: Selectivity; used: Expr[] } | null {
-  const stats = extendedStatisticsOf(table).filter((x) => x.dependencies);
+function pairSelectivity(parts: readonly Expr[], table: Table): { selectivity: Selectivity; used: Expr[] } | null {
+  // An MCV list takes precedence even if a separate dependency was defined first.
+  const stats = extendedStatisticsOf(table).filter((x) => x.mcv || x.dependencies)
+    .sort((a, b) => Number(!!b.mcv) - Number(!!a.mcv));
   if (stats.length === 0) return null;
   const equalities = new Map<string, Expr>();
   for (const part of parts) {
@@ -166,17 +176,40 @@ function dependencySelectivity(parts: readonly Expr[], table: Table): { selectiv
   }
   for (const stat of stats) {
     if (!stat.columns.every((c) => equalities.has(c))) continue;
-    const best = [...stat.dependencies!].sort((x, y) => y.degree - x.degree)[0]!;
+    const best = stat.mcv?.comparison ?? [...stat.dependencies!].sort((x, y) => y.degree - x.degree)[0]!;
     const fromPart = equalities.get(best.from)!;
     const toPart = equalities.get(best.to)!;
     const from = equalitySelectivity(best.from, table, literalValue(fromPart));
     const to = equalitySelectivity(best.to, table, literalValue(toPart));
     const d = best.degree;
+    const independent = from.fraction * to.fraction;
+    const dependency = from.fraction * (d + (1 - d) * to.fraction);
+    if (stat.mcv) {
+      const [a, b] = stat.columns;
+      const x = literalValue(equalities.get(a)!);
+      const y = literalValue(equalities.get(b)!);
+      const total = Math.max(1, table.stats?.rowCount ?? table.rows.length);
+      const entries = stat.mcv.entries;
+      const hit = entries.find(({ values }) => values[0] === x && values[1] === y);
+      // For a point lookup the entire match is either listed or outside the list.
+      // PostgreSQL caps the independent estimate at the probability mass left outside.
+      const remaining = total - entries.reduce((sum, entry) => sum + entry.count, 0);
+      return {
+        selectivity: {
+          fraction: hit ? hit.count / total : Math.min(independent, remaining / total),
+          basis: hit
+            ? `${String(hit.count)}/${String(total)} for ${JSON.stringify(hit.values)} in ${stat.name} (mcv)`
+            : `unlisted in ${stat.name} (mcv), min(${from.basis} × ${to.basis}, ${String(remaining)}/${String(total)} remaining)`,
+          without: { fraction: independent, statistics: stat.name, dependency },
+        },
+        used: [fromPart, toPart],
+      };
+    }
     return {
       selectivity: {
-        fraction: from.fraction * (d + (1 - d) * to.fraction),
+        fraction: dependency,
         basis: `${from.basis} × (${d.toFixed(2)} + ${(1 - d).toFixed(2)} × ${to.basis}), ${best.from} → ${best.to} in ${stat.name}`,
-        without: { fraction: from.fraction * to.fraction, statistics: stat.name },
+        without: { fraction: independent, statistics: stat.name },
       },
       used: [fromPart, toPart],
     };
@@ -387,17 +420,21 @@ function boundedRanges(parts: readonly Expr[]): { ranges: { column: string; low:
 export function selectivityOf(expr: Expr, table: Table): Selectivity {
   switch (expr.kind) {
     case 'and': {
-      // Two equalities a functional dependency covers are priced together (plan.md §28.5 Q1); the rest as before.
-      const dependency = dependencySelectivity(conjuncts(expr), table);
-      if (dependency) {
-        const others = conjuncts(expr).filter((part) => !dependency.used.includes(part));
+      // Two equalities a pair statistic covers are priced together (plan.md §28.5 Q1); the rest as before.
+      const pair = pairSelectivity(conjuncts(expr), table);
+      if (pair) {
+        const others = conjuncts(expr).filter((part) => !pair.used.includes(part));
         const rest = others.map((part) => selectivityOf(part, table));
         const restFraction = rest.reduce((product, piece) => product * piece.fraction, 1);
-        const d = dependency.selectivity;
+        const d = pair.selectivity;
         return {
           fraction: d.fraction * restFraction,
           basis: [d.basis, ...rest.map((piece) => piece.basis)].join(' × '),
-          without: { fraction: d.without!.fraction * restFraction, statistics: d.without!.statistics },
+          without: {
+            fraction: d.without!.fraction * restFraction,
+            statistics: d.without!.statistics,
+            ...(d.without!.dependency === undefined ? {} : { dependency: d.without!.dependency * restFraction }),
+          },
         };
       }
       const { ranges, rest } = boundedRanges(conjuncts(expr));
@@ -646,7 +683,7 @@ function estimateNode(
           estRows: clampRows(rowCount * fraction),
           estPages: heapPages,
           basis,
-          ...(without ? { without: { rows: clampRows(rowCount * without.fraction), statistics: without.statistics } } : {}),
+          ...(without ? { without: comparisonRows(rowCount, without) } : {}),
         };
       } else {
         estimate = { estRows: rowCount, estPages: heapPages, basis: 'every row' };
@@ -743,7 +780,7 @@ function estimateNode(
         estRows: clampRows(child.estRows * fraction),
         estPages: child.estPages,
         basis,
-        ...(without ? { without: { rows: clampRows(child.estRows * without.fraction), statistics: without.statistics } } : {}),
+        ...(without ? { without: comparisonRows(child.estRows, without) } : {}),
       };
       break;
     }
