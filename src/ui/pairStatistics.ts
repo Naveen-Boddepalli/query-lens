@@ -4,27 +4,29 @@ import { runQuery } from '../engine/runQuery.ts';
 import type { Database, ExtendedStatisticsKind, PlanNode } from '../engine/types.ts';
 
 /**
- * plan.md §28.5 Q1: what the histograms page's extended-statistics section runs — three queries on C2's `employees`,
+ * plan.md §28.5 Q1: what the histograms page's extended-statistics section runs — five queries on C2's `employees`,
  * whose `department` fixes its `office`, each planned once with no statistics object and once with `dept_office` of
  * the kinds chosen. Both estimates come from the planner itself, the same `EXPLAIN ANALYZE` prints, so the page, its
  * lesson and its challenge all quote the numbers the engine gives.
  */
 
-export type PairKinds = 'dependencies' | 'ndistinct' | 'both';
-export const PAIR_KINDS: readonly PairKinds[] = ['dependencies', 'ndistinct', 'both'];
+export type PairKinds = 'dependencies' | 'ndistinct' | 'both' | 'mcv';
+export const PAIR_KINDS: readonly PairKinds[] = ['dependencies', 'ndistinct', 'both', 'mcv'];
 export const isPairKinds = (raw: string | null): raw is PairKinds => PAIR_KINDS.includes(raw as PairKinds);
 export const kindsOf = (k: PairKinds): ExtendedStatisticsKind[] => (k === 'both' ? ['dependencies', 'ndistinct'] : [k]);
 
 export const PAIR_STATISTICS_NAME = 'dept_office';
 
 export interface PairQuery {
-  id: 'and' | 'group' | 'distinct';
+  id: 'and' | 'wrong' | 'rare' | 'group' | 'distinct';
   label: string;
   sql: string;
 }
 
 export const PAIR_QUERIES: readonly PairQuery[] = [
   { id: 'and', label: 'Both columns equal', sql: "SELECT * FROM employees WHERE department = 'engineering' AND office = 'building-1'" },
+  { id: 'wrong', label: 'Wrong office', sql: "SELECT * FROM employees WHERE department = 'engineering' AND office = 'building-2'" },
+  { id: 'rare', label: 'Unlisted match', sql: "SELECT * FROM employees WHERE department = 'legal' AND office = 'building-6'" },
   { id: 'group', label: 'Grouped by both', sql: 'SELECT department, office, COUNT(*) FROM employees GROUP BY department, office' },
   { id: 'distinct', label: 'Distinct pairs', sql: 'SELECT DISTINCT department, office FROM employees' },
 ];
@@ -77,7 +79,7 @@ export function estimateOf(sql: string, db: Database, actual: number): PairEstim
 
 const PLAIN = DATASETS.employees.make();
 
-/** The three queries, each without a statistics object and with `dept_office` of `kinds`. */
+/** The five queries, each without a statistics object and with `dept_office` of `kinds`. */
 export function pairRows(kinds: PairKinds): PairRow[] {
   const db = withPairStatistics(PLAIN, kinds);
   return PAIR_QUERIES.map((query) => {

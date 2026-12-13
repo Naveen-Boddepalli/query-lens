@@ -1219,7 +1219,7 @@ export const CHALLENGES: Challenge[] = [
         A statistics object has kinds. <code className="font-mono">ndistinct</code> counts the distinct pairs, which a{' '}
         <code className="font-mono">GROUP BY</code> of both needs; an <code className="font-mono">AND</code> of two
         equalities needs to know how far one column fixes the other — the{' '}
-        <code className="font-mono">dependencies</code> kind. Leave the kinds out and you get both.
+        <code className="font-mono">dependencies</code> kind. Omitting the kinds includes all three.
       </>
     ),
     starter: 'CREATE STATISTICS dept_office (ndistinct) ON department, office FROM employees;',
@@ -1243,6 +1243,30 @@ export const CHALLENGES: Challenge[] = [
         rows for an office the department never uses.
       </>
     ),
+  },
+  {
+    id: 'which-office',
+    title: 'Which office does engineering use?',
+    difficulty: 'Intermediate',
+    category: 'Query Planning',
+    dataset: 'employees',
+    requirements: [
+      'Define statistics on department and office',
+      'Estimate ten engineering employees in building-1 and zero in building-2',
+    ],
+    brief: <>The dependency predicts ten rows for either office. Change the statistics so the planner can tell the two pairs apart.</>,
+    hint: <>The <code className="font-mono">mcv</code> kind records frequent pairs and their counts.</>,
+    starter: 'CREATE STATISTICS offices (dependencies) ON department, office FROM employees;',
+    check: (r) => {
+      if (r.error || r.statistics?.table !== 'employees') return false;
+      const db = DATASETS.employees.make();
+      db.tables.employees!.statistics = [r.statistics.definition];
+      return PAIR_QUERIES.filter((q) => q.id === 'and' || q.id === 'wrong').every((q) => {
+        const actual = runQuery(q.sql, db).rows.length;
+        return estimateOf(q.sql, db, actual).estimate === actual;
+      });
+    },
+    misconception: <>An unlisted pair can still occur. Here the independent estimate rounds to zero even for legal in building-6, which has ten rows.</>,
   },
 ];
 

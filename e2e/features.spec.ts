@@ -2248,7 +2248,20 @@ test('the plan can be read as relational algebra, and copied as a σ π ⋈ γ e
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('\\sigma_{age > 30}');
 });
 
-test('CREATE STATISTICS on the correlated columns, and EXPLAIN ANALYZE prints both estimates (plan.md §28.5 Q1)', async ({ page }) => {
+test('which office challenge distinguishes a dependency from a frequent pair', async ({ page }) => {
+  await page.goto('/challenges/which-office');
+  const run = page.getByRole('button', { name: 'Run & check' });
+  await run.click();
+  await expect(page.getByText(/Not there yet/)).toBeVisible();
+  await page.locator('.cm-content').click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('CREATE STATISTICS offices (mcv) ON department, office FROM employees;');
+  await run.click();
+  await expect(page.getByText('✓ Solved.')).toBeVisible();
+  await expect(page.getByText(/An unlisted pair can still occur/)).toBeVisible();
+});
+
+test('CREATE STATISTICS on the correlated columns, and EXPLAIN ANALYZE compares all three estimates (plan.md §28.5 Q1)', async ({ page }) => {
   await page.goto('/playground?x=0');
   await page.getByRole('button', { name: 'employees', exact: true }).click();
   const editor = page.locator('.cm-content');
@@ -2264,7 +2277,7 @@ test('CREATE STATISTICS on the correlated columns, and EXPLAIN ANALYZE prints bo
   await page.getByRole('button', { name: 'Correlated AND' }).click();
   await page.getByRole('button', { name: /^Run/ }).click();
   await page.getByLabel('Scrub to step').press('End');
-  await expect(page.getByRole('cell', { name: /SeqScan employees .*est ~10 rows, ~0 without dept_office; actual 10 rows/ })).toBeVisible();
+  await expect(page.getByRole('cell', { name: /SeqScan employees .*est ~10 rows \(mcv dept_office\), ~10 dependencies, ~0 without; actual 10 rows/ })).toBeVisible();
   await expect(page.getByText(/SeqScan employees.*q-error/)).toHaveCount(0);
 });
 
@@ -2362,11 +2375,17 @@ test('the histogram tool’s extended-statistics section: each kind fixes its ow
   const row = (name: string) => section.getByRole('row', { name: new RegExp(`^${name}`) });
   await expect(row('Both columns equal')).toHaveText(/10\s*0 · 11\.00×\s*10 · 1\.00×/);
   await expect(row('Grouped by both')).toHaveText(/25\s*250 · 9\.65×\s*250 · 9\.65×/);
-  await section.getByRole('radio', { name: 'ndistinct' }).click();
+  await section.getByRole('radio', { name: 'ndistinct', exact: true }).click();
   await expect(row('Both columns equal')).toHaveText(/0 · 11\.00×\s*0 · 11\.00×/);
   await expect(row('Distinct pairs')).toHaveText(/250 · 9\.65×\s*25 · 1\.00×/);
   await expect(section).toContainText('CREATE STATISTICS dept_office (ndistinct) ON department, office FROM employees;');
   await expect.poll(() => page.url()).toContain('xs=ndistinct');
+  await section.getByRole('radio', { name: 'mcv' }).click();
+  await expect(row('Both columns equal')).toHaveText(/10 · 1\.00×/);
+  await expect(row('Wrong office')).toHaveText(/0 · 1\.00×\s*0 · 1\.00×/);
+  await expect(row('Unlisted match')).toHaveText(/0 · 11\.00×\s*0 · 11\.00×/);
+  await expect(section).toContainText('200/250 remaining');
+  await expect.poll(() => page.url()).toContain('xs=mcv');
 });
 
 test('the parallel tool runs morsels on scripted workers, and work stealing outruns the slow one', async ({ page }) => {

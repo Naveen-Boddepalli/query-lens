@@ -235,7 +235,9 @@ describe('most-common pairs', () => {
     expect(explain(wrong, db).join(' ')).toContain('est ~0 rows (mcv pairs), ~10 dependencies, ~0 without) Result: 0 rows');
     const rare = "SELECT * FROM employees WHERE 'building-6' = office AND department = 'legal'";
     expect(runQuery(rare, db).rows).toHaveLength(10);
-    expect(priced(rare, db)).toMatchObject({ estRows: 0, estBasis: expect.stringContaining('200/250 remaining') });
+    const fallback = priced(rare, db);
+    expect(fallback.estRows).toBe(0);
+    expect(fallback.estBasis).toContain('200/250 remaining');
   });
 
   it('caps an unlisted estimate at the remaining row count and keeps the snapshot until refreshed', () => {
@@ -246,7 +248,9 @@ describe('most-common pairs', () => {
     expect(priced(wrong, db).estRows).toBe(1);
     t.rows.push(...t.rows.slice(0, 10));
     // The scan scales the old 10/51 frequency by the current 61 rows.
-    expect(priced(CORRELATED, db)).toMatchObject({ estRows: 12, estBasis: expect.stringContaining('10/51') });
+    const stale = priced(CORRELATED, db);
+    expect(stale.estRows).toBe(12);
+    expect(stale.estBasis).toContain('10/51');
     t.stats = analyzeTable(t);
     expect(priced(CORRELATED, db).estRows).toBe(20);
   });
