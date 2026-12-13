@@ -11,6 +11,10 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Most-common pairs** (plan.md §29.5 V3). `CREATE STATISTICS` accepts `mcv` and now defaults to all three
+  kinds. `EXPLAIN` compares the pair count with dependency and independent estimates. The Histograms lesson
+  and *Which office does engineering use?* challenge show why a pair missing from the list can still occur.
+
 - **Free-space maps** (plan.md §29.5 K3). Durability shows where the next insert will go. Logged inserts reuse
   slots released by committed deletes and rolled-back inserts. Checkpoints save the map pages, and recovery
   replays later changes. Row-lock schedules follow the same slot order. On Versions, inserts and updates can

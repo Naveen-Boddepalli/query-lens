@@ -414,17 +414,22 @@ as words only there, so a column may still be called `buckets`.
 
 ```sql
 CREATE STATISTICS dept_office ON department, office FROM employees;
-CREATE STATISTICS dept_office (dependencies) ON department, office FROM employees;
+EXPLAIN ANALYZE SELECT * FROM employees
+WHERE department = 'engineering' AND office = 'building-1';
 ```
 
-PostgreSQL's statement (plan.md §28.5 Q1): an extended statistics object over two columns of one table, which tells
-the planner they are not independent. `dependencies` records how far each column fixes the other, for an `AND` of an
-equality on each; `ndistinct` the number of distinct pairs, for a `GROUP BY` or `DISTINCT` of both; with no kinds
-named, both. It changes no rows. Its result is what it would hold now, one row per dependency or count, and every
-later query in the session reads it — at once on a table that has never been `ANALYZE`d, and from the next `ANALYZE`
-on one that has, as in PostgreSQL. `EXPLAIN` then prints the estimate it replaced beside the new one:
-`est ~10 rows, ~0 without dept_office`. Exactly two columns; no `mcv` kind; no `DROP STATISTICS` — choosing the
-dataset again starts its tables with none. See [Statistics](/docs/reference/limits#statistics).
+Use exactly two columns of one table. Omit the kinds to get all three, or name a subset, as in
+`CREATE STATISTICS pairs (mcv) ON department, office FROM employees`.
+
+- `dependencies` measures how far each column determines the other.
+- `ndistinct` counts pairs for `GROUP BY` and `DISTINCT`.
+- `mcv` lists up to five frequent pairs, with their row counts. For two literal equalities it takes
+  precedence over dependencies. The scan above prints `est ~10 rows (mcv dept_office), ~10 dependencies, ~0 without`.
+  The dependency estimate is shown for comparison even with an `mcv`-only definition.
+
+The statement returns the current statistics and changes no rows. The planner reads live rows until the first
+`ANALYZE`. After that, run `ANALYZE` again to include new definitions or refresh counts. There is no
+`DROP STATISTICS`. Choosing the dataset again starts its tables with none. See [Statistics](/docs/reference/limits#statistics).
 
 ## DELETE, INSERT, UPDATE
 
@@ -477,7 +482,7 @@ with a generic syntax error:
 | `EXISTS` under `OR`, or in `HAVING`, `DELETE` or `UPDATE` | *EXISTS has to be one of the conditions WHERE joins with AND* — it runs as a semi-join, which keeps or drops whole rows. |
 | `BEGIN` / `COMMIT` / `ROLLBACK` | In the Playground with the write-ahead log on (*Durability*): one session, one transaction at a time — see [the limits](/docs/reference/limits#transactions). Without the log: *`BEGIN`, `COMMIT` and `ROLLBACK` run on the write-ahead log, and none is on for this database.* Two sessions sharing a table run in the Playground's *Two sessions* dialog, its own log on, and in [Transaction schedules](/tools/schedule). An isolation level is chosen there, not typed; so is *Versions*, where `VACUUM` (or `VACUUM t`) takes away the versions no snapshot can see. |
 | `CREATE TABLE`, `CREATE INDEX` and every other `CREATE` | *The one CREATE QueryLens runs is CREATE STATISTICS name ON a, b FROM t. Edit the seed data to change a table.* |
-| `CREATE STATISTICS s (mcv) …`, or on one or three columns | *QueryLens builds dependencies and ndistinct statistics, not mcv.* — or *QueryLens's extended statistics cover exactly two columns, not 3.* |
+| `CREATE STATISTICS` on one or three columns | *QueryLens's extended statistics cover exactly two columns, not 3.* |
 | `DROP` | *QueryLens only runs SELECT, DELETE, INSERT and UPDATE. Edit the seed data to change the table.* |
 
 ## The seed tables
