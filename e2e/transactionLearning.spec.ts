@@ -92,8 +92,8 @@ test('the challenge index has the two groups and a count over all of them', asyn
   await expect(page.getByRole('heading', { name: 'Queries', level: 2 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Transactions and durability', level: 2 })).toBeVisible();
   const section = page.getByRole('region', { name: 'Transactions and durability' });
-  // Sixteen, two-phase commit's and Raft's since plan.md §27.5 X2 and X3, and replication's since §28.5 R1.
-  await expect(section.getByRole('listitem')).toHaveCount(19);
+  // K3 adds the slot reuse schedule to the transaction challenges.
+  await expect(section.getByRole('listitem')).toHaveCount(20);
   await section.getByRole('link', { name: /Read a value that never existed/ }).click();
   await expect(page).toHaveURL(/\/challenges\/read-the-unreal$/);
   // Thirty query challenges come first (plan.md §28.5 Q1, Q3 and Q4 added one each), then two lock scripts, so this
@@ -135,12 +135,29 @@ test('a schedule challenge runs a script, says what each step did, and remembers
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
 
   // Next goes on to the following challenge, and the index remembers.
-  await page.getByRole('link', { name: /Next: Make a statement wait/ }).click();
-  await expect(page).toHaveURL(/\/challenges\/make-it-wait$/);
+  await page.getByRole('link', { name: /Next: Fill the middle slot/ }).click();
+  await expect(page).toHaveURL(/\/challenges\/reuse-the-slot$/);
   await page.goto('/challenges');
   await expect(page.getByText(/^1 of \d+ solved$/)).toBeVisible();
   await page.getByRole('button', { name: 'Reset progress' }).click();
   await expect(page.getByText(/^0 of \d+ solved$/)).toBeVisible();
+});
+
+test('moving commit before the insert frees the middle slot', async ({ page }) => {
+  await page.goto('/challenges/reuse-the-slot');
+  await page.getByRole('button', { name: 'Run & check' }).click();
+  await expect(page.getByText(/Not there yet/)).toBeVisible();
+  await expect(page.getByText('1, 3, 4', { exact: true })).toBeVisible();
+  await solve(page, [
+    'A: BEGIN',
+    'A: DELETE FROM accounts WHERE id = 2',
+    'A: COMMIT',
+    "B: INSERT INTO accounts VALUES (4, 'Devi', 100)",
+  ].join('\n'));
+  await expect(page.getByText('✓ Solved.')).toBeVisible();
+  await expect(page.getByText('1, 4, 3', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: /Next: Make a statement wait/ }).click();
+  await expect(page).toHaveURL(/\/challenges\/make-it-wait$/);
 });
 
 test('a script that is not a script says which line, and runs nothing', async ({ page }) => {
