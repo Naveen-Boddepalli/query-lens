@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { DEFAULT_ENGINE_OPTIONS, runQuery } from '../engine/index.ts';
 import type { Database, PlanNode, RunResult, WhyNot } from '../engine/index.ts';
 import { WhyNotNote } from './WhyNotNote.tsx';
-import { btnPrimary, panelSurface } from './primitives.ts';
+import { fkDatabase, fkSql } from './joinShapeExplorer.ts';
+import { btnPrimary, panelSurface, segBase, segOff, segOn } from './primitives.ts';
 
 /**
  * plan.md §28.5 I4: the bushy plan the search prices, run by the engine. With every join a nested loop — the one
@@ -10,9 +11,15 @@ import { btnPrimary, panelSurface } from './primitives.ts';
  * that is itself a join read through a `Materialize`; with `bushyJoins: false` the same query runs left-deep. Both runs
  * are the engine's own, their counters read off the trace's end (plan.md §28.5 I1 keeps them exact when the steps are
  * cut), so nothing here is priced or counted on the page.
+ *
+ * plan.md §29.5 V4: the same, with every join a hash join whose build side has the pool's frames, on a chain from the
+ * shape explorer where a bushy plan builds on a small result and partitions the big table once.
  */
 
 const NESTED_LOOPS = { ...DEFAULT_ENGINE_OPTIONS, joinStrategy: 'nested-loop' } as const;
+const HASH_WITH_MEMORY = { ...DEFAULT_ENGINE_OPTIONS, joinStrategy: 'hash', hashJoinMemory: 'pool' } as const;
+const HASH_SIZES = [60, 60, 60, 2000] as const;
+type Mode = 'nested-loop' | 'hash';
 /** Only the first steps are kept: the plan and the rewrite are among them, and the counters cover the whole run. */
 const KEPT_STEPS = 500;
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -68,12 +75,16 @@ function PlanOutline({ node }: { node: PlanNode }) {
 }
 
 export function BushyRun({ sql, db }: { sql: string; db: Database }) {
-  const [runs, setRuns] = useState<{ bushy: Run; leftDeep: Run } | null>(null);
+  const [mode, setMode] = useState<Mode>('nested-loop');
+  const [runs, setRuns] = useState<{ mode: Mode; bushy: Run; leftDeep: Run } | null>(null);
+  const hashDb = useMemo(() => fkDatabase('chain', HASH_SIZES), []);
 
   function run() {
+    const [query, data, options] = mode === 'hash' ? [fkSql('chain'), hashDb, HASH_WITH_MEMORY] : [sql, db, NESTED_LOOPS];
     setRuns({
-      bushy: summarize(runQuery(sql, db, NESTED_LOOPS, { traceBudget: KEPT_STEPS })),
-      leftDeep: summarize(runQuery(sql, db, { ...NESTED_LOOPS, bushyJoins: false }, { traceBudget: KEPT_STEPS })),
+      mode,
+      bushy: summarize(runQuery(query, data, options, { traceBudget: KEPT_STEPS })),
+      leftDeep: summarize(runQuery(query, data, { ...options, bushyJoins: false }, { traceBudget: KEPT_STEPS })),
     });
   }
 
@@ -90,12 +101,38 @@ export function BushyRun({ sql, db }: { sql: string; db: Database }) {
         The engine runs it
       </h2>
       <p className="text-label leading-relaxed text-ink-dim">
-        When every join is a nested loop, the one algorithm the search above prices, the planner runs the cheapest plan of
-        any shape. A join whose inner side is itself a join reads it through a <code className="font-mono text-ink">Materialize</code>:
+        When every join is a nested loop, the planner runs the cheapest plan of any shape, as the search above prices it. A join whose inner side is itself a join reads it through a <code className="font-mono text-ink">Materialize</code>:
         the inner join runs once, before the outer side is read, and its rows are written to pages of their own through the
         buffer pool. Every outer row then rescans those pages instead of running the join again. Run the demo query both
         ways, bushy and with bushy plans turned off, and compare what each read.
       </p>
+      <p className="text-label leading-relaxed text-ink-dim">
+        Hash joins run bushy too, when a hash join&rsquo;s build side is held to the pool&rsquo;s{' '}
+        {DEFAULT_ENGINE_OPTIONS.bufferFrames} frames. A bigger one is partitioned first, both sides written out and read
+        back, and a left-deep plan pays for that at every step where a bushy one can build on a small joined result. No
+        <code className="font-mono text-ink"> Materialize</code> is needed: a hash join reads its build side once. The
+        demo below is a chain of tables A, B and C, of 60 rows each, and D, of 2,000.
+      </p>
+      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Run every join as">
+        {(
+          [
+            ['nested-loop', 'Nested loops, the demo query'],
+            ['hash', `Hash joins, ${String(DEFAULT_ENGINE_OPTIONS.bufferFrames)} pages of memory`],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="radio"
+            aria-checked={mode === key}
+            onClick={() => { setMode(key); }}
+            className={`${segBase} ${mode === key ? segOn : segOff}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === 'hash' && <pre className="overflow-x-auto font-mono text-label whitespace-pre-wrap text-ink">{fkSql('chain')}</pre>}
       <div>
         <button type="button" className={btnPrimary} onClick={run}>
           {runs ? 'Run both again' : 'Run both'}
@@ -138,7 +175,17 @@ export function BushyRun({ sql, db }: { sql: string; db: Database }) {
               ))}
             </tbody>
           </table>
-          {runs.bushy.whyNot && (
+          {runs.bushy.whyNot && runs.mode === 'hash' && (
+            <p className="text-label leading-relaxed text-ink-dim">
+              {runs.leftDeep.writes > 0
+                ? `With bushy plans off, ${fmt(runs.leftDeep.writes)} pages of partitions were written and read back. A partition’s last page is often part full, so the count can run a little over the price, which counts whole pages.`
+                : 'Neither run partitioned anything.'}{' '}
+              {runs.bushy.writes === 0
+                ? 'The bushy plan wrote nothing: every build side it chose fit in memory.'
+                : `The bushy plan wrote ${fmt(runs.bushy.writes)}: it partitions too, but the big table only once.`}
+            </p>
+          )}
+          {runs.bushy.whyNot && runs.mode === 'nested-loop' && (
             <p className="text-label leading-relaxed text-ink-dim">
               {runs.bushy.reads + runs.bushy.writes === runs.bushy.whyNot.chosen.estPages &&
               runs.leftDeep.reads === runs.bushy.whyNot.runnerUp.estPages

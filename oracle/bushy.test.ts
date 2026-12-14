@@ -1,12 +1,13 @@
 // @vitest-environment node
 /**
- * Bushy plans that run (plan.md §28.5 I4), against SQLite and against T4's bushy search.
+ * Bushy plans that run (plan.md §28.5 I4, §29.5 V4), against SQLite and against T4's bushy search.
  *
  * The general differential joins at most three tables, and over three a bushy plan almost never beats the best
  * left-deep one: the two-pairs shape that wins, `(A ⋈ B) ⋈ (C ⋈ D)`, needs four. So this suite makes its own: four
  * tables joined by foreign keys in a chain or a star, sized so that a small table sits at both ends of a big one —
  * the explorer's winning shape — about as often as not, and written in a random order of `JOIN`s. Each query runs with
- * nested loops, the one algorithm the bushy search prices, and must:
+ * nested loops, or (plan.md §29.5 V4) with hash joins whose build side has the pool's frames of memory — the two
+ * algorithms the bushy search prices — and must:
  *
  * - return SQLite's rows, whichever shape ran;
  * - run bushy exactly when the search (`searchJoinShapes`, the explorer's model — §28.6 rule 11) prices a bushy tree
@@ -121,8 +122,8 @@ const caseArb: fc.Arbitrary<Case> = fc
         bufferFrames: fc.integer({ min: 4, max: 12 }),
         rowsPerPage: fc.integer({ min: 1, max: 6 }),
         policy: fc.constantFrom<ReplacementPolicyName>('lru', 'clock'),
-        joinStrategy: fc.constant('nested-loop' as const),
-      }),
+        joinStrategy: fc.constantFrom<'nested-loop' | 'hash'>('nested-loop', 'hash'),
+      }).map((o) => (o.joinStrategy === 'hash' ? { ...o, hashJoinMemory: 'pool' as const } : o)),
     });
   })
   .map(({ shape, tables, order, where, options }) => ({ shape, tables: [...tables], order: order.order, on: order.on, where, options }));
@@ -135,7 +136,7 @@ function sqlOf(c: Case): string {
   return `SELECT ${COLUMNS.join(', ')} FROM ${c.order[0]} ${joins}${where}`;
 }
 
-const seen = { bushy: 0, leftDeep: 0, twoPairs: 0, withRows: 0, bushyWithWhere: 0 };
+const seen = { bushy: 0, leftDeep: 0, twoPairs: 0, withRows: 0, bushyWithWhere: 0, hashBushy: 0, hashLeftDeep: 0 };
 
 function check(c: Case): void {
   const sql = sqlOf(c);
@@ -167,7 +168,8 @@ function check(c: Case): void {
     bColumn: keyOf(pair),
     bNdistinct: ndistinct(byName.get(pair[1])!, keyOf(pair)),
   }));
-  const search = searchJoinShapes(nodes, edges, rpp, { connectedOnly: true });
+  const hash = c.options.joinStrategy === 'hash';
+  const search = searchJoinShapes(nodes, edges, rpp, { connectedOnly: true, ...(hash ? { algorithm: 'hash' as const, memPages: c.options.bufferFrames } : {}) });
   const best = search.bushy.get(search.fullMask)!;
   const left = search.leftDeep.get(search.fullMask)!;
   const shouldRunBushy = !isLeftDeep(best.tree) && best.pages < left.pages;
@@ -181,22 +183,27 @@ function check(c: Case): void {
       throw new Disagreement(sql, `the engine priced bushy at ${String(fired.whyNot?.chosen.estPages)} and left-deep at ${String(fired.whyNot?.runnerUp.estPages)}; the search says ${String(best.pages)} and ${String(left.pages)}`);
     }
     seen.bushy += 1;
+    if (hash) seen.hashBushy += 1;
     if (c.where) seen.bushyWithWhere += 1;
     if (best.tree.kind === 'join' && best.tree.outer.kind === 'join' && best.tree.inner.kind === 'join') seen.twoPairs += 1;
   } else {
     seen.leftDeep += 1;
+    if (hash) seen.hashLeftDeep += 1;
   }
 }
 
-describe('bushy plans that run (plan.md §28.5 I4)', () => {
-  it('return SQLite’s rows, and run bushy exactly when the bushy search prices it cheaper', () => {
+describe('bushy plans that run (plan.md §28.5 I4, §29.5 V4)', () => {
+  it('return SQLite’s rows, and run bushy exactly when the bushy search prices it cheaper, under nested loops and hash joins', () => {
     fc.assert(fc.property(caseArb, check), oracleParams());
-    // Measured at 1,000 cases on seeds 1–3: 332–368 bushy (228–254 of them two pairs, 212–252 under a WHERE), 632–668
-    // left-deep, 712–730 with rows.
-    expect(seen.bushy).toBeGreaterThan(250);
-    expect(seen.leftDeep).toBeGreaterThan(450);
-    expect(seen.twoPairs).toBeGreaterThan(170);
-    expect(seen.bushyWithWhere).toBeGreaterThan(150);
-    expect(seen.withRows).toBeGreaterThan(550);
+    // Measured at 1,000 cases on seeds 1–3, about half of them hash joins with a memory budget (plan.md §29.5 V4):
+    // 221–240 bushy (51–67 of them hash, 131–133 two pairs, 149–158 under a WHERE), 760–779 left-deep (423–479 hash),
+    // 712–730 with rows.
+    expect(seen.bushy).toBeGreaterThan(180);
+    expect(seen.leftDeep).toBeGreaterThan(650);
+    expect(seen.twoPairs).toBeGreaterThan(100);
+    expect(seen.bushyWithWhere).toBeGreaterThan(120);
+    expect(seen.withRows).toBeGreaterThan(600);
+    expect(seen.hashBushy).toBeGreaterThan(35);
+    expect(seen.hashLeftDeep).toBeGreaterThan(350);
   });
 });

@@ -35,6 +35,7 @@
  * *show* (rather than something that already ran) when a `LEFT JOIN` keeps a chain out of scope.
  */
 
+import { gracePrice } from './hashMemory.ts';
 import type { JoinClause, SelectStatement, TableRef } from '../parser/index.ts';
 import type { Table } from '../types.ts';
 import { ndistinct } from './cost.ts';
@@ -99,6 +100,19 @@ export interface JoinOrderResult {
 }
 
 const clampRows = (value: number): number => Math.max(0, Math.round(value));
+
+/**
+ * Hash joins with a memory budget (plan.md §29.5 V4), when every join is forced to one: each table added is the build
+ * side, so a step costs `left.pages + right.pages` plus any partitioning a build side too big for `memPages` needs
+ * (`hashMemory.ts`). Absent, a step is priced as a nested loop, as it always was.
+ */
+export interface HashPricing {
+  memPages: number;
+  rowsPerPage: number;
+}
+
+const stepPages = (prev: { rows: number; pages: number }, t: JoinOrderNode, hash: HashPricing | undefined): number =>
+  hash ? prev.pages + t.pages + gracePrice(t.rows, prev.rows, hash.rowsPerPage, hash.memPages).pages : prev.pages + prev.rows * t.pages;
 const popcount = (mask: number): number => {
   let count = 0;
   for (let m = mask; m !== 0; m >>>= 1) count += m & 1;
@@ -114,6 +128,7 @@ export function runJoinOrderDP(
   nodes: readonly JoinOrderNode[],
   edges: readonly JoinOrderEdge[],
   estimate: JoinOrderEstimate = 'step',
+  hash?: HashPricing,
 ): JoinOrderResult {
   const n = nodes.length;
   if (n === 0) throw new Error('unreachable: runJoinOrderDP needs at least one table');
@@ -163,10 +178,12 @@ export function runJoinOrderDP(
           if (!viaEdge || rows < viaEdge.rows) viaEdge = { rows };
         }
         const rows = subsetRows ? subsetRows.get(mask)! : viaEdge ? viaEdge.rows : clampRows(prev.rows * t.rows);
-        const pages = prev.pages + prev.rows * t.pages;
+        const pages = stepPages(prev, t, hash);
         candidates.push({ addedTable: t.name, viaEdge: viaEdge !== null, rows, pages });
       }
 
+      // A hash join needs a key: under hash pricing a step with no predicate is tried only when no other step has one.
+      if (hash && candidates.some((c) => c.viaEdge)) candidates.splice(0, candidates.length, ...candidates.filter((c) => c.viaEdge));
       candidates.sort((a, b) => a.pages - b.pages);
       const winner = candidates[0]!;
       const winnerBit = 1 << indexOf.get(winner.addedTable)!;
@@ -195,6 +212,7 @@ export function costOfOrder(
   edges: readonly JoinOrderEdge[],
   order: readonly string[],
   estimate: JoinOrderEstimate = 'step',
+  hash?: HashPricing,
 ): { rows: number; pages: number } {
   const byName = new Map(nodes.map((t) => [t.name, t]));
   const subsetRows = estimate === 'subset' ? subsetRowEstimates(nodes, edges) : null;
@@ -220,7 +238,7 @@ export function costOfOrder(
       const candidateRows = clampRows((rows * t.rows) / Math.max(1, tDistinct));
       if (bestRows === null || candidateRows < bestRows) bestRows = candidateRows;
     }
-    pages = pages + rows * t.pages;
+    pages = stepPages({ rows, pages }, t, hash);
     mask |= bitOf.get(t.name) ?? 0;
     rows = subsetRows ? subsetRows.get(mask)! : (bestRows ?? clampRows(rows * t.rows));
     soFar.push(t.name);
@@ -341,10 +359,11 @@ export function reorderJoinsIfCheaper(
   tables: Record<string, Table>,
   rowsPerPage: number,
   estimate: JoinOrderEstimate = 'step',
+  hash?: HashPricing,
 ): { from: TableRef; joins: JoinClause[] } | null {
   if (!isReorderableChain(ast)) return null;
   const { nodes, edges } = joinGraphFromAst(ast, tables, rowsPerPage);
-  const winner = runJoinOrderDP(nodes, edges, estimate).winner;
+  const winner = runJoinOrderDP(nodes, edges, estimate, hash).winner;
   const written = writtenOrderFromAst(ast);
   if (winner.tables.join('\u0000') === written.join('\u0000')) return null;
   return rebuildJoinsForOrder(ast, edges, winner.tables);

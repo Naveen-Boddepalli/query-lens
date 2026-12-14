@@ -38,6 +38,8 @@ import {
   reorderJoinsIfCheaper,
 } from './planner/index.ts';
 import type { CompoundMember, Plan } from './planner/index.ts';
+import { GRACE_MAX_LEVELS, graceFanOut, pagesFor } from './planner/hashMemory.ts';
+import type { HashPricing } from './planner/joinOrder.ts';
 import { VersionWriter, nextRowOf } from './exec/versions.ts';
 import { buildHeap, createBufferPool, PoolExhausted } from './storage/index.ts';
 import type { LogRefusal, StatementLog } from './recovery/engineLog.ts';
@@ -126,6 +128,7 @@ function applyCostOrder(
   db: Database,
   rowsPerPage: number,
   estimate: EngineOptions['joinOrderEstimate'],
+  hash?: HashPricing,
 ): { ast: SelectStatement; writtenOrder?: readonly string[] } {
   if (!isReorderableChain(ast)) return { ast };
   const names = [ast.from.name, ...(ast.joins ?? []).map((j) => j.table.name)];
@@ -135,7 +138,7 @@ function applyCostOrder(
     if (!t) return { ast };
     tables[name] = t;
   }
-  const reordered = reorderJoinsIfCheaper(ast, tables, rowsPerPage, estimate);
+  const reordered = reorderJoinsIfCheaper(ast, tables, rowsPerPage, estimate, hash);
   return reordered ? { ast: { ...ast, from: reordered.from, joins: reordered.joins }, writtenOrder: names } : { ast };
 }
 
@@ -230,10 +233,39 @@ function reserveMaterializeBases(plan: Plan, tables: Record<string, Table>, rows
   return { bases, end: next };
 }
 
+/**
+ * Each hash join that may partition (plan.md §29.5 V4) — a plain inner hash join with a memory budget — gets a block of
+ * page ids from `pageBase` for its partitions: every pass, at most `GRACE_MAX_LEVELS`, writes both sides once, each
+ * side at most the product of its tables' rows (an empty one counted as one), and each partition may leave a last page
+ * part full. Only a range of ids: the pool counts the pages written, not the ones reserved.
+ */
+function reserveGraceBases(plan: Plan, tables: Record<string, Table>, options: EngineOptions, pageBase: number): { bases: Map<Plan, number>; end: number } {
+  const bases = new Map<Plan, number>();
+  let next = pageBase;
+  const most = (side: Plan) => joinTablesOf(side).reduce((product, name) => product * Math.max(1, tables[name]!.rows.length), 1);
+  for (const j of joinsIn(plan)) {
+    if (j.algorithm !== 'hash' || j.joinType !== undefined || j.hashMemory === undefined) continue;
+    bases.set(j, next);
+    const partials = 2 * graceFanOut(j.hashMemory) ** GRACE_MAX_LEVELS;
+    next += GRACE_MAX_LEVELS * (pagesFor(most(j.right), options.rowsPerPage) + pagesFor(most(j.left), options.rowsPerPage) + partials);
+  }
+  return { bases, end: next };
+}
+
+/** Forced hash joins with a memory budget (plan.md §29.5 V4): the join-order search prices them, not nested loops. */
+const hashPricingOf = (options: EngineOptions): HashPricing | undefined =>
+  options.joinStrategy === 'hash' && options.hashJoinMemory === 'pool' ? { memPages: options.bufferFrames, rowsPerPage: options.rowsPerPage } : undefined;
+
+/** Whether a join's inner side is itself a join — materialized under nested loops, built under hash joins. */
+const isBushy = (plan: Plan): boolean => joinsIn(plan).some((j) => j.right.op === 'Join' || j.right.op === 'Materialize');
+
 /** The most rows a SELECT's own sorts can meet: its table's, times every joined table's (an empty one counted as one). */
 function worstCaseRowsOf(ast: SelectStatement, table: Table, joinTables: Record<string, Table>): number {
   return (ast.joins ?? []).reduce((product, j) => product * Math.max(1, joinTables[j.table.name]!.rows.length), table.rows.length);
 }
+
+/** A hash join's build-side budget in pages (plan.md §29.5 V4): the pool's frames, when the option asks for one. */
+const hashMemoryOf = (options: EngineOptions): number | undefined => (options.hashJoinMemory === 'pool' ? options.bufferFrames : undefined);
 
 /** A disk read is a miss, or a page read ahead of the request (plan.md §25.4 F7) — both cost the same I/O. */
 function diskReads(pool: { stats: { misses: number; prefetches: number } }): number {
@@ -379,7 +411,7 @@ export function runQuery(
   // ever set alongside a real change, and is threaded through to `emitPlanEvents` so the trace can say so.
   const { ast, writtenOrder: writtenJoinOrder } =
     unnested.kind === 'select'
-      ? applyCostOrder(unnested, scoped, options.rowsPerPage, options.joinOrderEstimate)
+      ? applyCostOrder(unnested, scoped, options.rowsPerPage, options.joinOrderEstimate, hashPricingOf(options))
       : { ast: unnested, writtenOrder: undefined };
   const tableRef = ast.kind === 'insert' ? ast.into : ast.kind === 'update' || ast.kind === 'analyze' ? ast.table : ast.from;
 
@@ -629,6 +661,7 @@ export function runQuery(
     options.joinOrderEstimate,
     options.bushyJoins ?? true,
     options.subqueryStrategy,
+    hashMemoryOf(options),
   );
 
   // Every joined table gets its own heap, its pages numbered right after whatever came before it — so all of them
@@ -690,6 +723,10 @@ export function runQuery(
   const materialized = reserveMaterializeBases(plan, { ...joinTables, [table.name]: table }, options.rowsPerPage, pageBase);
   const materializeBases = materialized.bases;
   pageBase = materialized.end;
+  // Hash joins with a memory budget (plan.md §29.5 V4), each with a block for the partitions it may write.
+  const graced = reserveGraceBases(plan, { ...joinTables, [table.name]: table }, options, pageBase);
+  const graceBases = graced.bases;
+  pageBase = graced.end;
 
   // Every other sort the plan runs gets its own block of scratch page ids after those, in the order the sorts run —
   // a SortAggregate's own sort, then ORDER BY's Sort above it (plan.md §26 Feature 1), then a sort-based DISTINCT
@@ -725,12 +762,13 @@ export function runQuery(
               { table: joinTables[name]!, heap: joinHeaps[name]!, trees: joinTrees[name] ?? {} },
             ] as const),
             // A bushy plan may read the FROM table on an inner side (plan.md §28.5 I4), where a join finds it here.
-            ...(materializeBases.size > 0 ? [[table.name, { table, heap, trees }] as const] : []),
+            ...(isBushy(plan) ? [[table.name, { table, heap, trees }] as const] : []),
           ]),
         }
       : {}),
     ...(sortMergeBases.size > 0 ? { sortMergeBases } : {}),
     ...(materializeBases.size > 0 ? { materializeBases } : {}),
+    ...(graceBases.size > 0 ? { graceBases } : {}),
   }));
 }
 
@@ -814,7 +852,7 @@ function runCompound(
     }
     // Each SELECT scopes its own aliases (plan.md §27.5 S7).
     const scoped = scopedDatabase(member, db);
-    const { ast, writtenOrder } = applyCostOrder(member, scoped, options.rowsPerPage, options.joinOrderEstimate);
+    const { ast, writtenOrder } = applyCostOrder(member, scoped, options.rowsPerPage, options.joinOrderEstimate, hashPricingOf(options));
     const table = scoped.tables[ast.from.name];
     if (!table) return fail(noSuchTable(ast.from, db));
     const partners = partnerTablesOf(ast, scoped);
@@ -864,7 +902,7 @@ function runCompound(
     m.ast = exists.value;
   }
 
-  const planned = emitCompoundPlanEvents(emit, compound, prepared, options.rowsPerPage, options.aggregateStrategy ?? 'hash', options.joinStrategy, options.joinOrderEstimate, options.bushyJoins ?? true);
+  const planned = emitCompoundPlanEvents(emit, compound, prepared, options.rowsPerPage, options.aggregateStrategy ?? 'hash', options.joinStrategy, options.joinOrderEstimate, options.bushyJoins ?? true, hashMemoryOf(options));
 
   // Every stored table once: its heap, then all its indexes — a FROM table needs them, and an index nested-loop probes
   // one. A table read under an alias (plan.md §27.5 S7) reads the stored table's pages; `scopedAs` gives it its name.
@@ -894,6 +932,8 @@ function runCompound(
     pageBase = reserved.end;
     const materialized = reserveMaterializeBases(plan, memberTables, options.rowsPerPage, pageBase);
     pageBase = materialized.end;
+    const graced = reserveGraceBases(plan, memberTables, options, pageBase);
+    pageBase = graced.end;
     const worst = worstCaseRowsOf(m.ast, m.table, m.joinTables);
     const aggregateSortBase = pageBase;
     pageBase += spill(worst, findSortAggregate(plan) !== null);
@@ -910,10 +950,11 @@ function runCompound(
       distinctBase,
       ...(reserved.bases.size > 0 ? { sortMergeBases: reserved.bases } : {}),
       ...(materialized.bases.size > 0 ? { materializeBases: materialized.bases } : {}),
+      ...(graced.bases.size > 0 ? { graceBases: graced.bases } : {}),
       joinPartners: Object.fromEntries([
         ...partnerNames.map((name) => [name, scopedAs(m.joinTables[name]!)] as const),
-        // A bushy member may read its FROM table on an inner side (plan.md §28.5 I4).
-        ...(materialized.bases.size > 0 ? [[m.table.name, scopedAs(m.table)] as const] : []),
+        // A bushy member may read its FROM table on an inner side (plan.md §28.5 I4, §29.5 V4).
+        ...(isBushy(plan) ? [[m.table.name, scopedAs(m.table)] as const] : []),
       ]),
       worst,
     };
@@ -966,6 +1007,7 @@ function runCompound(
       ...(Object.keys(part.joinPartners).length > 0 ? { joinPartners: part.joinPartners } : {}),
       ...(part.sortMergeBases ? { sortMergeBases: part.sortMergeBases } : {}),
       ...(part.materializeBases ? { materializeBases: part.materializeBases } : {}),
+      ...(part.graceBases ? { graceBases: part.graceBases } : {}),
     });
   }
   planned.distincts.forEach((d, i) => contexts.set(d, { ...top, distinctBase: distinctBases[i]! }));

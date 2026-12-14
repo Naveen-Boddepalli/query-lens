@@ -1,8 +1,9 @@
-/** plan.md §27.5 T4 — the join-order page's shape explorer: foreign-key graphs, and every one its menus make. */
+/** plan.md §27.5 T4, §29.5 V4 — the join-order page's shape explorer: foreign-key graphs, and every one its menus make. */
 
 import { describe, expect, it } from 'vitest';
 import { searchJoinShapes, treeText } from '../../engine/planner/index.ts';
-import { fkGraph, sweepShapes } from '../joinShapeExplorer.ts';
+import { DEFAULT_ENGINE_OPTIONS, runQuery } from '../../engine/index.ts';
+import { fkDatabase, fkGraph, fkSql, searchPriced, sweepShapes } from '../joinShapeExplorer.ts';
 
 const RPP = 4;
 
@@ -33,5 +34,35 @@ describe('where a bushy plan wins (plan.md §27.5 T4)', () => {
     expect(sweep.best!.ratio).toBeGreaterThan(1.3);
     expect(sweep.best!.ratio).toBeLessThan(1.35);
     expect(treeText(sweep.best!.tree)).toBe('(A ⋈ B) ⋈ (C ⋈ D)');
+  });
+});
+
+describe('where a bushy plan wins under hash joins with memory (plan.md §29.5 V4)', () => {
+  const HASH = { algorithm: 'hash', memPages: 8 } as const;
+
+  it('wins more often, and by more: partitioning a big table once, against a small result, beats partitioning it at every step', () => {
+    const sweep = sweepShapes(RPP, HASH);
+    expect(sweep.bushyCheaper).toBeGreaterThan(sweepShapes(RPP).bushyCheaper);
+    expect(sweep.best!.ratio).toBeGreaterThan(2);
+    const { nodes, edges } = fkGraph('chain', [60, 60, 60, 2000], RPP);
+    const search = searchPriced(nodes, edges, RPP, HASH);
+    expect([search.leftDeep.get(search.fullMask)!.pages, search.bushy.get(search.fullMask)!.pages]).toEqual([3635, 1695]);
+    expect(treeText(search.bushy.get(search.fullMask)!.tree)).toBe('D ⋈ ((C ⋈ B) ⋈ A)');
+  });
+
+  it('builds tables with exactly the keys the graph says, and a query the engine runs bushy at the search’s price', () => {
+    const db = fkDatabase('chain', [60, 60, 60, 2000]);
+    expect(Object.values(db.tables).map((t) => [t.name, t.rows.length, t.columns])).toEqual([
+      ['A', 60, ['id', 'ab']],
+      ['B', 60, ['id', 'ab', 'bc']],
+      ['C', 60, ['id', 'bc', 'cd']],
+      ['D', 2000, ['id', 'cd']],
+    ]);
+    const sql = fkSql('chain');
+    expect(sql).toBe('SELECT A.id, B.id, C.id, D.id FROM A JOIN B ON A.ab = B.ab JOIN C ON B.bc = C.bc JOIN D ON C.cd = D.cd');
+    const result = runQuery(sql, db, { ...DEFAULT_ENGINE_OPTIONS, joinStrategy: 'hash', hashJoinMemory: 'pool' });
+    const step = result.events.find((e) => e.stage === 'optimize' && e.rule === 'bushy-join');
+    expect(step?.stage === 'optimize' ? step.whyNot?.chosen.estPages : null).toBe(1695);
+    expect(result.rows).toHaveLength(2000);
   });
 });

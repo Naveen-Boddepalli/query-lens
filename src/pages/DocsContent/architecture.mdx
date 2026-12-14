@@ -108,10 +108,11 @@ Nine rules, applied in this order (`OPTIMIZER_RULES` in `planner/optimize.ts`), 
    conjunct naming only one side of a `JOIN` into that side's own scan, never into a side a join pads.
 5. **`join-algorithm-selection`** — prices nested-loop, hash, sort-merge and (where the inner table has an
    index on its join column) index nested-loop for each join, and the cheapest wins.
-6. **`bushy-join`** — for a chain of inner joins over three or more tables, all nested loops, runs the
-   cheapest plan of any shape when `planner/joinShapes.ts` prices it below every left-deep one: a join
-   whose inner side is itself a join reads it through a `Materialize`, computed once and written to
-   pages of its own. The *Why not?* note names the cheapest left-deep plan.
+6. **`bushy-join`** — for a chain of inner joins over three or more tables, all nested loops or all hash
+   joins with a memory budget (`hashJoinMemory: 'pool'`), runs the cheapest plan of any shape when
+   `planner/joinShapes.ts` prices it below every left-deep one. Under nested loops a join whose inner side
+   is itself a join reads it through a `Materialize`, computed once and written to pages of its own; under
+   hash joins the inner join is the build side. The *Why not?* note names the cheapest left-deep plan.
 7. **`index-selection`** — swaps `SeqScan` for `IndexScan` when a conjunct is an equality on an
    indexed column, picking the candidate that pins the most rows down — then declines it if its
    estimated cost does not beat the scan.
@@ -125,7 +126,7 @@ order is not a rule: `planner/emit.ts` runs a Selinger-style search over the sub
 (`runJoinOrderDP`, `planner/joinOrder.ts`) when the plan is first built, and a chain of plain inner joins
 runs in the cheapest left-deep order it finds; a chain with an outer join keeps its written order.
 `planner/joinShapes.ts` prices bushy trees beside the left-deep ones, for `/tools/join-order` and for
-`bushy-join`, which runs one when the joins are nested loops. A table may also be **clustered** (index-organized) on one of its `UNIQUE`
+`bushy-join`, which runs one when the joins are nested loops, or hash joins with a memory budget. A table may also be **clustered** (index-organized) on one of its `UNIQUE`
 indexes, its other indexes then carrying the clustering key instead of a row address — see
 [The B+Tree](/docs/concepts/btree#clustered-index-organized-tables).
 

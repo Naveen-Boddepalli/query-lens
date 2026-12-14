@@ -106,6 +106,10 @@ export type Plan =
       /** A semi- or anti-join's further condition on each key-matched pair (plan.md §27.5 S1) — the rest of the
        *  subquery's `WHERE` that names both tables, qualified, read off the two rows merged. */
       residual?: Expr;
+      /** With `EngineOptions.hashJoinMemory: 'pool'` (plan.md §29.5 V4): the pages a hash join's build side may hold in
+       *  memory — the pool's frames. A bigger build side is partitioned first, Grace's way (`hashMemory.ts`). Absent:
+       *  the hash table holds any build side, as it always has. Only a `hash` join of no `joinType` reads it. */
+      hashMemory?: number;
       left: Plan;
       right: Plan;
       leftTable: string;
@@ -270,6 +274,20 @@ export type Plan =
   /** `LIMIT n`, always the outermost node when present: `Limit → Project → …`. */
   | { op: 'Limit'; count: number; /** Rows skipped first (`OFFSET m`); absent means none. */ offset?: number; child: Plan };
 
+/**
+ * `plan` with every `Join` given a hash join's memory budget (plan.md §29.5 V4): `pages` of build side, past which a
+ * hash join partitions. Nothing changes when `pages` is absent — the default, unbounded hash table.
+ */
+export function withHashMemory(plan: Plan, pages: number | undefined): Plan {
+  if (pages === undefined) return plan;
+  const visit = (p: Plan): Plan => {
+    if (p.op === 'Join') return { ...p, hashMemory: pages, left: visit(p.left), right: visit(p.right) };
+    const child = childOf(p);
+    return child ? ({ ...p, child: visit(child) } as Plan) : p;
+  };
+  return visit(plan);
+}
+
 export function childOf(plan: Plan): Plan | undefined {
   return plan.op === 'Filter' ||
     plan.op === 'Having' ||
@@ -373,7 +391,8 @@ export function joinTablesOf(plan: Plan): string[] {
  * join, and its leftmost table is the one — no two joins in a tree share it, as no two inner sides start at one leaf.
  */
 export function joinIdentity(plan: Extract<Plan, { op: 'Join' }>): string {
-  return plan.right.op === 'Materialize' ? joinTablesOf(plan.right)[0]! : plan.rightTable;
+  // Under hash joins (plan.md §29.5 V4) a bushy inner side is the join itself, built into the hash table.
+  return plan.right.op === 'Materialize' || plan.right.op === 'Join' ? joinTablesOf(plan.right)[0]! : plan.rightTable;
 }
 
 /**

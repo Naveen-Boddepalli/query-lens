@@ -17,9 +17,17 @@
  *   `outer + rows(outer) × pages(inner)`, exactly as there. An inner side that is itself a join is computed once and
  *   written out — `pages(result) = ⌈rows / rowsPerPage⌉` — then read once for every outer row:
  *   `outer + inner + pages(result) + rows(outer) × pages(result)`.
+ *
+ * Or, with `algorithm: 'hash'` (plan.md §29.5 V4), **hash joins**: the inner side is the build side, computed once
+ * and held in a hash table — a join result needs no pages of its own — and the outer side probes it, so a join costs
+ * `outer + inner`. With no memory budget that is every shape's price alike, the sum of the tables' pages, and the
+ * search can only tie. With `memPages`, a build side bigger than the budget is partitioned first (`hashMemory.ts`):
+ * `+ 2 × levels × (pages(inner) + pages(outer))`, each side's pages its rows at `rowsPerPage` to a page. A left-deep
+ * plan always builds on a stored table; a bushy one may build on a small join result instead.
  */
 
 import type { JoinOrderEdge, JoinOrderNode } from './joinOrder.ts';
+import { gracePrice } from './hashMemory.ts';
 
 export type JoinTree = { kind: 'scan'; table: string } | { kind: 'join'; outer: JoinTree; inner: JoinTree };
 
@@ -91,7 +99,17 @@ export function searchJoinShapes(
   nodes: readonly JoinOrderNode[],
   edges: readonly JoinOrderEdge[],
   rowsPerPage: number,
-  { connectedOnly = false }: { connectedOnly?: boolean } = {},
+  {
+    connectedOnly = false,
+    algorithm = 'nested-loop',
+    memPages,
+  }: {
+    connectedOnly?: boolean;
+    /** How every join runs: `nested-loop` (the default, T4's) or `hash` (plan.md §29.5 V4). */
+    algorithm?: 'nested-loop' | 'hash';
+    /** A hash join's build-side budget in pages; absent, the hash table holds any build side. */
+    memPages?: number;
+  } = {},
 ): ShapeSearch {
   const n = nodes.length;
   if (n === 0) throw new Error('unreachable: searchJoinShapes needs at least one table');
@@ -122,9 +140,11 @@ export function searchJoinShapes(
     const o = plans.get(outer)!;
     const i = plans.get(inner)!;
     const pages =
-      popcount(inner) === 1
-        ? o.pages + o.rows * i.pages
-        : o.pages + i.pages + resultPages(inner) + o.rows * resultPages(inner);
+      algorithm === 'hash'
+        ? o.pages + i.pages + gracePrice(rows.get(inner)!, rows.get(outer)!, rowsPerPage, memPages).pages
+        : popcount(inner) === 1
+          ? o.pages + o.rows * i.pages
+          : o.pages + i.pages + resultPages(inner) + o.rows * resultPages(inner);
     return { mask: outer | inner, tree: { kind: 'join', outer: o.tree, inner: i.tree }, rows: rows.get(outer | inner)!, pages };
   };
 

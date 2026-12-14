@@ -17,7 +17,8 @@ import type { CompareOp, Expr } from '../parser/index.ts';
 import type { ExtendedStatistics, Row, SqlValue, Table } from '../types.ts';
 import { computeExtended } from '../stats.ts';
 import { columnsOfIndex } from '../index/spec.ts';
-import { conjuncts, lookupKeysOf, rangeOn } from './plan.ts';
+import { conjuncts, joinTablesOf, lookupKeysOf, rangeOn } from './plan.ts';
+import { gracePrice } from './hashMemory.ts';
 import type { Plan } from './plan.ts';
 
 /** Default selectivity for an open range with no usable min/max (Selinger et al., 1979). */
@@ -632,16 +633,24 @@ function estimateNode(
             basis: `${rowsBasis}; index nested-loop reads ${plan.leftTable} once, then probes ${plan.rightTable}'s index on ${plan.rightColumn} once per row`,
           };
           break;
-        case 'hash':
+        case 'hash': {
+          // Build the right side into a hash table once, then probe with
+          // the left streamed — each side is read exactly once, the
+          // honest saving over nested-loop's repeated rescans. With a memory
+          // budget (plan.md §29.5 V4) a build side bigger than it is
+          // partitioned first: each pass writes both sides and reads them back.
+          const grace = plan.joinType === undefined ? gracePrice(right.estRows, left.estRows, rowsPerPage, plan.hashMemory) : { levels: 0, pages: 0 };
+          const builds = plan.right.op === 'Join' ? `(${joinTablesOf(plan.right).join(' ⋈ ')})` : plan.rightTable;
           estimate = {
-            // Build the right side into a hash table once, then probe with
-            // the left streamed — each side is read exactly once, the
-            // honest saving over nested-loop's repeated rescans.
             estRows,
-            estPages: left.estPages + right.estPages,
-            basis: `${rowsBasis}; hash join reads each side once — build a table on ${plan.rightTable}, probe with ${plan.leftTable}`,
+            estPages: left.estPages + right.estPages + grace.pages,
+            basis:
+              grace.levels === 0
+                ? `${rowsBasis}; hash join reads each side once — build a table on ${builds}, probe with ${plan.leftTable}${plan.hashMemory !== undefined && plan.joinType === undefined ? ` (its build side fits in the ${String(plan.hashMemory)} pages of memory)` : ''}`
+                : `${rowsBasis}; hash join's build side, ${builds}, is more than its ${String(plan.hashMemory)} pages of memory, so both sides are partitioned ${grace.levels === 1 ? 'once' : `${String(grace.levels)} times`} first — ${String(grace.pages)} pages written and read back`,
           };
           break;
+        }
         case 'sort-merge': {
           // Each side is read once, same as hash — but sorting it first is
           // real spill I/O (mirroring `Sort`'s own `2 * spillPages` "at

@@ -6,7 +6,7 @@ import { buildAggregatePlan, buildJoinPlan, buildPlan, buildSemiJoin, buildSubqu
 import { estimatePlan, rootEstimate } from './cost.ts';
 import { costOfOrder, joinGraphFromAst, runJoinOrderDP, writtenOrderFromAst } from './joinOrder.ts';
 import { OPTIMIZER_RULES, leftmostPrefixNote, optimize } from './optimize.ts';
-import { distinctSortColumn, exprToSql, joinsIn, renamesOf, subqueryNotesText, subqueryResolutionNotes, toPlanDisplay } from './plan.ts';
+import { distinctSortColumn, exprToSql, joinsIn, renamesOf, subqueryNotesText, subqueryResolutionNotes, toPlanDisplay, withHashMemory } from './plan.ts';
 import type { Plan, ProjectList } from './plan.ts';
 
 /**
@@ -69,8 +69,12 @@ export function emitPlanEvents(
   bushyJoins = true,
   /** How a correlated scalar subquery runs (`EngineOptions.subqueryStrategy`, plan.md §28.5 Q4). */
   subqueryStrategy: SubqueryStrategy = 'apply',
+  /** A hash join's build-side budget in pages (`EngineOptions.hashJoinMemory`, plan.md §29.5 V4); absent, unbounded. */
+  hashMemory?: number,
 ): Plan {
   const structuralJoinStrategy = joinStrategy ?? 'nested-loop';
+  // Forced hash joins with a memory budget (plan.md §29.5 V4) order the chain by what hash joins cost.
+  const hashPricing = joinStrategy === 'hash' && hashMemory !== undefined ? { memPages: hashMemory, rowsPerPage } : undefined;
   // Every table this query names, keyed by name — including `table` itself. A single join only ever needed the
   // *other* one (the recursion's own `table` param always being the right one to check first), but a chain
   // (plan.md §25.4 C3 slice b) re-derives that check at every nesting level against whatever table THAT level's
@@ -90,8 +94,8 @@ export function emitPlanEvents(
     const allTables: Record<string, Table> = { ...joinTables, [table.name]: table };
     const { nodes, edges } = joinGraphFromAst(ast, allTables, rowsPerPage);
     const chosenOrder = [ast.from.name, ...(ast.joins ?? []).map((j) => j.table.name)];
-    const writtenCost = costOfOrder(nodes, edges, writtenJoinOrder, joinOrderEstimate);
-    const chosenCost = costOfOrder(nodes, edges, chosenOrder, joinOrderEstimate);
+    const writtenCost = costOfOrder(nodes, edges, writtenJoinOrder, joinOrderEstimate, hashPricing);
+    const chosenCost = costOfOrder(nodes, edges, chosenOrder, joinOrderEstimate, hashPricing);
     const ratio = writtenCost.pages / Math.max(1, chosenCost.pages);
     emit(
       `This query's JOINs run in a different order than written (plan.md §25.4 C5 slice 3): a cost-based join-order search chose \`${chosenOrder.join(' → ')}\` over the written \`${writtenJoinOrder.join(' → ')}\` — an estimated ${String(chosenCost.pages)} pages against ${String(writtenCost.pages)}, about ${ratio.toFixed(1)}× cheaper. Unlike the algorithm each step runs (plan.md §25.4 C5 slice 2), there is no "declines but stays" version of this: every left-deep order of the same tables returns the same rows, so the cheaper one always wins.`,
@@ -169,9 +173,9 @@ export function emitPlanEvents(
   if (allJoins.length >= 2 && joinTables && !writtenJoinOrder && allJoins.every((j) => j.on)) {
     const allTables: Record<string, Table> = { ...joinTables, [table.name]: table };
     const { nodes, edges } = joinGraphFromAst(ast, allTables, rowsPerPage);
-    const dp = runJoinOrderDP(nodes, edges, joinOrderEstimate);
+    const dp = runJoinOrderDP(nodes, edges, joinOrderEstimate, hashPricing);
     const written = writtenOrderFromAst(ast);
-    const writtenCost = costOfOrder(nodes, edges, written, joinOrderEstimate);
+    const writtenCost = costOfOrder(nodes, edges, written, joinOrderEstimate, hashPricing);
     const ratio = writtenCost.pages / dp.winner.pages;
     const outerJoin = allJoins.find((j) => j.joinType === 'left' || j.joinType === 'right' || j.joinType === 'full');
     emit(
@@ -343,7 +347,7 @@ export function emitPlanEvents(
 
   // The canonical plan is a direct translation of the query text. Everything
   // below is the optimizer earning its keep.
-  const canonical = buildPlan(ast, aggregateStrategy, structuralJoinStrategy, joinTables, subqueryStrategy);
+  const canonical = withHashMemory(buildPlan(ast, aggregateStrategy, structuralJoinStrategy, joinTables, subqueryStrategy), hashMemory);
   let optimised = canonical;
   let before = canonical;
 

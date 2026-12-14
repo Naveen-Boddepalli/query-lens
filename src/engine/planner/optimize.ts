@@ -684,6 +684,11 @@ function replaceJoinChain(plan: Plan, f: (chain: JoinNode) => Plan | null): Plan
  * written to pages of its own. The search is asked for connected plans only, so each join's `ON` is the one predicate
  * of the chain that crosses it — the graph is a spanning tree, and a split into two connected parts has exactly one.
  * The runner-up named is the cheapest left-deep plan with no cross product, the best the chain could run as it is.
+ *
+ * A chain of plain inner **hash** joins is searched too (plan.md §29.5 V4), priced as hash joins: a join whose inner side
+ * is a join builds its hash table on that join's rows, computed once — no `Materialize`, the hash table is where they
+ * are kept. With the default unbounded hash table every shape costs the same and nothing changes; with a memory budget
+ * (`EngineOptions.hashJoinMemory`) a small join result can be a build side that fits where a big table is not.
  */
 const bushyJoin: Rule = (input, table, rowsPerPage, otherTables) => {
   const tableNamed = (name: string): Table => (name === table.name ? table : otherTables[name]!);
@@ -692,7 +697,11 @@ const bushyJoin: Rule = (input, table, rowsPerPage, otherTables) => {
   const root = replaceJoinChain(input, (chain) => {
     const joins = joinsIn(chain);
     if (joins.length < 2) return null;
-    if (!joins.every((j) => j.joinType === undefined && j.algorithm === 'nested-loop' && j.right.op === 'SeqScan')) return null;
+    const algorithm = joins[0]!.algorithm;
+    if (algorithm !== 'nested-loop' && algorithm !== 'hash') return null;
+    const memPages = joins[0]!.hashMemory;
+    if (!joins.every((j) => j.joinType === undefined && j.algorithm === algorithm && j.hashMemory === memPages && j.right.op === 'SeqScan')) return null;
+    const hash = algorithm === 'hash';
     let first: Plan = chain;
     while (first.op === 'Join') first = first.left;
     if (first.op !== 'SeqScan') return null;
@@ -712,7 +721,7 @@ const bushyJoin: Rule = (input, table, rowsPerPage, otherTables) => {
       bNdistinct: ndistinct(tableNamed(j.rightTable), j.rightColumn),
     }));
     // Only plans the engine can run: each join on one of the chain's predicates, never a cross product.
-    const search = searchJoinShapes(nodes, edges, rowsPerPage, { connectedOnly: true });
+    const search = searchJoinShapes(nodes, edges, rowsPerPage, { connectedOnly: true, algorithm, ...(memPages === undefined ? {} : { memPages }) });
     const best = search.bushy.get(search.fullMask)!;
     const leftDeep = search.leftDeep.get(search.fullMask)!;
     if (isLeftDeep(best.tree) || best.pages >= leftDeep.pages) return null;
@@ -727,9 +736,20 @@ const bushyJoin: Rule = (input, table, rowsPerPage, otherTables) => {
       if (crossing.length !== 1) return null;
       const e = crossing[0]!;
       const [l, r] = outer.tables.has(e.a) ? [{ t: e.a, c: e.aColumn }, { t: e.b, c: e.bColumn }] : [{ t: e.b, c: e.bColumn }, { t: e.a, c: e.aColumn }];
-      const right: Plan = tree.inner.kind === 'scan' ? inner.plan : { op: 'Materialize', child: inner.plan };
+      // Under nested loops a joined inner side is rescanned, so it is materialized; under hash joins it is built once.
+      const right: Plan = tree.inner.kind === 'scan' || hash ? inner.plan : { op: 'Materialize', child: inner.plan };
       if (right !== inner.plan) changed.push(right);
-      const plan: Plan = { op: 'Join', algorithm: 'nested-loop', left: outer.plan, right, leftTable: l.t, rightTable: r.t, leftColumn: l.c, rightColumn: r.c };
+      const plan: Plan = {
+        op: 'Join',
+        algorithm,
+        ...(memPages === undefined ? {} : { hashMemory: memPages }),
+        left: outer.plan,
+        right,
+        leftTable: l.t,
+        rightTable: r.t,
+        leftColumn: l.c,
+        rightColumn: r.c,
+      };
       changed.push(plan);
       return { plan, tables: new Set([...outer.tables, ...inner.tables]) };
     };
@@ -737,12 +757,16 @@ const bushyJoin: Rule = (input, table, rowsPerPage, otherTables) => {
     if (!built) return null;
 
     const materialized = changed.filter((p) => p.op === 'Materialize').length;
+    const joined = (function count(t: JoinTree): number {
+      return t.kind === 'scan' ? 0 : (t.inner.kind === 'join' ? 1 : 0) + count(t.outer) + count(t.inner);
+    })(best.tree);
+    const how = hash
+      ? `${joined === 1 ? 'One join’s build side is itself a join, so it' : `${String(joined)} joins’ build sides are themselves joins, so each`} runs once into the hash table: with ${String(memPages)} pages of memory, a small join result partitions less than a big stored table, or not at all, and only a bushy plan can build on one. Priced as the bushy search prices it: hash joins with ${String(memPages)} pages of memory, one size per set of tables (/tools/join-order).`
+      : `${materialized === 1 ? 'One join’s inner side is itself a join, so it' : `${String(materialized)} joins’ inner sides are themselves joins, so each`} runs once through a Materialize, its rows written to pages of their own and rescanned from there instead of joined again. Priced as the bushy search prices it: nested loops, one size per set of tables (/tools/join-order).`;
     rewrite = {
       plan: built.plan,
       changed,
-      label: `The cheapest plan for these ${String(names.length)} tables is bushy: \`${treeText(best.tree)}\`, an estimated ${String(best.pages)} pages against the best left-deep plan’s ${String(leftDeep.pages)} (\`${treeText(leftDeep.tree)}\`). ${
-        materialized === 1 ? 'One join’s inner side is itself a join, so it' : `${String(materialized)} joins’ inner sides are themselves joins, so each`
-      } runs once through a Materialize, its rows written to pages of their own and rescanned from there instead of joined again. Priced as the bushy search prices it: nested loops, one size per set of tables (/tools/join-order).`,
+      label: `The cheapest plan for these ${String(names.length)} tables is bushy: \`${treeText(best.tree)}\`, an estimated ${String(best.pages)} pages against the best left-deep plan’s ${String(leftDeep.pages)} (\`${treeText(leftDeep.tree)}\`). ${how}`,
       whyNot: {
         chosen: { label: `bushy: ${treeText(best.tree)}`, estPages: best.pages },
         runnerUp: { label: `left-deep: ${treeText(leftDeep.tree)}`, estPages: leftDeep.pages },
