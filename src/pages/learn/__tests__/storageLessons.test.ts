@@ -305,19 +305,28 @@ describe('lesson: histograms', () => {
   });
 
   // plan.md §28.5 Q1: the extended-statistics steps.
-  const pairs = (xs: 'dependencies' | 'ndistinct' | 'both') =>
+  const pairs = (xs: 'dependencies' | 'ndistinct' | 'both' | 'mcv') =>
     Object.fromEntries(pairRows(xs).map((r) => [r.query.id, [r.actual, r.without.estimate, r.without.qError.toFixed(2), r.with.estimate, r.with.qError.toFixed(2)]]));
 
   it('a dependency: the AND of both columns, 0 estimated for 10 (11.00×), becomes 10 (1.00×)', () => {
     expect(pairs(STORAGE_SCENARIOS.pairDependencies.xs).and).toEqual([10, 0, '11.00', 10, '1.00']);
   });
 
-  it('a dependency leaves the groups at 250 for 25 (9.65×); both kinds get every estimate right', () => {
+  it('mcv distinguishes the wrong office but misses a real unlisted pair', () => {
+    expect(pairs(STORAGE_SCENARIOS.pairDependencies.xs).wrong).toEqual([0, 0, '1.00', 10, '11.00']);
+    expect(pairs(STORAGE_SCENARIOS.pairMcv.xs)).toMatchObject({
+      and: [10, 0, '11.00', 10, '1.00'],
+      wrong: [0, 0, '1.00', 0, '1.00'],
+      rare: [10, 0, '11.00', 0, '11.00'],
+    });
+  });
+
+  it('a dependency leaves the groups at 250 for 25 (9.65×); ndistinct fixes the groups', () => {
     const dependencies = pairs(STORAGE_SCENARIOS.pairDependencies.xs);
     expect(dependencies.group).toEqual([25, 250, '9.65', 250, '9.65']);
     expect(dependencies.distinct).toEqual([25, 250, '9.65', 250, '9.65']);
     const both = pairs(STORAGE_SCENARIOS.pairBoth.xs);
-    expect(both).toEqual({ and: [10, 0, '11.00', 10, '1.00'], group: [25, 250, '9.65', 25, '1.00'], distinct: [25, 250, '9.65', 25, '1.00'] });
+    expect(both).toMatchObject({ and: [10, 0, '11.00', 10, '1.00'], group: [25, 250, '9.65', 25, '1.00'], distinct: [25, 250, '9.65', 25, '1.00'] });
   });
 });
 

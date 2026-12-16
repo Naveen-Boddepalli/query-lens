@@ -50,14 +50,14 @@ export const GRAMMAR: GrammarRule[] = [
   // One SELECT, or several combined by set operators (plan.md §27.5 S3).
   { name: 'query', parts: [choice([rule('select')], [rule('compound')])] },
   { name: 'analyze', parts: [lit('ANALYZE'), rule('identifier'), opt(lit('WITH'), rule('number'), lit('BUCKETS')), opt(lit(';'))] },
-  // Extended statistics on two columns (plan.md §28.5 Q1), PostgreSQL's spelling; without kinds, both.
+  // Extended statistics on two columns (plan.md §28.5 Q1), PostgreSQL's spelling; without kinds, all three.
   {
     name: 'createStatistics',
     parts: [
       lit('CREATE'),
       lit('STATISTICS'),
       rule('identifier'),
-      opt(lit('('), choice([lit('DEPENDENCIES')], [lit('NDISTINCT')]), repeat(lit(','), choice([lit('DEPENDENCIES')], [lit('NDISTINCT')])), lit(')')),
+      opt(lit('('), choice([lit('DEPENDENCIES')], [lit('NDISTINCT')], [lit('MCV')]), repeat(lit(','), choice([lit('DEPENDENCIES')], [lit('NDISTINCT')], [lit('MCV')])), lit(')')),
       lit('ON'),
       rule('identifier'),
       lit(','),

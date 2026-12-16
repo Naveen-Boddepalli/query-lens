@@ -2339,7 +2339,7 @@ export const MAX_HISTOGRAM_BUCKETS = 100;
  * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5) and `CREATE STATISTICS s (dependencies, ndistinct) ON …`
  * (plan.md §28.5 Q1) are where.
  */
-export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT', 'MATERIALIZED', 'RECURSIVE']);
+export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT', 'MCV', 'MATERIALIZED', 'RECURSIVE']);
 
 function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
   const analyzeToken = c.expectKeyword('ANALYZE', 'to begin an analyze');
@@ -2373,7 +2373,7 @@ function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
 /* -------------------------------------------------------------------------- */
 
 /** The extended statistics kinds PostgreSQL has; QueryLens builds the first two (plan.md §28.5 Q1). */
-const STATISTICS_KINDS = ['dependencies', 'ndistinct'] as const;
+const STATISTICS_KINDS = ['dependencies', 'ndistinct', 'mcv'] as const;
 
 /** `CREATE STATISTICS name [(kind [, kind])] ON column, column FROM table` (plan.md §28.5 Q1). */
 function parseCreateStatisticsBody(c: Cursor): CreateStatisticsStatement {
@@ -2392,9 +2392,9 @@ function parseCreateStatisticsBody(c: Cursor): CreateStatisticsStatement {
       const word = kind.value.toLowerCase();
       if (kind.type !== 'identifier' || !(STATISTICS_KINDS as readonly string[]).includes(word)) {
         throw new ParseError(
-          word === 'mcv' ? 'QueryLens builds dependencies and ndistinct statistics, not mcv.' : `Expected dependencies or ndistinct, found ${describe(kind)}.`,
+          `Expected dependencies, ndistinct or mcv, found ${describe(kind)}.`,
           kind,
-          'A statistics object holds dependencies (how far one column fixes the other), ndistinct (how many distinct pairs), or both.',
+          'A statistics object holds dependencies (how far one column fixes the other), ndistinct (how many distinct pairs), or mcv (the most common pairs).',
         );
       }
       c.next();

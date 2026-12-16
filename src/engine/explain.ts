@@ -63,11 +63,13 @@ function planLines(root: PlanNode, actual: ReadonlyMap<string, number> | null): 
     const parts: string[] = [];
     // Priced by extended statistics (plan.md §28.5 Q1): the estimate without them beside it, so the plan shows both.
     if (node.estRows !== undefined) {
-      parts.push(
-        node.estWithout
-          ? `est ~${String(node.estRows)} rows, ~${String(node.estWithout.rows)} without ${node.estWithout.statistics}`
-          : `est ~${String(node.estRows)} rows`,
-      );
+      if (node.estWithout?.dependencyRows !== undefined) {
+        parts.push(`est ~${String(node.estRows)} rows (mcv ${node.estWithout.statistics}), ~${String(node.estWithout.dependencyRows)} dependencies, ~${String(node.estWithout.rows)} without`);
+      } else if (node.estWithout) {
+        parts.push(`est ~${String(node.estRows)} rows, ~${String(node.estWithout.rows)} without ${node.estWithout.statistics}`);
+      } else {
+        parts.push(`est ~${String(node.estRows)} rows`);
+      }
     }
     const rows = actual?.get(nodeKey(node.op, node.table));
     if (rows !== undefined) {

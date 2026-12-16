@@ -215,12 +215,24 @@ export const EXECUTION_STEPS: Record<string, LessonStep[]> = {
         <>
           The same object leaves {code('GROUP BY department, office')} at <strong>250</strong> groups estimated, 25 / 25
           multiplied, against <strong>25</strong> real ones: 9.65×. Counting groups needs the pair&rsquo;s distinct count,
-          the {code('ndistinct')} kind. With both kinds, all three estimates are right. Neither kind can tell that{' '}
+          the {code('ndistinct')} kind. Together they fix the original filter and both group counts. Neither kind can tell that{' '}
           {code("'engineering'")} and {code("'building-2'")} never meet: the dependency assumes the values asked for go
           together, and still estimates ten rows.
         </>
       ),
-      link: to('pairBoth', 'Open both kinds'),
+      link: to('pairBoth', 'Open dependencies and ndistinct'),
+    },
+    {
+      heading: 'Which office does engineering use?',
+      body: (
+        <>
+          Choose {code('mcv')}. Engineering in building-1 appears 10 times in 250 rows. The planner reads that
+          count directly. All 25 pairs tie, so the first five seen get entries. For any other pair the planner
+          multiplies 1/25 by 1/25, capped at the 200/250 left outside the list. That gives 0.4 rows, rounded to
+          zero. Compare building-2 with legal in building-6. Only the latter actually has ten rows.
+        </>
+      ),
+      link: to('pairMcv', 'Compare listed and unlisted pairs'),
     },
   ],
   parallel: [

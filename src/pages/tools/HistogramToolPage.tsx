@@ -337,7 +337,7 @@ export function HistogramToolPage() {
         <div ref={pairSection} id="extended-statistics" className="scroll-mt-4">
           <ToolSection
             title="Two columns at once: extended statistics"
-            description={`A histogram is one column’s. On employees, department fixes office, but the planner multiplies their selectivities as if they were independent. ${PAIR_STATISTICS_NAME} tells it otherwise: dependencies for an AND of both, ndistinct for a GROUP BY or DISTINCT of both.`}
+            description={`On employees, each department has one office. Compare three kinds of statistics in ${PAIR_STATISTICS_NAME}. Use dependencies to measure how far one column fixes the other, ndistinct to count groups and mcv to count common pairs.`}
             controls={
               <Segmented
                 label="Statistics object"
@@ -347,13 +347,13 @@ export function HistogramToolPage() {
                   setKinds(k);
                   setKindsChosen(true);
                 }}
-                options={PAIR_KINDS.map((k) => ({ value: k, label: k }))}
+                options={PAIR_KINDS.map((k) => ({ value: k, label: k === 'both' ? 'dependencies + ndistinct' : k }))}
               />
             }
           >
             <p className="font-mono text-label break-words text-ink">{createSql};</p>
             <DataTable
-              caption={`Three queries on employees, without a statistics object and with ${PAIR_STATISTICS_NAME} (${kinds})`}
+              caption={`Five queries on employees, without a statistics object and with ${PAIR_STATISTICS_NAME} (${kinds === 'both' ? 'dependencies + ndistinct' : kinds})`}
               rows={pairs}
               keyOf={(r) => r.query.id}
               columns={[
@@ -388,12 +388,14 @@ export function HistogramToolPage() {
               A dependency&rsquo;s degree is the share of rows whose first column fixes the second; with degree{' '}
               <em>d</em> the planner takes P(a) · (d + (1 − d) · P(b)) for both equal, so degree 1 is P(a) alone. It
               assumes the values asked for go together: <code className="font-mono text-ink">engineering</code> with{' '}
-              <code className="font-mono text-ink">building-2</code>, which never happens, still gets ten rows. The
+              <code className="font-mono text-ink">building-2</code>, which never happens, still gets ten rows.
+              Select <code className="font-mono text-ink">mcv</code> to see the five most common pairs
+              take priority. The wrong office and the real but unlisted legal pair both round to zero. The
               same statement runs in the{' '}
               <Link to={pairPlayground} className="underline underline-offset-2 hover:text-ink">
                 Playground on the employees preset
               </Link>
-              ; <code className="font-mono text-ink">EXPLAIN</code> then prints both estimates on the node it priced.
+              ; <code className="font-mono text-ink">EXPLAIN</code> then compares estimates on the node it priced.
             </p>
           </ToolSection>
         </div>

@@ -136,20 +136,32 @@ export function pairNdistinct(rows: readonly Row[], a: string, b: string): numbe
   return Math.max(1, seen.size);
 }
 
-/** One extended statistics object, computed over `rows` (plan.md §28.5 Q1): only the kinds its definition asks for. */
+// Stable sort breaks ties in scan order. JSON keeps types, NULLs and embedded separators distinct.
+function commonPairs(rows: readonly Row[], a: string, b: string) {
+  const counts = new Map<string, { values: [SqlValue, SqlValue]; count: number }>();
+  for (const row of rows) {
+    const values: [SqlValue, SqlValue] = [row[a] ?? null, row[b] ?? null];
+    const key = JSON.stringify(values);
+    const entry = counts.get(key);
+    if (entry) entry.count++;
+    else counts.set(key, { values, count: 1 });
+  }
+  return [...counts.values()].sort((x, y) => y.count - x.count).slice(0, MOST_COMMON_LIMIT);
+}
+
 export function computeExtended(rows: readonly Row[], def: ExtendedStatisticsDef): ExtendedStatistics {
   const [a, b] = def.columns;
+  const result: ExtendedStatistics = { name: def.name, columns: def.columns };
+  if (def.kinds.includes('dependencies') || def.kinds.includes('mcv')) {
+    const forward = { from: a, to: b, degree: dependencyDegree(rows, a, b) };
+    const reverse = { from: b, to: a, degree: dependencyDegree(rows, b, a) };
+    if (def.kinds.includes('dependencies')) result.dependencies = [forward, reverse];
+    if (def.kinds.includes('mcv')) {
+      result.mcv = { entries: commonPairs(rows, a, b), comparison: forward.degree >= reverse.degree ? forward : reverse };
+    }
+  }
   return {
-    name: def.name,
-    columns: def.columns,
-    ...(def.kinds.includes('dependencies')
-      ? {
-          dependencies: [
-            { from: a, to: b, degree: dependencyDegree(rows, a, b) },
-            { from: b, to: a, degree: dependencyDegree(rows, b, a) },
-          ],
-        }
-      : {}),
+    ...result,
     ...(def.kinds.includes('ndistinct') ? { ndistinct: pairNdistinct(rows, a, b) } : {}),
   };
 }
@@ -172,6 +184,9 @@ export function extendedToRows(stats: ExtendedStatistics): Row[] {
     rows.push({ statistics: stats.name, kind: 'dependencies', columns: `${d.from} → ${d.to}`, value: Math.round(d.degree * 1000) / 1000 });
   }
   if (stats.ndistinct !== undefined) rows.push({ statistics: stats.name, kind: 'ndistinct', columns: stats.columns.join(', '), value: stats.ndistinct });
+  for (const entry of stats.mcv?.entries ?? []) {
+    rows.push({ statistics: stats.name, kind: 'mcv', columns: JSON.stringify(entry.values), value: entry.count });
+  }
   return rows;
 }
 

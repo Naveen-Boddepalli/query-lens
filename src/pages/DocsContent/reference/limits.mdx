@@ -352,17 +352,18 @@ index entries of the rows it touches.
   Are Query Optimizers, Really?* uses) beside any operator whose estimate is off by 2× or more — the `employees`
   headline query measures **11×**.
 - **[`CREATE STATISTICS`](/docs/reference/sql#create-statistics) corrects it, for two columns** (plan.md §28.5 Q1),
-  PostgreSQL's two kinds of extended statistics. `dependencies` measures PostgreSQL's *dependency degree* both ways —
+  PostgreSQL's three kinds of extended statistics. `dependencies` measures PostgreSQL's *dependency degree* both ways —
   the share of rows whose value of one column decides the other's — and an `AND` of an equality on each is priced
   `P(a) · (d + (1 − d) · P(b))`, the stronger direction's: degree 1, and the estimate is `P(a)` alone. On `employees`
   the 11× falls to 1.00×. `ndistinct` counts the distinct pairs, and a `GROUP BY` or `DISTINCT` of both columns
-  estimates that many groups — 25, where multiplying the two columns' counts says 250. Neither kind does the other's
-  job, and [Histograms](/tools/histograms) shows the three queries under each. `EXPLAIN` prints the estimate the
-  object replaced beside the new one, `est ~10 rows, ~0 without dept_office`, on the node it priced.
-- **What it leaves out.** Exactly two columns per object; no `mcv` list, so a dependency still assumes the values
-  asked for go together — `department = 'engineering' AND office = 'building-2'`, which matches nothing, is estimated
-  at ten rows (PostgreSQL's `mcv` kind is how it catches that); only equalities against a literal, not ranges or
-  `IN`; no `DROP STATISTICS` — choosing the dataset again starts its tables with none. Like a column's statistics, an
+  estimates that many groups — 25, where multiplying the two columns' counts says 250.
+- **[Most-common pairs](/tools/histograms?xs=mcv)** take priority for two literal equalities. `mcv` keeps up to
+  five pairs by count, breaking ties in scan order. Engineering in building-1 accounts for 10 of 250 rows.
+  `EXPLAIN` compares ten by count, ten by dependency and zero by independence. For unlisted pairs the independent
+  product is capped at the fraction outside the list. On this table that gives 0.4 rows before rounding for
+  both engineering in building-2 (zero actual) and legal in building-6 (ten actual).
+- **What it leaves out.** Exactly two columns per object. Pair estimates cover equalities against literals,
+  excluding ranges and `IN`. There is no `DROP STATISTICS`. Choosing the dataset again starts its tables with none. Like a column's statistics, an
   object counts at once on a table never `ANALYZE`d, read off the live rows, and on an analyzed one only from the next
   `ANALYZE`, which stores it in the snapshot.
 

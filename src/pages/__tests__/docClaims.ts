@@ -183,13 +183,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Cost models and join ordering',
-    text: 'Multi-column most-common values (`mcv`), so a dependency still assumes the values asked for go together; bushy plans run only under nested loops',
+    text: 'Bushy plans run only under nested loops',
     claims: [
-      {
-        phrase: 'Multi-column most-common values (`mcv`)',
-        probes: [refused(['CREATE STATISTICS s (mcv) ON department, office FROM employees'], 'employees')],
-      },
-      { phrase: 'bushy plans run only under nested loops', probes: [BUSHY_ONLY_NESTED_LOOPS] },
+      { phrase: 'Bushy plans run only under nested loops', probes: [BUSHY_ONLY_NESTED_LOOPS] },
     ],
   },
   {

@@ -109,7 +109,7 @@ export interface HistogramScenario {
   b: number;
   lo: number;
   hi: number;
-  xs?: 'dependencies' | 'ndistinct' | 'both';
+  xs?: 'dependencies' | 'ndistinct' | 'both' | 'mcv';
 }
 
 export type StorageScenario =
@@ -178,6 +178,7 @@ export const STORAGE_SCENARIOS = {
   histogramEdge: { tool: 'histograms', c: 'clustered', b: 10, lo: 2400, hi: 2410 },
   histogramEven: { tool: 'histograms', c: 'amount', b: 1, lo: 100, hi: 400 },
   pairDependencies: { tool: 'histograms', c: 'clustered', b: 10, lo: 500, hi: 2000, xs: 'dependencies' },
+  pairMcv: { tool: 'histograms', c: 'clustered', b: 10, lo: 500, hi: 2000, xs: 'mcv' },
   pairBoth: { tool: 'histograms', c: 'clustered', b: 10, lo: 500, hi: 2000, xs: 'both' },
 
   // — Parallel execution —

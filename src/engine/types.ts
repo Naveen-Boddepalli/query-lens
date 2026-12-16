@@ -129,7 +129,7 @@ export interface PlanNode {
    * Set when extended statistics (plan.md §28.5 Q1) priced this node: the statistics object, and what the estimate
    * would have been without it — every column independent — so a plan can show both.
    */
-  estWithout?: { rows: number; statistics: string };
+  estWithout?: { rows: number; statistics: string; dependencyRows?: number };
   /** The same disambiguator a matching `execute` event's own `table` carries — see its doc comment. */
   table?: string;
   children?: PlanNode[];
@@ -386,8 +386,8 @@ export interface Snapshot {
   uniqueNow: boolean;
 }
 
-/** The kinds of extended statistics QueryLens builds — two of PostgreSQL's three (no `mcv`). */
-export type ExtendedStatisticsKind = 'dependencies' | 'ndistinct';
+/** The kinds of extended statistics QueryLens builds. */
+export type ExtendedStatisticsKind = 'dependencies' | 'ndistinct' | 'mcv';
 
 /** `CREATE STATISTICS name (kinds) ON a, b FROM table` (plan.md §28.5 Q1): what to compute about two columns together. */
 export interface ExtendedStatisticsDef {
@@ -406,6 +406,11 @@ export interface ExtendedStatistics {
   columns: [string, string];
   dependencies?: { from: string; to: string; degree: number }[];
   ndistinct?: number;
+  /** The comparison degree comes from the same snapshot, even for an mcv-only EXPLAIN. */
+  mcv?: {
+    entries: { values: [SqlValue, SqlValue]; count: number }[];
+    comparison: { from: string; to: string; degree: number };
+  };
 }
 
 /**
