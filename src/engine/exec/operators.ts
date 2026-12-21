@@ -1506,9 +1506,9 @@ function hashJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operat
   };
 }
 
-/** A string hash of a join key, different at each partitioning level (FNV-1a, seeded by the level). */
-function partitionHash(key: string, level: number): number {
-  let h = (2166136261 ^ Math.imul(level, 16777619)) >>> 0;
+/** FNV-1a with the original first-pass seed. Each pass consumes another base-fanOut digit of this hash. */
+function partitionHash(key: string): number {
+  let h = (2166136261 ^ 16777619) >>> 0;
   for (let i = 0; i < key.length; i += 1) {
     h ^= key.charCodeAt(i);
     h = Math.imul(h, 16777619) >>> 0;
@@ -1522,7 +1522,7 @@ function partitionHash(key: string, level: number): number {
  * each row of either side is hashed on its join key into one of `memPages − 1` partitions, and each partition is
  * written to pages of its own from `base` on, through the pool. Then each partition is read back: if its build side
  * fits in memory it becomes a hash table and its probe side is probed against it, and if not — and fewer than
- * `GRACE_MAX_LEVELS` passes have run — it is partitioned again with another hash. A NULL key matches nothing, so it is
+ * `GRACE_MAX_LEVELS` passes have run — the next hash digit partitions it again. A NULL key matches nothing, so it is
  * never written. Returns every joined row, partition by partition, and which partition made it.
  */
 function graceJoin(
@@ -1559,9 +1559,13 @@ function graceJoin(
   const probeKey = (row: Row): SqlValue => leftJoinValue(row, plan.leftTable, plan.leftColumn);
   const split = (rows: readonly Row[], keyOf: (row: Row) => SqlValue, level: number): Row[][] => {
     const parts: Row[][] = Array.from({ length: fanOut }, () => []);
+    // Skip the digits already used. Reseeding FNV alone can flip every low bit together at fan-out two.
+    const divisor = fanOut ** (level - 1);
     for (const row of rows) {
       const value = keyOf(row);
-      if (value !== null) parts[partitionHash(equalityKeyOf(value), level) % fanOut]!.push(row);
+      if (value === null) continue;
+      const bucket = Math.floor(partitionHash(equalityKeyOf(value)) / divisor) % fanOut;
+      parts[bucket]!.push(row);
     }
     return parts;
   };

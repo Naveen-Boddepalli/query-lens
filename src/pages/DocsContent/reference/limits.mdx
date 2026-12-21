@@ -189,8 +189,10 @@ concept explanation.
   build side, so a hash join reads each side once whatever its size. Every join shape over the same tables then costs
   the same, and a bushy plan could never win. The engine option `hashJoinMemory: 'pool'` gives the build side the
   pool's `bufferFrames` pages, as a sort gets. A bigger build side is first partitioned Grace's way: both sides are
-  hashed on the key into `bufferFrames − 1` partitions, written to pages through the pool and read back, again with
-  another hash for a partition that still does not fit, at most three passes. Each pass is priced at twice the pages
+  hashed on the key into `bufferFrames − 1` partitions, written to pages through the pool and read back. Each
+  pass uses the next digit of the hash in that base, so keys that shared a partition can separate. After three
+  passes the engine holds any oversized partition in memory, including repeated keys that cannot split.
+  Each pass is priced at twice the pages
   of both sides, as [`/tools/hash-join`](/tools/hash-join) prices it, and the cost model, the join-order search and
   the bushy search all use that price. Then a small join result is a better build side than a big table, and only a
   bushy plan can build on one: on the page's 60–60–60–2,000-row chain the bushy plan reads 1,133 pages and writes

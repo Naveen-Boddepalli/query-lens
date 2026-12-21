@@ -127,7 +127,7 @@ describe('bushy plans under hash joins (plan.md §29.5 V4)', () => {
     expect(sorted(r.rows)).toEqual(sorted(runQuery(SQL, db, HASH).rows));
   });
 
-  it('partitions again, with another hash, a partition that still does not fit', () => {
+  it('partitions again using the next hash digit when a partition still does not fit', () => {
     // Built on lineitems — 100 pages, 15 a partition after one pass — so each partition is split again.
     const sql = 'SELECT promo.id, lineitems.id FROM promo JOIN lineitems ON promo.id = lineitems.productId';
     const db = shopDb();
@@ -135,6 +135,24 @@ describe('bushy plans under hash joins (plan.md §29.5 V4)', () => {
     const said = r.events.filter((e) => e.stage === 'execute' && e.op === 'Join' && e.rowsProduced === 0).map((e) => e.label);
     expect(said.filter((l) => l.startsWith('Pass 2 over partition ')).length).toBeGreaterThan(0);
     expect(sorted(r.rows)).toEqual(sorted(runQuery(sql, db, HASH).rows));
+  });
+
+  it.each([3, 5])('splits distinct keys again with %i frames and a power-of-two fan-out', (bufferFrames) => {
+    const ids = range(bufferFrames === 3 ? 12 : 32);
+    const side = (name: string) => table(name, ['id'], ids.map((id) => ({ id })));
+    const db = { tables: { a: side('a'), b: side('b') } };
+    const sql = 'SELECT a.id, b.id FROM a JOIN b ON a.id = b.id';
+    const result = runQuery(sql, db, { ...BOUNDED, bufferFrames, rowsPerPage: 1 });
+    expect(result.error).toBeUndefined();
+    expect(result.rows).toHaveLength(ids.length);
+    expect(sorted(result.rows)).toEqual(sorted(runQuery(sql, db, HASH).rows));
+    const labels = result.events.map((event) => event.label);
+    expect(labels.some((label) => label.startsWith('Pass 2 over partition'))).toBe(true);
+    // Moving whole partitions between buckets would rewrite both inputs on every pass.
+    const writes = result.events.filter((event) => event.stage === 'buffer' && event.action === 'write').length;
+    expect(writes).toBeGreaterThan(2 * ids.length);
+    expect(writes).toBeLessThan(2 * ids.length * GRACE_MAX_LEVELS);
+    expect(labels.filter((label) => label.includes('still do not fit'))).toEqual([]);
   });
 
   it('keeps an outer join’s hash table in memory, and changes nothing without the option', () => {
