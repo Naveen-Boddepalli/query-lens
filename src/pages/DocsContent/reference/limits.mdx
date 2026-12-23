@@ -642,18 +642,21 @@ index entries of the rows it touches.
   skew** gets through, two transactions reading the same rows and each changing a different one.
   **`SERIALIZABLE`** stops write skew one of two ways, chosen beside the level (`z=ssi` in the link). The default
   is a check at `COMMIT` that nothing the transaction read has been changed by a transaction committed since its
-  snapshot. **SSI** (plan.md §28.5 Q2) is PostgreSQL's own scheme, after Cahill and after Ports and Grittner: each
-  read of a serializable transaction leaves a **SIREAD mark** — its table and `WHERE`, every row for a join or a
-  subquery — and a write by a transaction running beside it that the mark covers is an **rw-antidependency**,
-  recorded as it forms and listed on the page. A transaction that, at `COMMIT`, has an rw edge in and one out, the far
-  one's transaction committed first, is aborted — and so is the near one, if the pivot committed already. The
-  isolation matrix's PostgreSQL `SERIALIZABLE` runs on SSI. SSI never aborts more than the check on the fuzzed
-  schedules, and every run it lets commit is serializable by the precedence graph; it still aborts some
-  transactions no cycle needed, the false positive the [compare](/tools/concurrency) shows. What it leaves out:
-  marks are predicates, never coarsened to pages or tables; they last the whole schedule; there is no read-only
-  optimization (a read-only transaction that took a safe snapshot); and the decision is made at `COMMIT`, where
-  PostgreSQL can also refuse the pivot's next statement. `READ UNCOMMITTED` behaves as `READ COMMITTED`, as it does
-  in PostgreSQL.
+  snapshot. **SSI** (plan.md §28.5 Q2) follows PostgreSQL's scheme, after Cahill and after Ports and Grittner. An
+  ordinary serializable read leaves a **SIREAD mark** on its table and predicate. A concurrent write it misses
+  creates an **rw-antidependency**. In `A →rw B →rw C`, B is the pivot. If C committed first, the
+  second edge triggers B's rollback, even when another session supplies that edge. If the edges form first,
+  SSI checks again on B's next statement or commit. If B already committed, A may have to abort instead.
+  Try **Early pivot** in [Transaction schedules](/tools/schedule). The [isolation matrix](/tools/isolation)
+  still matches the PostgreSQL SERIALIZABLE results. Ordinary read-write transactions can still cause a
+  [false positive](/tools/concurrency). Marks last the whole schedule and never escalate to pages or tables.
+- **Safe snapshots** (plan.md §29.5 V5). In **Safe report**, `BEGIN READ ONLY DEFERRABLE` delays the first
+  query until the serializable transactions with snapshots already open have ended. If one commits with an
+  outgoing rw edge to a transaction visible in the saved snapshot, the report discards that snapshot and
+  retries. Otherwise it keeps the original view. With no such transactions it starts immediately.
+  The report takes no SIREAD marks and cannot become an SSI victim. It rejects writes and locking reads.
+  See [Serializable Snapshot Isolation in PostgreSQL, §§4.2–4.3](https://www.vldb.org/pvldb/vol5/p1850_danrkports_vldb2012.pdf).
+- `READ UNCOMMITTED` behaves as `READ COMMITTED`, as it does in PostgreSQL.
 - **Rollback undoes nothing under MVCC.** The transaction's versions simply stop being visible to anyone, and
   stay in the heap as *dead tuples* — as do the old versions an update or delete leaves behind — so a scan
   reads more pages than the live rows need. **`VACUUM`** removes the versions no open snapshot can see again;

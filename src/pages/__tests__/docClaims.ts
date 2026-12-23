@@ -195,12 +195,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Concurrency-control theory, timestamp ordering, MVCC',
-    text: "SSI's refinements: page- and table-level marks, read-only safe snapshots, and refusing the pivot before its commit",
+    text: 'SSI page- and table-level marks',
     claims: [
       { phrase: 'page- and table-level marks', probes: [holds(() => !/promot|escalat|page/i.test(sourceOf('engine/ssi.ts')))] },
-      { phrase: 'read-only safe snapshots', probes: [absent(/\b(safeSnapshot|SafeSnapshot|DEFERRABLE)\b/)] },
-      // A pivot is doomed only once an OUT beside it has committed, so a pivot whose OUT has not is let run.
-      { phrase: 'refusing the pivot before its commit', probes: [holds(() => /if \(out\.commitAt === null\) continue;/.test(sourceOf('engine/ssi.ts')))] },
     ],
   },
   {
