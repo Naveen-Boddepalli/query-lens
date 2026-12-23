@@ -212,6 +212,8 @@ export interface ScheduleStepResult {
   anomalies: ScheduleAnomaly[];
   /** For `blocked`: the sessions holding a lock or delaying snapshot certification. */
   waitingOn?: string[];
+  /** A snapshot wait is independent of the lock table. */
+  safeSnapshot?: 'waiting' | 'safe' | 'retried';
   /** The shared database after this record, uncommitted changes included. */
   after: Database;
   /**
@@ -666,7 +668,7 @@ export function runSchedule(
     step: Queued,
     kind: StepKind,
     phase: StepPhase,
-    parts: Partial<Pick<ScheduleStepResult, 'run' | 'rows' | 'error' | 'notes' | 'anomalies' | 'waitingOn' | 'saw'>> & {
+    parts: Partial<Pick<ScheduleStepResult, 'run' | 'rows' | 'error' | 'notes' | 'anomalies' | 'waitingOn' | 'safeSnapshot' | 'saw'>> & {
       /** The table as the acting session saw it, when that is not simply the latest state (MVCC). */
       view?: Database;
     },
@@ -682,6 +684,7 @@ export function runSchedule(
       ...(parts.error === undefined ? {} : { error: parts.error }),
       notes: parts.notes ?? [],
       anomalies: parts.anomalies ?? [],
+      ...(parts.safeSnapshot ? { safeSnapshot: parts.safeSnapshot } : {}),
       ...(parts.waitingOn ? { waitingOn: parts.waitingOn } : {}),
       after: parts.view ?? current,
       ...(parts.saw ? { saw: parts.saw } : {}),
@@ -1624,6 +1627,7 @@ export function runSchedule(
         if (writers.length) {
           blocked.set(session, { ...step, writers });
           record(step, 'statement', 'blocked', {
+            safeSnapshot: 'waiting',
             waitingOn: writers.map((w) => w.session),
             notes: [...notes, `${session} waits for a safe snapshot until ${writers.map((w) => w.label).join(', ')} finish.`],
           });
@@ -2255,7 +2259,11 @@ export function runSchedule(
 
     // An autocommit statement is its own transaction: its locks end with it.
     if (!txn && locking) endLocks(session, notes);
-    record(step, 'statement', phase, { run, rows, notes, anomalies, saw: view, ...(mvcc ? { view: viewNow() } : {}) });
+    record(step, 'statement', phase, {
+      run, rows, notes, anomalies, saw: view,
+      ...(mvcc ? { view: viewNow() } : {}),
+      ...(txn?.deferrable ? { safeSnapshot: resumed === 'retry' ? 'retried' : 'safe' } : {}),
+    });
     // A reader can supply the missing incoming edge to a different, still-open pivot.
     // Record the reader first so its SIREAD mark points at the correct step.
     if (newEdges.length) {

@@ -14,7 +14,7 @@ import type { LockingMode } from '../learn/transactionScenarios.ts';
 
 export type ScriptSetup =
   /** Two sessions on the `accounts` table, run once under the given concurrency control. */
-  | { kind: 'schedule'; locking: LockingMode; rows: 3 | 20; isolation?: IsolationLevel }
+  | { kind: 'schedule'; locking: LockingMode; rows: 3 | 20; isolation?: IsolationLevel; ssi?: boolean }
   /** The same two sessions, run under every protocol the schedule runner has. */
   | { kind: 'protocols'; rows: 3 | 20 }
   /** The write-ahead-log machine over pages 1–4, under the given policies. */
@@ -299,6 +299,30 @@ export const SCRIPT_CHALLENGES: ScriptChallenge[] = [
         dirty, non-repeatable and phantom reads and a lost update, and not write skew. For that you need{' '}
         {code('SERIALIZABLE')}, which adds a check at commit.
       </>
+    ),
+  },
+  {
+    id: 'safe-report',
+    title: 'Wait for a safe snapshot',
+    brief: (
+      <>
+        A changes a balance. Make B wait for a safe snapshot on its first query, then let both transactions
+        commit. Keep SSI on and use a read-only report.
+      </>
+    ),
+    hint: <>Use {code('BEGIN READ ONLY DEFERRABLE')} for B. Run its query while A still has a write open.</>,
+    starter: [
+      'A: BEGIN',
+      'A: UPDATE accounts SET balance = 0 WHERE id = 1',
+      'B: BEGIN',
+      'B: SELECT balance FROM accounts WHERE id = 1',
+      'A: COMMIT',
+      'B: COMMIT',
+    ].join('\n'),
+    setup: { kind: 'schedule', locking: 'mvcc', rows: 20, isolation: 'serializable', ssi: true },
+    misconception: (
+      <>Waiting for A to commit certifies the snapshot B saved earlier. B can still read the old balance
+        without leaving SIREAD marks.</>
     ),
   },
   {

@@ -62,7 +62,7 @@ function Setup({ setup }: { setup: ScriptSetup }) {
   }
   return (
     <p className="text-label text-ink-dim">
-      {accounts} {LOCKING_WORDS[setup.locking]}
+      {accounts} {LOCKING_WORDS[setup.locking]}{setup.ssi && ' SSI is on.'}
       {setup.locking !== 'none' && (
         <> Isolation: {LEVEL_WORDS[setup.isolation ?? 'repeatable-read']}.</>
       )}

@@ -102,6 +102,14 @@ describe('script challenges', () => {
       'A: COMMIT',
       'B: COMMIT',
     ),
+    'safe-report': lines(
+      'A: BEGIN',
+      'A: UPDATE accounts SET balance = 0 WHERE id = 1',
+      'B: BEGIN READ ONLY DEFERRABLE',
+      'B: SELECT balance FROM accounts WHERE id = 1',
+      'A: COMMIT',
+      'B: COMMIT',
+    ),
     'aborted-by-the-clock': lines(
       'A: BEGIN',
       'A: SELECT balance FROM accounts WHERE id = 1',
@@ -158,6 +166,14 @@ describe('script challenges', () => {
         expect(decodeSchedule(url.searchParams.get('s')), c.id).toEqual(parseSchedule(script).steps);
       }
     }
+  });
+
+  it('requires a real snapshot wait and both commits, then reopens the run on SSI', () => {
+    const sql = solutions['safe-report']!;
+    expect(passes('safe-report', sql.replace('A: COMMIT', 'A: ROLLBACK'))).toBe(false);
+    expect(passes('safe-report', sql.replace('B: COMMIT', 'B: ROLLBACK'))).toBe(false);
+    expect(passes('safe-report', sql.replace('B: BEGIN', 'A: COMMIT\nB: BEGIN'))).toBe(false);
+    expect(runScript(challenge('safe-report'), sql).toolHref).toContain('z=ssi');
   });
 
   it('counts the pages a script asks for, not the ones it lets go of', () => {
