@@ -58,7 +58,7 @@ import { isDead, viewOf } from './mvcc.ts';
 import type { Version } from './mvcc.ts';
 import { doomed, markText, marksOf, rwEdges, structureText } from './ssi.ts';
 import type { RwEdge, SsiTxn } from './ssi.ts';
-import { controlKindOf, isolationLevelOf } from './transactionControl.ts';
+import { controlKindOf, deferrableBegin, isolationLevelOf } from './transactionControl.ts';
 import type { ControlKind, IsolationLevel } from './transactionControl.ts';
 import { DEFAULT_ENGINE_OPTIONS } from './types.ts';
 import type { Database, EngineOptions, PlanNode, Row, RunResult, SqlValue, Table } from './types.ts';
@@ -210,7 +210,7 @@ export interface ScheduleStepResult {
   /** What this record did to the schedule, in words. */
   notes: string[];
   anomalies: ScheduleAnomaly[];
-  /** For `blocked`: the sessions holding the lock this statement is waiting for. */
+  /** For `blocked`: the sessions holding a lock or delaying snapshot certification. */
   waitingOn?: string[];
   /** The shared database after this record, uncommitted changes included. */
   after: Database;
@@ -277,6 +277,8 @@ interface Transaction {
   xid: number;
   /** Under MVCC at REPEATABLE READ and above: the transactions that were committed when its first statement ran. */
   snapshot: Set<number> | null;
+  /** A deferrable reader pins a candidate until the overlapping writers settle. */
+  deferrable?: boolean;
   /** Under MVCC at SERIALIZABLE: every read's predicate, re-checked at COMMIT. */
   readPredicates: { table: string; where: Expr | undefined }[];
   /** Under optimistic control: what the transaction has read and written, privately, until it commits. */
@@ -318,10 +320,8 @@ interface Need {
   mode: LockMode;
 }
 
-/** The lock a blocked statement is waiting for. */
-interface Pending extends Queued {
-  need: Need;
-}
+/** A blocked statement waits for a lock or for a candidate snapshot to be certified. */
+type Pending = Queued & ({ need: Need } | { writers: SsiTxn[] });
 
 const plural = (n: number, word: string) => `${String(n)} ${word}${n === 1 ? '' : 's'}`;
 
@@ -1169,7 +1169,14 @@ export function runSchedule(
     }
   }
 
-  /** The statements waiting for a lock that has since been granted, resumed in the order they blocked. */
+  // Ports & Grittner §4. A writer can invalidate this candidate only if it commits
+  // with an outgoing edge to a transaction already visible in the candidate.
+  function unsafeCandidate(writers: SsiTxn[], snapshot: Set<number>): boolean {
+    return writers.some((writer) => writer.commitAt !== null &&
+      [...ssiEdges.values()].some(({ edge }) => edge.from === writer.id && snapshot.has(edge.to)));
+  }
+
+  /** Resume a granted lock or a reader whose candidate can now be checked. */
   let draining = false;
   let drainAgain = false;
   function drain(): void {
@@ -1183,9 +1190,17 @@ export function runSchedule(
       do {
         drainAgain = false;
         for (const [session, pending] of [...blocked.entries()]) {
-          if (!holds(locks, session, pending.need.key, pending.need.mode)) continue;
+          let reason: 'lock' | 'safe' | 'retry' = 'lock';
+          if ('writers' in pending) {
+            if (pending.writers.some((w) => !w.aborted && w.commitAt === null)) continue;
+            const reader = transactions.get(session)!;
+            if (unsafeCandidate(pending.writers, reader.snapshot!)) {
+              reader.snapshot = null;
+              reason = 'retry';
+            } else reason = 'safe';
+          } else if (!holds(locks, session, pending.need.key, pending.need.mode)) continue;
           blocked.delete(session);
-          const outcome = execute(pending, 'lock');
+          const outcome = execute(pending, reason);
           if (outcome !== 'blocked') runQueued(session);
           drainAgain = true;
           break;
@@ -1425,13 +1440,14 @@ export function runSchedule(
    * Runs one step now. Returns what became of it: `done`, `blocked` (waiting for a lock — it has been recorded and
    * will resume) or `victim` (a deadlock rolled it back). `resumed` marks a step that did not run when it arrived.
    */
-  function execute(step: Queued, resumed: false | 'lock' | 'queue'): 'done' | 'blocked' | 'victim' {
+  function execute(step: Queued, resumed: false | 'lock' | 'queue' | 'safe' | 'retry'): 'done' | 'blocked' | 'victim' {
     const { index, session, sql } = step;
     const notes: string[] = [];
     const anomalies: ScheduleAnomaly[] = [];
     const phase: StepPhase = resumed === false ? 'ran' : 'resumed';
     const txn = transactions.get(session);
-    const control = controlKindOf(sql);
+    const deferrable = deferrableBegin(sql);
+    const control = deferrable ? 'begin' : controlKindOf(sql);
 
     if (control === 'malformed') {
       record(step, 'statement', phase, {
@@ -1447,13 +1463,18 @@ export function runSchedule(
           `${session} already has transaction T${String(txn.number)} open — BEGIN changes nothing (PostgreSQL warns the same).`,
         );
       } else {
-        const number = nextNumber;
-        nextNumber += 1;
         const asked = isolationLevelOf(sql);
         const level = asked ?? defaultIsolation;
+        if (deferrable && (!ssi || level !== 'serializable')) {
+          record(step, 'begin', phase, { error: 'READ ONLY DEFERRABLE requires SERIALIZABLE with SSI on MVCC.' });
+          return 'done';
+        }
+        const number = nextNumber;
+        nextNumber += 1;
         transactions.set(session, {
           number,
           xid: number,
+          ...(deferrable ? { deferrable: true } : {}),
           snapshot: optimistic ? new Set(committedXids) : null,
           readPredicates: [],
           workspace: optimistic
@@ -1553,6 +1574,29 @@ export function runSchedule(
       return 'done';
     }
 
+    if (txn?.deferrable) {
+      const parsed = parseStatement(sql);
+      if (!parsed.ok || !((parsed.ast.kind === 'compound' && parsed.ast.members.every((m) => !m.lock)) || (parsed.ast.kind === 'select' && !parsed.ast.lock))) {
+        record(step, 'statement', phase, { error: 'READ ONLY DEFERRABLE accepts only non-locking queries.' });
+        return 'done';
+      }
+      if (resumed === 'retry') notes.push('Discarded an unsafe snapshot. A concurrent writer committed with an outgoing rw edge into it.');
+      if (!txn.snapshot) {
+        // Pin the candidate for VACUUM. A writer starting later cannot have missed a commit in it.
+        txn.snapshot = new Set(committedXids);
+        const writers = [...ssiOpen.values()];
+        if (writers.length) {
+          blocked.set(session, { ...step, writers });
+          record(step, 'statement', 'blocked', {
+            waitingOn: writers.map((w) => w.session),
+            notes: [...notes, `${session} waits for a safe snapshot until ${writers.map((w) => w.label).join(', ')} finish.`],
+          });
+          return 'blocked';
+        }
+      }
+      notes.push(`${session} reads a safe snapshot without SIREAD marks.`);
+    }
+
     // VACUUM reclaims the versions no snapshot can see again. Without versions there is nothing for it to do.
     if (/^VACUUM(\s+\w+)?\s*;?\s*$/i.test(sql.trim())) {
       if (!mvcc) {
@@ -1591,7 +1635,7 @@ export function runSchedule(
     // SSI (plan.md §28.5 Q2) follows every serializable transaction from its snapshot on, and a statement outside one
     // as a transaction of its own, numbered once it is known whether it writes.
     let ssiTxn: SsiTxn | undefined;
-    if (ssi && isolation === 'serializable') {
+    if (ssi && isolation === 'serializable' && !txn?.deferrable) {
       ssiTxn = txn ? ssiOpen.get(session) : undefined;
       if (!ssiTxn) {
         ssiClock += 1;
@@ -2181,9 +2225,11 @@ export function runSchedule(
       const line = queued.get(item.session) ?? [];
       line.push(item);
       queued.set(item.session, line);
-      const control = controlKindOf(item.sql);
+      const control = deferrableBegin(item.sql) ? 'begin' : controlKindOf(item.sql);
       record(item, control === 'begin' || control === 'commit' || control === 'rollback' ? control : 'statement', 'queued', {
-        notes: [`${item.session} is waiting for a lock, so this step waits behind it.`],
+        notes: ['writers' in blocked.get(item.session)!
+          ? `${item.session} is waiting for a safe snapshot, so this step waits behind it.`
+          : `${item.session} is waiting for a lock, so this step waits behind it.`],
       });
       return;
     }

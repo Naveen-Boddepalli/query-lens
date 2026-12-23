@@ -24,8 +24,14 @@ function normalise(sql: string): string {
 const BEGIN_FORMS = new Set(['BEGIN', 'BEGIN TRANSACTION', 'BEGIN WORK', 'START TRANSACTION']);
 const LEVEL_CLAUSE = /^(?:BEGIN(?: TRANSACTION| WORK)?|START TRANSACTION) ISOLATION LEVEL (READ UNCOMMITTED|READ COMMITTED|REPEATABLE READ|SERIALIZABLE)$/;
 
+// Only the schedule runner has SSI. Other entry points must still refuse this form.
+export function deferrableBegin(sql: string): boolean {
+  return /^(?:BEGIN(?: TRANSACTION| WORK)?|START TRANSACTION) (?:ISOLATION LEVEL SERIALIZABLE,? )?READ ONLY,? DEFERRABLE$/.test(normalise(sql));
+}
+
 /** The level a `BEGIN ISOLATION LEVEL …` asks for, or null when the statement names none. */
 export function isolationLevelOf(sql: string): IsolationLevel | null {
+  if (deferrableBegin(sql) && normalise(sql).includes('ISOLATION LEVEL')) return 'serializable';
   const match = LEVEL_CLAUSE.exec(normalise(sql));
   if (!match) return null;
   return (match[1]!.toLowerCase().replace(' ', '-')) as IsolationLevel;
