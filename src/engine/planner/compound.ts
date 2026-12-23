@@ -80,6 +80,8 @@ export function emitCompoundPlanEvents(
   joinStrategy?: JoinAlgorithm,
   joinOrderEstimate: 'step' | 'subset' = 'step',
   bushyJoins = true,
+  /** A hash join's build-side budget in pages (plan.md §29.5 V4); absent, unbounded. */
+  hashMemory?: number,
 ): CompoundPlan {
   const first = members[0]!;
   const allTables: Record<string, Table> = {};
@@ -101,6 +103,8 @@ export function emitCompoundPlanEvents(
       m.writtenJoinOrder,
       joinOrderEstimate,
       bushyJoins,
+      'apply',
+      hashMemory,
     );
     return { plan, held };
   });

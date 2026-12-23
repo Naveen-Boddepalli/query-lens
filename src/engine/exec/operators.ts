@@ -21,6 +21,7 @@ import type { LockManager } from '../locks/index.ts';
 import type { BPlusTree, RowPointer } from '../index/index.ts';
 import { columnsOfIndex, emitIndexLookup, emitRangeStart, nextInRange, pageCountFor, resolveClustered } from '../index/index.ts';
 import { compare, equalityKeyOf, evaluateValue, passes } from './evaluate.ts';
+import { GRACE_MAX_LEVELS, graceFanOut, pagesFor } from '../planner/hashMemory.ts';
 import { hiddenBecause, sees, txnName } from '../mvcc.ts';
 import type { Page } from '../storage/page.ts';
 import type { TupleHeader } from '../types.ts';
@@ -82,6 +83,11 @@ export interface ExecContext {
    * the `FROM` table in `joinPartners`, since a bushy plan may read it on an inner side.
    */
   materializeBases?: Map<Plan, number>;
+  /**
+   * Each hash join with a memory budget's first page id for its partitions (plan.md §29.5 V4), keyed by plan node: a
+   * block of its own, sized for every pass it could make.
+   */
+  graceBases?: Map<Plan, number>;
 }
 
 /**
@@ -1342,15 +1348,20 @@ function hashJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operat
   let matchedRight = new Set<Row>();
   let unmatched: Row[] | null = null;
 
-  const left = buildOperator(plan.left, ctx);
-  const right = buildOperator(plan.right, {
-    ...ctx,
-    table: joinRight.table,
-    heap: joinRight.heap,
-    trees: joinRight.trees,
-  });
+  // A bushy plan (plan.md §28.5 I4, §29.5 V4) may start either side at a table other than the FROM table.
+  const left = buildOperator(plan.left, sideContext(plan.left, ctx));
+  const right = buildOperator(
+    plan.right,
+    plan.right.op === 'Join' ? sideContext(plan.right, ctx) : { ...ctx, table: joinRight.table, heap: joinRight.heap, trees: joinRight.trees },
+  );
+  // A joined build side (plan.md §29.5 V4) is said as what it holds.
+  const builds = plan.right.op === 'Join' ? `(${joinTablesOf(plan.right).join(' ⋈ ')})` : plan.rightTable;
+  // Only a plain inner join with a memory budget may partition: its output is every matching pair, in any order.
+  const budget = plan.joinType === undefined ? plan.hashMemory : undefined;
+  let partitioned: { row: Row; partition: string }[] | null = null;
+  let partitionedAt = 0;
 
-  const produced = counter(ctx, 'Join', plan.rightTable);
+  const produced = counter(ctx, 'Join', joinIdentity(plan));
   let built: Map<string, Row[]> | null = null;
   let leftRow: Row | null = null;
   let bucket: Row[] = [];
@@ -1370,8 +1381,47 @@ function hashJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operat
       builtRows = [];
       matchedRight = new Set();
       unmatched = null;
+      partitioned = null;
+      partitionedAt = 0;
     },
     next() {
+      if (!built && budget !== undefined) {
+        // With a memory budget (plan.md §29.5 V4) the build side is read whole first, to see whether it fits.
+        const rows: Row[] = [];
+        for (let row = right.next(); row; row = right.next()) rows.push(row);
+        right.close();
+        const pages = pagesFor(rows.length, ctx.options.rowsPerPage);
+        if (pages > budget) {
+          const base = ctx.graceBases?.get(plan);
+          if (base === undefined) throw new Error('unreachable: runQuery reserves a block for every hash join with a memory budget');
+          partitioned = graceJoin(plan, rows, left, base, builds, ctx);
+          built = new Map();
+        } else {
+          const table = new Map<string, Row[]>();
+          for (const row of rows) {
+            // A joined build side (plan.md §29.5 V4) has its columns qualified, as a left side's are.
+            const value = leftJoinValue(row, plan.rightTable, plan.rightColumn);
+            if (value === null) continue;
+            const key = equalityKeyOf(value);
+            const existing = table.get(key);
+            if (existing) existing.push(row);
+            else table.set(key, [row]);
+          }
+          built = table;
+          ctx.emit(
+            `Join builds an in-memory hash table over ${builds}, keyed on ${plan.rightColumn} (${String(table.size)} distinct key${table.size === 1 ? '' : 's'}): ${String(pages)} page${pages === 1 ? '' : 's'} of rows, within the ${String(budget)} pages of memory a hash join has.`,
+            { stage: 'execute', op: 'Join', rowsProduced: 0, table: plan.rightTable },
+          );
+        }
+      }
+      if (partitioned) {
+        const out = partitioned[partitionedAt];
+        if (!out) return null;
+        partitionedAt += 1;
+        matched += 1;
+        produced(`Join probes partition ${out.partition}'s hash table with a row from ${plan.leftTable} and finds a match in ${builds} (${matched} match${matched === 1 ? '' : 'es'} so far).`);
+        return out.row;
+      }
       if (!built) {
         const table = new Map<string, Row[]>();
         for (;;) {
@@ -1454,6 +1504,122 @@ function hashJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operat
       if (!built) right.close();
     },
   };
+}
+
+/** FNV-1a with the original first-pass seed. Each pass consumes another base-fanOut digit of this hash. */
+function partitionHash(key: string): number {
+  let h = (2166136261 ^ 16777619) >>> 0;
+  for (let i = 0; i < key.length; i += 1) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+/**
+ * Grace hash join (plan.md §29.5 V4; Ramakrishnan & Gehrke §14.4.3, `/tools/hash-join`): the build side `build` is
+ * more pages than the `hashMemory` a hash join has, so both sides are partitioned first. The probe side is read whole;
+ * each row of either side is hashed on its join key into one of `memPages − 1` partitions, and each partition is
+ * written to pages of its own from `base` on, through the pool. Then each partition is read back: if its build side
+ * fits in memory it becomes a hash table and its probe side is probed against it, and if not — and fewer than
+ * `GRACE_MAX_LEVELS` passes have run — the next hash digit partitions it again. A NULL key matches nothing, so it is
+ * never written. Returns every joined row, partition by partition, and which partition made it.
+ */
+function graceJoin(
+  plan: Extract<Plan, { op: 'Join' }>,
+  build: Row[],
+  probeSide: Operator,
+  base: number,
+  builds: string,
+  ctx: ExecContext,
+): { row: Row; partition: string }[] {
+  const memPages = plan.hashMemory!;
+  const per = ctx.options.rowsPerPage;
+  const fanOut = graceFanOut(memPages);
+  const probe: Row[] = [];
+  for (let row = probeSide.next(); row; row = probeSide.next()) probe.push(row);
+  let next = base;
+  const write = (rows: readonly Row[]): number[] =>
+    Array.from({ length: pagesFor(rows.length, per) }, () => {
+      const pageId = next;
+      next += 1;
+      const written = ctx.pool.write(pageId);
+      if (!written) throw new PoolExhausted(pageId, ctx.options.bufferFrames);
+      ctx.pool.unpin(written.frameId);
+      return pageId;
+    });
+  const read = (pageIds: readonly number[]): void => {
+    for (const pageId of pageIds) {
+      const fetched = ctx.pool.fetch(pageId);
+      if (!fetched) throw new PoolExhausted(pageId, ctx.options.bufferFrames);
+      ctx.pool.unpin(fetched.frameId);
+    }
+  };
+  const buildKey = (row: Row): SqlValue => leftJoinValue(row, plan.rightTable, plan.rightColumn);
+  const probeKey = (row: Row): SqlValue => leftJoinValue(row, plan.leftTable, plan.leftColumn);
+  const split = (rows: readonly Row[], keyOf: (row: Row) => SqlValue, level: number): Row[][] => {
+    const parts: Row[][] = Array.from({ length: fanOut }, () => []);
+    // Skip the digits already used. Reseeding FNV alone can flip every low bit together at fan-out two.
+    const divisor = fanOut ** (level - 1);
+    for (const row of rows) {
+      const value = keyOf(row);
+      if (value === null) continue;
+      const bucket = Math.floor(partitionHash(equalityKeyOf(value)) / divisor) % fanOut;
+      parts[bucket]!.push(row);
+    }
+    return parts;
+  };
+  const span = (ids: readonly number[]) => (ids.length === 0 ? 'no page' : ids.length === 1 ? `page ${String(ids[0])}` : `pages ${String(ids[0])}–${String(ids.at(-1))}`);
+  const out: { row: Row; partition: string }[] = [];
+
+  ctx.emit(
+    `Join's build side, ${builds}, is ${String(pagesFor(build.length, per))} pages, more than the ${String(memPages)} pages of memory a hash join has, so it is a Grace hash join: ${plan.leftTable}'s side is read whole too (${String(probe.length)} row${probe.length === 1 ? '' : 's'}), and both are partitioned on the join key, ${String(fanOut)} partitions a pass — one page of memory reads, each of the others fills a partition.`,
+    { stage: 'execute', op: 'Join', rowsProduced: 0, table: plan.rightTable },
+  );
+
+  const pass = (b: readonly Row[], p: readonly Row[], level: number, path: string): void => {
+    const bParts = split(b, buildKey, level);
+    const pParts = split(p, probeKey, level);
+    const bIds = bParts.map(write);
+    const pIds = pParts.map(write);
+    const all = [...bIds.flat(), ...pIds.flat()];
+    ctx.emit(
+      `Pass ${String(level)}${path === '' ? '' : ` over partition ${path}`}: ${String(b.length)} build row${b.length === 1 ? '' : 's'} and ${String(p.length)} probe row${p.length === 1 ? '' : 's'} hashed into ${String(fanOut)} partitions and written to ${span(all)} — ${String(all.length)} page${all.length === 1 ? '' : 's'}, each read back once below.`,
+      { stage: 'execute', op: 'Join', rowsProduced: 0, table: plan.rightTable },
+    );
+    bParts.forEach((bPart, i) => {
+      const name = path === '' ? String(i) : `${path}.${String(i)}`;
+      const pPart = pParts[i]!;
+      read(bIds[i]!);
+      read(pIds[i]!);
+      if (pagesFor(bPart.length, per) > memPages && level < GRACE_MAX_LEVELS) {
+        pass(bPart, pPart, level + 1, name);
+        return;
+      }
+      const table = new Map<string, Row[]>();
+      for (const row of bPart) {
+        const key = equalityKeyOf(buildKey(row)!);
+        const existing = table.get(key);
+        if (existing) existing.push(row);
+        else table.set(key, [row]);
+      }
+      // A partition no probe row reached is read back all the same, but matches nothing: it is not said.
+      if (pPart.length > 0) {
+        const fits = pagesFor(bPart.length, per) <= memPages;
+        ctx.emit(
+          `Partition ${name}: its ${String(bPart.length)} build row${bPart.length === 1 ? '' : 's'} (${span(bIds[i]!)}) ${fits ? 'fit in memory' : `still do not fit after ${String(GRACE_MAX_LEVELS)} passes — their keys hash alike — and are held anyway`} and become a hash table; its ${String(pPart.length)} probe row${pPart.length === 1 ? '' : 's'} (${span(pIds[i]!)}) probe it.`,
+          { stage: 'execute', op: 'Join', rowsProduced: 0, table: plan.rightTable },
+        );
+      }
+      for (const row of pPart) {
+        for (const match of table.get(equalityKeyOf(probeKey(row)!)) ?? []) {
+          out.push({ row: mergeJoinedRow(plan.leftTable, row, plan.rightTable, match), partition: name });
+        }
+      }
+    });
+  };
+  pass(build, probe, 1, '');
+  return out;
 }
 
 /**

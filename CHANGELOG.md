@@ -11,6 +11,12 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Bushy plans under hash joins** (plan.md §29.5 V4). The engine option `hashJoinMemory: 'pool'` gives a hash
+  join's build side the buffer pool's frames. A bigger build side is partitioned Grace's way through the pool, and
+  priced as `/tools/hash-join` prices it. With every join a forced hash join, the optimizer then runs a bushy plan
+  where one builds on a small join result. `/tools/join-order` prices bushy plans under hash joins and runs both
+  shapes. The default is unchanged.
+
 - **Most-common pairs** (plan.md §29.5 V3). `CREATE STATISTICS` accepts `mcv` and now defaults to all three
   kinds. `EXPLAIN` compares the pair count with dependency and independent estimates. The Histograms lesson
   and *Which office does engineering use?* challenge show why a pair missing from the list can still occur.

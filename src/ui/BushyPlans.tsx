@@ -1,20 +1,27 @@
 import { useMemo, useState } from 'react';
-import { connectedPlanCounts, planCounts, searchJoinShapes, treeText } from '../engine/planner/joinShapes.ts';
+import { DEFAULT_ENGINE_OPTIONS } from '../engine/index.ts';
+import { connectedPlanCounts, planCounts, treeText } from '../engine/planner/joinShapes.ts';
 import type { ShapeSearch } from '../engine/planner/joinShapes.ts';
 import type { JoinOrderEdge, JoinOrderNode } from '../engine/planner/joinOrder.ts';
-import { EXPLORER_SIZES, EXPLORER_TABLES, fkGraph, GRAPH_SHAPES, SHAPE_LABELS, sweepShapes } from './joinShapeExplorer.ts';
-import type { GraphShape } from './joinShapeExplorer.ts';
+import { EXPLORER_SIZES, EXPLORER_TABLES, fkGraph, GRAPH_SHAPES, NESTED_LOOP_PRICING, searchPriced, SHAPE_LABELS, sweepShapes } from './joinShapeExplorer.ts';
+import type { GraphShape, ShapePricing } from './joinShapeExplorer.ts';
 import { btnSecondary, inputField, panelSurface, segBase, segOff, segOn } from './primitives.ts';
 
 /**
  * plan.md §27.5 T4: bushy plans beside left-deep ones over the same subset lattice — how many more there are, what the
  * cheapest of each costs on the demo query, and, in an explorer over foreign-key graphs, the shapes where a bushy one
- * wins. Everything here is `joinShapes.ts`'s; nothing is priced on the page.
+ * wins. Everything here is `joinShapes.ts`'s; nothing is priced on the page. Every join is priced as a nested loop,
+ * or (plan.md §29.5 V4) as a hash join with the engine's default pool of frames for its build side.
  */
 
 const fmt = (n: number) => n.toLocaleString('en-US');
 const GROWTH = [2, 3, 4, 5, 6, 8, 10];
 const TWO_PAIRS: { shape: GraphShape; sizes: number[] } = { shape: 'chain', sizes: [5, 600, 5, 20] };
+const MEMORY = DEFAULT_ENGINE_OPTIONS.bufferFrames;
+const PRICINGS: readonly { key: ShapePricing['algorithm']; label: string; pricing: ShapePricing }[] = [
+  { key: 'nested-loop', label: 'Nested loops', pricing: NESTED_LOOP_PRICING },
+  { key: 'hash', label: `Hash joins, ${String(MEMORY)} pages of memory`, pricing: { algorithm: 'hash', memPages: MEMORY } },
+];
 
 /** "the same plan", or how much cheaper the bushy one is. */
 function verdict(search: ShapeSearch): string {
@@ -56,7 +63,9 @@ function Winners({ search, label }: { search: ShapeSearch; label: string }) {
 }
 
 export function BushyPlans({ nodes, edges, rowsPerPage }: { nodes: readonly JoinOrderNode[]; edges: readonly JoinOrderEdge[]; rowsPerPage: number }) {
-  const demo = useMemo(() => searchJoinShapes(nodes, edges, rowsPerPage), [nodes, edges, rowsPerPage]);
+  const [priced, setPriced] = useState<ShapePricing['algorithm']>('nested-loop');
+  const pricing = PRICINGS.find((p) => p.key === priced)!.pricing;
+  const demo = useMemo(() => searchPriced(nodes, edges, rowsPerPage, pricing), [nodes, edges, rowsPerPage, pricing]);
   const counts = planCounts(nodes.length);
   const connected = useMemo(() => connectedPlanCounts(nodes, edges), [nodes, edges]);
   const nameSet = (mask: number) => demo.nodeNames.filter((_, i) => mask & (1 << i)).join(', ');
@@ -65,9 +74,9 @@ export function BushyPlans({ nodes, edges, rowsPerPage }: { nodes: readonly Join
   const [sizes, setSizes] = useState<number[]>(TWO_PAIRS.sizes);
   const explored = useMemo(() => {
     const graph = fkGraph(shape, sizes, rowsPerPage);
-    return searchJoinShapes(graph.nodes, graph.edges, rowsPerPage);
-  }, [shape, sizes, rowsPerPage]);
-  const sweep = useMemo(() => sweepShapes(rowsPerPage), [rowsPerPage]);
+    return searchPriced(graph.nodes, graph.edges, rowsPerPage, pricing);
+  }, [shape, sizes, rowsPerPage, pricing]);
+  const sweep = useMemo(() => sweepShapes(rowsPerPage, pricing), [rowsPerPage, pricing]);
 
   return (
     <section className={`${panelSurface} flex flex-col gap-3 p-4`} aria-labelledby="bushy-heading">
@@ -78,9 +87,35 @@ export function BushyPlans({ nodes, edges, rowsPerPage }: { nodes: readonly Join
         Every plan above is <em>left-deep</em>: it adds one table at a time, so the inner side of every join is a stored
         table. A <em>bushy</em> plan may also join two results, and then its inner side is computed once, written out, and
         read once for every outer row. The search is the same walk up the subset lattice, but for each subset it tries
-        every way to split it in two, not only which one table goes last. When every join is a nested loop, the engine runs
-        the cheapest of these: see below.
+        every way to split it in two, not only which one table goes last. When every join is a nested loop, or a hash join
+        given the pool&rsquo;s frames for its hash table, the engine runs the cheapest of these: see below.
       </p>
+
+      <div className="flex flex-col gap-1 text-label text-ink-dim">
+        Price every join as
+        <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Price every join as">
+          {PRICINGS.map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              role="radio"
+              aria-checked={priced === p.key}
+              onClick={() => { setPriced(p.key); }}
+              className={`${segBase} ${priced === p.key ? segOn : segOff}`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        {priced === 'hash' && (
+          <p className="leading-relaxed">
+            A hash join reads its build side into a hash table, then streams the other side past it: each table read once,
+            whatever the shape, while the table fits. With {MEMORY} pages for it, a bigger build side is first split by a hash
+            of the key into {MEMORY - 1} partitions, both sides written out and read back once a pass, so each partition fits.
+            The search counts the passes as /tools/hash-join does. With no limit at all every shape would cost the same.
+          </p>
+        )}
+      </div>
 
       <ul className="flex flex-col gap-1 text-label text-ink-dim">
         <li>
@@ -214,9 +249,22 @@ export function BushyPlans({ nodes, edges, rowsPerPage }: { nodes: readonly Join
             <span className="font-mono text-ink">{treeText(sweep.best.tree)}</span>)
           </>
         )}
-        . Under nested loops a bushy plan has one thing to offer: a small joined result read for every outer row where a
-        left-deep plan must read a stored table. System R searched left-deep plans only, and by this measure gave up
-        little — a bushy plan earns more with hash joins, or with two machines to build its two halves at once.
+        .{' '}
+        {priced === 'hash' ? (
+          <>
+            Under hash joins with {MEMORY} pages of memory a left-deep plan builds on a stored table at every step, and a
+            big one is partitioned, probe side and all, every time. A bushy plan can build on a small joined result instead,
+            and partition the big table once, or not at all. That is where System R&rsquo;s left-deep-only search gives up
+            the most.
+          </>
+        ) : (
+          <>
+            Under nested loops a bushy plan has one thing to offer: a small joined result read for every outer row where a
+            left-deep plan must read a stored table. System R searched left-deep plans only, and by this measure gave up
+            little. A bushy plan earns more with hash joins short of memory (switch the pricing above), or with two
+            machines to build its two halves at once.
+          </>
+        )}
       </p>
       {sweep.best && (
         <div>

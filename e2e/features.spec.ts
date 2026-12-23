@@ -2347,6 +2347,25 @@ test('the join-order page runs the bushy plan, its materialized inner counted, a
   await expect(section.getByText(/^Materialize /).first()).toBeVisible();
 });
 
+test('the join-order page prices and runs bushy plans under hash joins with a memory budget (plan.md §29.5 V4)', async ({ page }) => {
+  await page.goto('/tools/join-order');
+  const plans = page.getByRole('region', { name: 'Bushy plans' });
+  await plans.getByRole('radiogroup', { name: 'Price every join as' }).getByRole('radio', { name: 'Hash joins, 8 pages of memory' }).click();
+  await expect(plans.getByText(/a bushy plan is cheaper in\s+655\b/)).toBeVisible();
+  await plans.getByRole('button', { name: 'Show the biggest win' }).click();
+  await expect(plans.getByRole('status').nth(1)).toContainText('2.33× fewer pages');
+
+  const run = page.getByRole('region', { name: 'The engine runs it' });
+  await run.getByRole('radio', { name: 'Hash joins, 8 pages of memory' }).click();
+  await run.getByRole('button', { name: 'Run both' }).click();
+  await expect(run.getByRole('status')).toContainText('Ran: D ⋈ ((A ⋈ B) ⋈ C) — with bushy plans off, ((D ⋈ C) ⋈ B) ⋈ A');
+  // The engine's counters; a partition's part-full last page puts each a little over its price.
+  const row = (name: string) => run.getByRole('row', { name: new RegExp(`^${name} `) });
+  await expect(row('bushy')).toHaveText(/bushy\s*2,000\s*1,133\s*588\s*1,695/);
+  await expect(row('left-deep')).toHaveText(/left-deep\s*2,000\s*2,105\s*1,560\s*3,635/);
+  await expect(run.getByText(/it partitions too, but the big table only once/)).toBeVisible();
+});
+
 test('the histogram tool reads a range estimate off the buckets ANALYZE builds, at every bucket count', async ({ page }) => {
   await page.goto('/tools/histograms');
   await expect(page.getByRole('heading', { name: 'Histograms', exact: true })).toBeVisible();

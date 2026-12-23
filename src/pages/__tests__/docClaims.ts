@@ -98,9 +98,14 @@ const WHOLE_STATEMENTS: readonly Probe[] = [
 const RECOVERY_RUNS_WHOLE = holds(() => /const restarted = apply\(\{ op: 'recover' \}\);/.test(sourceOf('engine/sessions.ts')));
 
 const NO_COLUMN_SCAN = absent(/['"]ColumnScan['"]/);
-const BUSHY_ONLY_NESTED_LOOPS = holds(() =>
-  /joins\.every\(\(j\) => [^;]*j\.algorithm === 'nested-loop'/.test(sourceOf('engine/planner/optimize.ts')),
-);
+/** `bushy-join` takes a chain only when every join has the one algorithm, a nested loop or a hash join (plan.md §29.5 V4). */
+const BUSHY_ONE_FORCED_ALGORITHM = holds(() => {
+  const source = sourceOf('engine/planner/optimize.ts');
+  return (
+    /if \(algorithm !== 'nested-loop' && algorithm !== 'hash'\) return null;/.test(source) &&
+    /joins\.every\(\(j\) => [^;]*j\.algorithm === algorithm/.test(source)
+  );
+});
 const NO_TRIE = [{ kind: 'no-route', path: '/tools/trie' } as const, absent(/\b(radixTree|RadixTree|adaptiveRadix|TrieNode)\b/)];
 const SQL_DECLINED = {
   window: refused(['SELECT name, ROW_NUMBER() OVER (ORDER BY id) FROM customers']),
@@ -173,8 +178,8 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Joins',
-    text: 'Bushy plans run only when every join is a nested loop, the one algorithm the bushy search prices',
-    claims: [{ phrase: 'Bushy plans run only when every join is a nested loop', probes: [BUSHY_ONLY_NESTED_LOOPS] }],
+    text: 'Bushy plans run only when one algorithm, a nested loop or a hash join with a memory budget, is forced on every join',
+    claims: [{ phrase: 'Bushy plans run only when one algorithm', probes: [BUSHY_ONE_FORCED_ALGORITHM] }],
   },
   {
     where: 'course-map: Parallel execution',
@@ -183,9 +188,9 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Cost models and join ordering',
-    text: 'Bushy plans run only under nested loops',
+    text: 'Bushy plans run only with one join algorithm forced on every join',
     claims: [
-      { phrase: 'Bushy plans run only under nested loops', probes: [BUSHY_ONLY_NESTED_LOOPS] },
+      { phrase: 'Bushy plans run only with one join algorithm forced on every join', probes: [BUSHY_ONE_FORCED_ALGORITHM] },
     ],
   },
   {

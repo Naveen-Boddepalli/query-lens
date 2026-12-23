@@ -1,5 +1,6 @@
 import { searchJoinShapes } from '../engine/planner/joinShapes.ts';
-import type { JoinOrderEdge, JoinOrderNode, JoinTree } from '../engine/index.ts';
+import type { ShapeSearch } from '../engine/planner/joinShapes.ts';
+import type { Database, JoinOrderEdge, JoinOrderNode, JoinTree, Row } from '../engine/index.ts';
 
 /**
  * plan.md §27.5 T4: four tables joined by foreign keys in a shape you choose, for the join-order page to search both
@@ -33,6 +34,48 @@ export function fkGraph(shape: GraphShape, sizes: readonly number[], rowsPerPage
   return { nodes, edges };
 }
 
+/**
+ * How the search prices a join (plan.md §29.5 V4): as a nested loop, T4's model, or as a hash join whose build side has
+ * `memPages` pages of memory, a bigger one partitioned first. Under the engine's default hash join, which holds any build
+ * side, every shape costs the same, so it is not offered.
+ */
+export type ShapePricing = { algorithm: 'nested-loop' } | { algorithm: 'hash'; memPages: number };
+export const NESTED_LOOP_PRICING: ShapePricing = { algorithm: 'nested-loop' };
+
+/** The search under `pricing`. A hash join needs a key to hash on, so under hash joins no plan crosses two tables. */
+export function searchPriced(nodes: readonly JoinOrderNode[], edges: readonly JoinOrderEdge[], rowsPerPage: number, pricing: ShapePricing): ShapeSearch {
+  return searchJoinShapes(nodes, edges, rowsPerPage, pricing.algorithm === 'hash' ? { ...pricing, connectedOnly: true } : {});
+}
+
+/**
+ * The tables of a graph, with rows: each key column takes the values 1 to the smaller table's size in turn, so both
+ * sides have exactly that many distinct values and the join keeps as many rows as `fkGraph` says.
+ */
+export function fkDatabase(shape: GraphShape, sizes: readonly number[]): Database {
+  const pairs = SHAPE_EDGES[shape];
+  const tables: Database['tables'] = {};
+  EXPLORER_TABLES.forEach((name, i) => {
+    const mine = pairs.filter(([x, y]) => x === i || y === i);
+    const keyOf = ([x, y]: readonly [number, number]) => `${EXPLORER_TABLES[x]!}${EXPLORER_TABLES[y]!}`.toLowerCase();
+    const rows: Row[] = Array.from({ length: sizes[i] ?? 1 }, (_, k) => ({
+      id: k + 1,
+      ...Object.fromEntries(mine.map((pair) => [keyOf(pair), (k % Math.min(sizes[pair[0]] ?? 1, sizes[pair[1]] ?? 1)) + 1])),
+    }));
+    tables[name] = { name, columns: ['id', ...mine.map(keyOf)], rows };
+  });
+  return { tables };
+}
+
+/** A query joining `fkDatabase`'s four tables along the graph's keys, written in table order. */
+export function fkSql(shape: GraphShape): string {
+  const keys = SHAPE_EDGES[shape].map(([x, y]) => {
+    const [a, b] = [EXPLORER_TABLES[x]!, EXPLORER_TABLES[y]!];
+    const key = `${a}${b}`.toLowerCase();
+    return `JOIN ${b} ON ${a}.${key} = ${b}.${key}`;
+  });
+  return `SELECT A.id, B.id, C.id, D.id FROM A ${keys.join(' ')}`;
+}
+
 export interface SweepResult {
   graphs: number;
   /** Graphs where the cheapest plan of any shape is cheaper than the cheapest left-deep one. */
@@ -45,7 +88,7 @@ export interface SweepResult {
 }
 
 /** Every graph the explorer's menus can make, searched both ways. */
-export function sweepShapes(rowsPerPage: number): SweepResult {
+export function sweepShapes(rowsPerPage: number, pricing: ShapePricing = NESTED_LOOP_PRICING): SweepResult {
   const result: SweepResult = {
     graphs: 0,
     bushyCheaper: 0,
@@ -58,7 +101,7 @@ export function sweepShapes(rowsPerPage: number): SweepResult {
     for (const a of choices) for (const b of choices) for (const c of choices) for (const d of choices) {
       const sizes = [a, b, c, d];
       const { nodes, edges } = fkGraph(shape, sizes, rowsPerPage);
-      const search = searchJoinShapes(nodes, edges, rowsPerPage);
+      const search = searchPriced(nodes, edges, rowsPerPage, pricing);
       const left = search.leftDeep.get(search.fullMask)!;
       const any = search.bushy.get(search.fullMask)!;
       result.graphs += 1;

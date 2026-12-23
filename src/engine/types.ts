@@ -590,6 +590,14 @@ export interface EngineOptions {
    */
   bushyJoins?: boolean;
   /**
+   * How much memory a hash join's build side has (plan.md §29.5 V4). `unbounded` (the default, when absent) builds the
+   * hash table in memory whatever its size, so a hash join reads each side once and nothing more. `pool` gives it
+   * `bufferFrames` pages, as a sort gets: a bigger build side is partitioned first, Grace's way, both sides written to
+   * pages and read back — and the bushy search then prices hash joins too, since a small join result can be a build
+   * side that fits where a big table is not. An option, because it changes what a big hash join costs.
+   */
+  hashJoinMemory?: 'unbounded' | 'pool';
+  /**
    * How a correlated scalar subquery runs (plan.md §28.5 Q4). `apply` (the default, when absent — PostgreSQL's SubPlan)
    * runs it again for every outer row; `unnest` groups its table by the correlation column once and LEFT JOINs each
    * outer row to its group, putting back the 0 a COUNT over no rows is; `naive-unnest` is that rewrite without the fix,
