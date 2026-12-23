@@ -104,13 +104,42 @@ describe('SSI on the classic schedules (plan.md §28.5 Q2)', () => {
         ['B', 'COMMIT'],
       );
     const inside = run(base([['A', 'BEGIN'], ['A', 'SELECT * FROM accounts WHERE id <= 2'], ['A', 'COMMIT']]), SSI);
-    expect(victims(inside)).toEqual(['B COMMIT']);
-    expect(inside.steps.at(-1)!.error).toMatch(/T3 →rw T1 →rw T2/);
+    expect(victims(inside)).toEqual(['B ROLLBACK']);
+    expect(inside.steps[8]!.phase).toBe('victim');
+    expect(inside.steps[8]!.error).toMatch(/T3 →rw T1 →rw T2/);
     const alone = run(base([['A', 'SELECT * FROM accounts WHERE id <= 2']]), SSI);
-    expect(victims(alone)).toEqual(['B COMMIT']);
-    expect(alone.steps.at(-1)!.error).toMatch(/A \(on its own\) →rw T1 →rw T2/);
+    expect(victims(alone)).toEqual(['B ROLLBACK']);
+    expect(alone.steps[7]!.error).toMatch(/A \(on its own\) →rw T1 →rw T2/);
     // Without a reader B is only ahead of C, which a serial order allows: it commits.
     expect(victims(run(base([]), SSI))).toEqual([]);
+  });
+
+  it('waits for OUT to commit when both edges exist first, then refuses the next statement', () => {
+    const sql = 'SELECT * FROM accounts';
+    const r = run([...writeSkew.slice(0, 7), { session: 'B', sql }], SSI);
+    expect(victims(r)).toEqual([`B ${sql}`]);
+    expect(r.steps.at(-1)?.run).toBeUndefined();
+    expect(victims(run([...writeSkew.slice(0, 6), { session: 'A', sql: 'ROLLBACK' }, writeSkew[7]!], SSI))).toEqual([]);
+  });
+
+  it('refuses the write that closes a skew loop after OUT commits and releases its locks', () => {
+    const late = [...writeSkew.slice(0, 5), writeSkew[6]!, writeSkew[5]!,
+      ...steps(['B', 'UPDATE accounts SET balance = 0 WHERE id = 3'], ['B', 'COMMIT'])];
+    const r = run(late, SSI);
+    expect(victims(r)).toEqual(['B UPDATE accounts SET balance = 0 WHERE id = 2']);
+    expect(r.steps[6]).toMatchObject({ phase: 'victim', locks: [] });
+    expect(r.steps[7]!.error).toMatch(/already aborted/);
+    expect(r.ssi?.edges[1]?.step).toBe(6);
+    expect(r.committed.tables.accounts!.rows.slice(1, 3)).toEqual(createAccountsDatabase(20).tables.accounts!.rows.slice(1, 3));
+  });
+
+  it('refuses a pivot whose read completes the structure and wakes its waiting writer', () => {
+    const r = run(steps(['B', 'BEGIN'], ['B', 'UPDATE accounts SET balance = 0 WHERE id = 1'],
+      ['C', 'UPDATE accounts SET balance = 0 WHERE id = 2'], ['A', 'SELECT * FROM accounts WHERE id = 1'],
+      ['D', 'UPDATE accounts SET balance = 3 WHERE id = 1'], ['B', 'SELECT * FROM accounts WHERE id = 2']), SSI);
+    expect(victims(r)).toEqual(['B SELECT * FROM accounts WHERE id = 2']);
+    expect(r.steps.at(-1)).toMatchObject({ session: 'D', phase: 'resumed' });
+    expect(r.stuck).toEqual([]);
   });
 
   it('the out-transaction must commit first: with the reader committed before it, the pivot goes through — where the check refuses it', () => {

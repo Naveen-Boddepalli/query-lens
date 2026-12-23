@@ -560,6 +560,8 @@ export function runSchedule(
   const ssiTxns: SsiTxn[] = [];
   /** The open SSI record of each session's transaction. */
   const ssiOpen = new Map<string, SsiTxn>();
+  // After an early refusal the rest of that transaction must not run as autocommit.
+  const failedPivots = new Set<string>();
   let ssiClock = 0;
   let nextReadOnly = -1;
   /** Every rw edge once, keyed `from>to`, with the record it formed at. */
@@ -1410,12 +1412,13 @@ export function runSchedule(
    * Serializable snapshot isolation (plan.md §28.5 Q2): records the rw edges the store shows now that were not there
    * before, at record `step`, and returns them in words.
    */
-  function noteEdges(step: number): string[] {
+  function noteEdges(step: number, added?: RwEdge[]): string[] {
     const notes: string[] = [];
     for (const edge of rwEdges(ssiTxns, store)) {
       const key = `${String(edge.from)}>${String(edge.to)}`;
       if (ssiEdges.has(key)) continue;
       ssiEdges.set(key, { edge, step });
+      added?.push(edge);
       const r = ssiLabel(edge.from);
       const w = ssiLabel(edge.to);
       notes.push(
@@ -1425,6 +1428,20 @@ export function runSchedule(
       );
     }
     return notes;
+  }
+
+  /** Refuse the pivot on the edge-forming statement, including a read made by another session. */
+  function refusePivot(pivot: SsiTxn, cause: Queued, why: string, notes: string[]): void {
+    const session = pivot.session;
+    failedPivots.add(session);
+    blocked.delete(session);
+    notes.push(...rollBackTransaction(session));
+    endLocks(session, notes);
+    const own = cause.session === session;
+    record(own ? cause : { session, index: cause.index, sql: 'ROLLBACK' }, own ? 'statement' : 'rollback', 'victim', {
+      error: `Could not serialize access: read/write dependencies among transactions — ${why}. ${session} is rolled back.`,
+      notes,
+    });
   }
 
   /** Whether `session`'s serializable transaction must be aborted rather than commit, under SSI: why, or null. */
@@ -1449,6 +1466,13 @@ export function runSchedule(
     const deferrable = deferrableBegin(sql);
     const control = deferrable ? 'begin' : controlKindOf(sql);
 
+    if (failedPivots.has(session)) {
+      if (control === 'commit' || control === 'rollback' || control === 'begin') failedPivots.delete(session);
+      else {
+        record(step, 'statement', phase, { error: 'Transaction already aborted by SSI. End it before running another statement.' });
+        return 'done';
+      }
+    }
     if (control === 'malformed') {
       record(step, 'statement', phase, {
         error: 'Transaction control here is BEGIN, COMMIT and ROLLBACK, with nothing after them.',
@@ -1572,6 +1596,18 @@ export function runSchedule(
       record(step, 'rollback', phase, { notes });
       drain();
       return 'done';
+    }
+
+    // When both edges came before OUT committed, refuse the pivot's next
+    // statement as soon as the commit order is known, before it can take locks.
+    const active = ssiOpen.get(session);
+    if (active) {
+      const danger = doomed(active, ssiTxns, rwEdges(ssiTxns, store));
+      if (danger?.pivot === active) {
+        refusePivot(active, step, structureText(danger), notes);
+        drain();
+        return 'victim';
+      }
     }
 
     if (txn?.deferrable) {
@@ -2099,9 +2135,9 @@ export function runSchedule(
       if (target && target.kind !== 'insert') txn.readPredicates.push({ table: target.table, where: target.where });
     }
 
-    // SSI: the statement's reads leave their marks and the rw edges are brought up to date. Nothing is aborted here:
-    // whether a transaction is caught between two rw edges is decided when it tries to commit, as the read check's
-    // question is, so the two schemes refuse at the same moment and can be counted against each other.
+    // A second edge is decisive once OUT has committed first. When both edges
+    // precede OUT's commit, the commit check remains the backstop.
+    const newEdges: RwEdge[] = [];
     if (ssiTxn && !run.analyze) {
       ssiTxn.marks.push(...marksOf(sql, view, results.length));
       if (!txn) {
@@ -2113,7 +2149,15 @@ export function runSchedule(
         ssiClock += 1;
         ssiTxn.commitAt = ssiClock;
       }
-      notes.push(...noteEdges(results.length));
+      notes.push(...noteEdges(results.length, newEdges));
+      if (txn && newEdges.length) {
+        const danger = doomed(ssiTxn, ssiTxns, rwEdges(ssiTxns, store));
+        if (danger?.pivot === ssiTxn) {
+          refusePivot(ssiTxn, step, structureText(danger), notes);
+          drain();
+          return 'victim';
+        }
+      }
     }
 
     // A read that would have returned something else without another session's uncommitted changes.
@@ -2212,7 +2256,18 @@ export function runSchedule(
     // An autocommit statement is its own transaction: its locks end with it.
     if (!txn && locking) endLocks(session, notes);
     record(step, 'statement', phase, { run, rows, notes, anomalies, saw: view, ...(mvcc ? { view: viewNow() } : {}) });
-    if ((!txn && locking) || gaveBack) drain();
+    // A reader can supply the missing incoming edge to a different, still-open pivot.
+    // Record the reader first so its SIREAD mark points at the correct step.
+    if (newEdges.length) {
+      for (const pivot of [...ssiOpen.values()]) {
+        if (pivot === ssiTxn || !newEdges.some((e) => e.to === pivot.id || e.from === pivot.id)) continue;
+        const danger = doomed(pivot, ssiTxns, rwEdges(ssiTxns, store));
+        if (danger?.pivot !== pivot) continue;
+        refusePivot(pivot, step, structureText(danger), [`${session} completed the dangerous structure at step ${String(index + 1)}.`]);
+        runQueued(pivot.session);
+      }
+    }
+    if ((!txn && locking) || gaveBack || newEdges.length) drain();
     return 'done';
   }
 
