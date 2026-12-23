@@ -34,6 +34,7 @@ function lockingOf(s: ScheduleScenario, isolation: IsolationLevel | undefined = 
   return {
     granularity: s.locking === 'page' ? 'page' : 'row',
     isolation: isolation ?? 'repeatable-read',
+    ...(s.ssi ? { ssi: true } : {}),
     ...(s.locking === 'mvcc' ? { mvcc: true } : {}),
   };
 }
@@ -86,6 +87,15 @@ function lessonsOf(group: LessonGroupId) {
 // The lock-table lesson opens the group and is about the older locks sandbox: its links are `sandboxScenarios.ts`'s,
 // and `sandboxLessons.test.ts` holds them. The seven after it are about the schedule runner and the log.
 const TRANSACTION_LESSONS = lessonsOf('transactions').filter((l) => l.id !== 'lock-table');
+
+it('opens both SSI examples with the wait, original balance and early victim the lesson describes', () => {
+  for (const s of [SCENARIOS.safeReport, SCENARIOS.earlyPivot]) expect(scenarioHref(s)).toContain('z=ssi');
+  const report = schedule(SCENARIOS.safeReport);
+  expect(record(report, 3, 'blocked').safeSnapshot).toBe('waiting');
+  expect(balances(record(report, 3, 'resumed'))).toEqual([100]);
+  expect(report.ssi?.marks.some((m) => m.session === 'B')).toBe(false);
+  expect(record(schedule(SCENARIOS.earlyPivot), 6, 'victim').error).toContain('T1 committed first');
+});
 
 describe('the transaction lessons are wired into the track', () => {
   it('come just before the distributed group, with unique ids', () => {

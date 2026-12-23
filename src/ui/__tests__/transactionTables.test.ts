@@ -30,6 +30,15 @@ describe('a schedule as rows', () => {
     expect(rows.some((r) => r.happened === 'resumed')).toBe(true);
   });
 
+  it('distinguishes waiting for a safe snapshot from blocking on a lock', () => {
+    const run = runSchedule(steps(['A', 'BEGIN'], ['A', 'UPDATE accounts SET balance = 0 WHERE id = 1'],
+      ['B', 'BEGIN READ ONLY DEFERRABLE'], ['B', 'SELECT * FROM accounts'], ['A', 'COMMIT']),
+      createAccountsDatabase(3), undefined, { granularity: 'row', isolation: 'serializable', mvcc: true, ssi: true });
+    const rows = scheduleRows(run.steps);
+    expect(rows[3]!.happened).toContain('waiting for a safe snapshot');
+    expect(rows.at(-1)?.result).toContain('without SIREAD marks');
+  });
+
   it('says how many rows a read returned, and what a write or a control did', () => {
     const run = runSchedule(skew, createAccountsDatabase(20));
     const rows = scheduleRows(run.steps);

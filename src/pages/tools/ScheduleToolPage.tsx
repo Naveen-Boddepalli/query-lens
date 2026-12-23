@@ -10,6 +10,7 @@ import { ISOLATION_LEVELS } from '../../engine/isolation.ts';
 import type { IsolationLevel } from '../../engine/transactionControl.ts';
 import { PageHeader } from '../../ui/PageHeader.tsx';
 import { DataView } from '../../ui/DataView.tsx';
+import { EARLY_PIVOT, SAFE_REPORT } from '../../ui/ssiSchedules.ts';
 import { decodeSchedule, encodeSchedule, MAX_STATEMENT_LENGTH, SESSIONS } from '../../ui/scheduleUrl.ts';
 import { SCHEDULE_COLUMNS, scheduleRows } from '../../ui/transactionTables.ts';
 import type { SessionName } from '../../ui/scheduleUrl.ts';
@@ -255,6 +256,22 @@ const PRESETS: Preset[] = [
       { session: 'A', sql: 'COMMIT' },
       { session: 'B', sql: 'COMMIT' },
     ],
+  },
+  {
+    label: 'Safe report',
+    locking: 'mvcc',
+    rows: 20,
+    isolation: 'serializable',
+    ssi: true,
+    steps: SAFE_REPORT.map(([session, sql]) => ({ session, sql })),
+  },
+  {
+    label: 'Early pivot',
+    locking: 'mvcc',
+    rows: 20,
+    isolation: 'serializable',
+    ssi: true,
+    steps: EARLY_PIVOT.map(([session, sql]) => ({ session, sql })),
   },
   {
     label: 'Dead tuples',
@@ -574,12 +591,14 @@ function SsiPanel({ ssi }: { ssi: NonNullable<ScheduleResult['ssi']> }) {
     <section className={card} aria-label="SIREAD marks and rw-antidependencies">
       <h2 className="mb-2 text-body font-semibold text-ink">SIREAD marks and rw-antidependencies</h2>
       <p className="mb-2 text-label text-ink-dim">
-        Each read of a serializable transaction leaves a mark; a write by a transaction running beside it, under a mark,
+        An ordinary serializable read leaves a mark. A concurrent write under that mark
         is an rw edge from the reader to the writer — the reader has to come first in any serial order. Two in a row
-        through one transaction, the far one committed first, and that transaction is aborted at its commit.
+        through one transaction make it the pivot. If the far transaction committed first, SSI refuses
+        the pivot as the second edge forms. A report using <code>BEGIN READ ONLY DEFERRABLE</code> waits for a
+        safe snapshot and reads without marks.
       </p>
       {ssi.marks.length === 0 ? (
-        <p className="text-label text-ink-dim">No serializable transaction has read anything yet.</p>
+        <p className="text-label text-ink-dim">No SIREAD marks so far.</p>
       ) : (
         <ul className="space-y-0.5 text-label text-ink-dim">
           {ssi.marks.map((m, i) => (
@@ -620,7 +639,7 @@ function StepCard({
 }) {
   const label = step.kind === 'statement' ? 'statement' : step.kind.toUpperCase();
   const columns = database.tables.accounts?.columns ?? [];
-  const phase = PHASE_LABEL[step.phase];
+  const phase = step.safeSnapshot === 'waiting' ? 'waiting for a safe snapshot' : PHASE_LABEL[step.phase];
   const troubled = step.anomalies.length > 0 || step.phase === 'victim';
   const waiting = step.phase === 'blocked' || step.phase === 'queued';
   return (
@@ -635,7 +654,7 @@ function StepCard({
             </span>
           )}
         </span>
-        {step.phase !== 'resumed' && (
+        {step.phase !== 'resumed' && !(step.kind === 'rollback' && step.phase === 'victim') && (
           <button
             type="button"
             onClick={onRemove}
@@ -648,7 +667,7 @@ function StepCard({
       </div>
       <code className="block break-words font-mono text-label text-ink">{step.sql}</code>
 
-      {step.waitingOn && step.waitingOn.length > 0 && (
+      {!step.safeSnapshot && step.waitingOn && step.waitingOn.length > 0 && (
         <p className="mt-2 text-label text-ink">Waiting for {step.waitingOn.join(' and ')} to let go.</p>
       )}
       {step.error && <p className="mt-2 text-label text-evict">{step.error}</p>}
@@ -1016,7 +1035,7 @@ export function ScheduleToolPage() {
                     ? 'Repeatable read takes one snapshot per transaction: reads repeat and phantoms cannot appear, a write over a row changed since the snapshot fails (first committer wins), but write skew gets through.'
                     : isolation === 'serializable'
                       ? ssi
-                        ? 'Serializable runs PostgreSQL’s SSI: each read leaves a SIREAD mark, a concurrent write under a mark is an rw-dependency, and at commit a transaction with an rw edge in and one out — the far one committed first — is aborted. That stops write skew with fewer aborts than the read check.'
+                        ? 'SSI watches for two consecutive rw edges and checks which transaction committed first. Try Early pivot to catch write skew on the write, or Safe report to wait for a safe snapshot.'
                         : 'Serializable also checks, at commit, that nothing the transaction read has changed since its snapshot, which stops write skew. PostgreSQL’s own scheme, SSI, aborts less.'
                       : 'Read committed takes a fresh snapshot per statement, so a repeated read can change.'
                 }`
@@ -1129,8 +1148,10 @@ export function ScheduleToolPage() {
         )}
         {result.stuck.length > 0 && (
           <p className="mt-2 text-label text-evict" role="status">
-            {result.stuck.join(' and ')} {result.stuck.length === 1 ? 'is' : 'are'} still waiting for a lock at the end of
-            the schedule: whoever holds it never lets go, so the wait never ends.
+            {result.stuck.map((name) => {
+              const last = [...result.steps].reverse().find((s) => s.session === name && s.phase === 'blocked');
+              return `${name} is still waiting for ${last?.safeSnapshot ? 'a safe snapshot' : 'a lock'} at the end of the schedule.`;
+            }).join(' ')}
           </p>
         )}
       </div>

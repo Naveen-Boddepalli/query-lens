@@ -104,13 +104,42 @@ describe('SSI on the classic schedules (plan.md §28.5 Q2)', () => {
         ['B', 'COMMIT'],
       );
     const inside = run(base([['A', 'BEGIN'], ['A', 'SELECT * FROM accounts WHERE id <= 2'], ['A', 'COMMIT']]), SSI);
-    expect(victims(inside)).toEqual(['B COMMIT']);
-    expect(inside.steps.at(-1)!.error).toMatch(/T3 →rw T1 →rw T2/);
+    expect(victims(inside)).toEqual(['B ROLLBACK']);
+    expect(inside.steps[8]!.phase).toBe('victim');
+    expect(inside.steps[8]!.error).toMatch(/T3 →rw T1 →rw T2/);
     const alone = run(base([['A', 'SELECT * FROM accounts WHERE id <= 2']]), SSI);
-    expect(victims(alone)).toEqual(['B COMMIT']);
-    expect(alone.steps.at(-1)!.error).toMatch(/A \(on its own\) →rw T1 →rw T2/);
+    expect(victims(alone)).toEqual(['B ROLLBACK']);
+    expect(alone.steps[7]!.error).toMatch(/A \(on its own\) →rw T1 →rw T2/);
     // Without a reader B is only ahead of C, which a serial order allows: it commits.
     expect(victims(run(base([]), SSI))).toEqual([]);
+  });
+
+  it('waits for OUT to commit when both edges exist first, then refuses the next statement', () => {
+    const sql = 'SELECT * FROM accounts';
+    const r = run([...writeSkew.slice(0, 7), { session: 'B', sql }], SSI);
+    expect(victims(r)).toEqual([`B ${sql}`]);
+    expect(r.steps.at(-1)?.run).toBeUndefined();
+    expect(victims(run([...writeSkew.slice(0, 6), { session: 'A', sql: 'ROLLBACK' }, writeSkew[7]!], SSI))).toEqual([]);
+  });
+
+  it('refuses the write that closes a skew loop after OUT commits and releases its locks', () => {
+    const late = [...writeSkew.slice(0, 5), writeSkew[6]!, writeSkew[5]!,
+      ...steps(['B', 'UPDATE accounts SET balance = 0 WHERE id = 3'], ['B', 'COMMIT'])];
+    const r = run(late, SSI);
+    expect(victims(r)).toEqual(['B UPDATE accounts SET balance = 0 WHERE id = 2']);
+    expect(r.steps[6]).toMatchObject({ phase: 'victim', locks: [] });
+    expect(r.steps[7]!.error).toMatch(/already aborted/);
+    expect(r.ssi?.edges[1]?.step).toBe(6);
+    expect(r.committed.tables.accounts!.rows.slice(1, 3)).toEqual(createAccountsDatabase(20).tables.accounts!.rows.slice(1, 3));
+  });
+
+  it('refuses a pivot whose read completes the structure and wakes its waiting writer', () => {
+    const r = run(steps(['B', 'BEGIN'], ['B', 'UPDATE accounts SET balance = 0 WHERE id = 1'],
+      ['C', 'UPDATE accounts SET balance = 0 WHERE id = 2'], ['A', 'SELECT * FROM accounts WHERE id = 1'],
+      ['D', 'UPDATE accounts SET balance = 3 WHERE id = 1'], ['B', 'SELECT * FROM accounts WHERE id = 2']), SSI);
+    expect(victims(r)).toEqual(['B SELECT * FROM accounts WHERE id = 2']);
+    expect(r.steps.at(-1)).toMatchObject({ session: 'D', phase: 'resumed' });
+    expect(r.stuck).toEqual([]);
   });
 
   it('the out-transaction must commit first: with the reader committed before it, the pivot goes through — where the check refuses it', () => {
@@ -136,6 +165,48 @@ describe('SSI on the classic schedules (plan.md §28.5 Q2)', () => {
     const rr = run(writeSkew, { ...SSI, isolation: 'repeatable-read' });
     expect(victims(rr)).toEqual([]);
     expect(rr.ssi).toEqual({ marks: [], edges: [] });
+  });
+});
+
+describe('SSI safe snapshots (Ports & Grittner §§4.2–4.3)', () => {
+  const begin = 'BEGIN READ ONLY DEFERRABLE';
+  const read = 'SELECT balance FROM accounts WHERE id = 1';
+  const write = 'UPDATE accounts SET balance = 0 WHERE id = 1';
+
+  it('reads immediately without marks, keeps the snapshot, and refuses writes and locking reads', () => {
+    const r = run(steps(['A', 'begin isolation level serializable, read only, deferrable;'], ['A', read],
+      ['B', write], ['A', write], ['A', read + ' FOR UPDATE'], ['A', 'VACUUM'], ['A', read], ['A', 'COMMIT']), SSI);
+    expect(r.steps[1]!.rows).toEqual([{ balance: 100 }]);
+    expect(r.steps[6]!.rows).toEqual(r.steps[1]!.rows);
+    expect(r.steps.slice(3, 6).every((s) => s.error?.includes('READ ONLY'))).toBe(true);
+    expect(r.ssi?.marks.some((m) => m.session === 'A')).toBe(false);
+    expect(r.ssi?.edges).toEqual([]);
+    expect(victims(r)).toEqual([]);
+    expect(run(steps(['A', begin]), CHECK).steps[0]!.error).toMatch(/requires SERIALIZABLE/);
+  });
+
+  it.each(['COMMIT', 'ROLLBACK'])('waits without locks, then keeps a safe candidate after %s', (end) => {
+    const pending = steps(['B', 'BEGIN'], ['B', write], ['A', begin], ['A', read], ['A', 'COMMIT']);
+    expect(run(pending, SSI).stuck).toEqual(['A']);
+    const r = run([...pending, { session: 'B', sql: end }], SSI);
+    expect(r.steps[3]).toMatchObject({ phase: 'blocked', waitingOn: ['B'] });
+    expect(r.steps[4]!.phase).toBe('queued');
+    expect(r.steps[6]).toMatchObject({ phase: 'resumed', rows: [{ balance: 100 }] });
+    expect(r.steps[7]!.kind).toBe('commit');
+    expect(r.stuck).toEqual([]);
+    expect(r.open).toEqual([]);
+    expect(victims(r)).toEqual([]);
+  });
+
+  it('discards the unsafe report snapshot in Figure 2 and retries after the pivot commits', () => {
+    const r = run(steps(['B', 'BEGIN'], ['B', 'SELECT balance FROM accounts WHERE id = 2'], ['B', write],
+      ['C', 'UPDATE accounts SET balance = 0 WHERE id = 2'], ['A', begin], ['A', read],
+      ['B', 'COMMIT'], ['A', 'COMMIT']), SSI);
+    const resumed = r.steps.find((s) => s.phase === 'resumed')!;
+    expect(resumed.notes.join(' ')).toContain('Discarded an unsafe snapshot');
+    expect(resumed.rows).toEqual([{ balance: 0 }]);
+    expect(victims(r)).toEqual([]);
+    expect(precedenceGraph(r).cycle).toBeNull();
   });
 });
 
@@ -194,10 +265,15 @@ describe('fuzzed schedules (plan.md §28.5 Q2)', () => {
 
   it('every run SSI lets commit is serializable, by the precedence graph and by replay; it never aborts more than the check', () => {
     let fewer = 0;
+    let caseNumber = 0;
+    // On 81ba66a only these four schedules had a victim, one each.
+    const previousVictims = new Set([150, 438, 564, 596]);
     fc.assert(
       fc.property(schedule, (s) => {
         const a = runProtocol(ssi, s, 20);
         const b = runProtocol(check, s, 20);
+        caseNumber += 1;
+        expect(a.aborted.length).toBeLessThanOrEqual(previousVictims.has(caseNumber) ? 1 : 0);
         expect(precedenceGraph(a.result).cycle).toBeNull();
         expect(a.serializable).toBe(true);
         expect(a.aborted.length).toBeLessThanOrEqual(b.aborted.length);
@@ -207,6 +283,19 @@ describe('fuzzed schedules (plan.md §28.5 Q2)', () => {
     );
     // And it is not the check under another name: some schedules lose fewer transactions.
     expect(fewer).toBeGreaterThan(0);
+  });
+
+  it('a deferrable report never becomes a victim or leaves marks across the same 600 schedules', () => {
+    fc.assert(fc.property(schedule, (s) => {
+      const middle = Math.floor(s.length / 2);
+      const report = steps(['R', 'BEGIN READ ONLY DEFERRABLE'], ['R', 'SELECT * FROM accounts'], ['R', 'COMMIT']);
+      const r = run([...s.slice(0, middle), ...report, ...s.slice(middle), ...steps(['A', 'ROLLBACK'], ['B', 'ROLLBACK'], ['C', 'ROLLBACK'])], SSI);
+      const reader = r.steps.filter((step) => step.session === 'R');
+      expect(reader.some((step) => step.error || step.phase === 'victim')).toBe(false);
+      expect(reader.some((step) => step.run)).toBe(true);
+      expect(reader.at(-1)?.kind).toBe('commit');
+      expect(r.ssi?.marks.some((mark) => mark.session === 'R')).toBe(false);
+    }), { numRuns: 600, seed: 28 });
   });
 
   it('agrees with compareProtocols', () => {
