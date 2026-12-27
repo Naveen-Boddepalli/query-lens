@@ -129,6 +129,18 @@ test('SERIALIZABLE on SSI: SIREAD marks, two rw edges, and the second commit ref
   await expect(page.getByText(/Could not serialize access: a row this transaction read has been changed/)).toBeVisible();
 });
 
+test('SSI certifies the report and refuses an early pivot on the second edge', async ({ page }) => {
+  await page.goto('/tools/schedule');
+  await page.getByRole('button', { name: 'Safe report' }).click();
+  await expect(page.getByText('waiting for a safe snapshot', { exact: true })).toBeVisible();
+  await expect(page.getByText(/B reads a safe snapshot without SIREAD marks/)).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Rows step 4 returned' })).toContainText('100');
+  await page.getByRole('button', { name: 'Early pivot' }).click();
+  const victim = page.getByRole('listitem').filter({ hasText: 'Could not serialize access' });
+  await expect(victim).toContainText('UPDATE accounts SET balance = 0 WHERE id = 2');
+  await expect(victim).toContainText('T1 committed first');
+});
+
 test('dead versions pile up and VACUUM reclaims them', async ({ page }) => {
   await page.goto('/tools/schedule');
   await page.getByRole('button', { name: 'Dead tuples' }).click();

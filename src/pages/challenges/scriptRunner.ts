@@ -150,6 +150,13 @@ const SCHEDULE_CHECKS: Record<string, (c: ScheduleContext) => boolean> = {
     result.steps.some((s, at) =>
       s.anomalies.some((a) => a.kind === 'dirty-read' && a.against.some((other) => inside(result, at, other, 'rolled-back'))),
     ),
+  'safe-report': ({ result }) => {
+    if (result.open.length || result.stuck.length || result.steps.some((s) => s.error)) return false;
+    const txns = transactionsOf(result);
+    return result.steps.some((s, at) => s.session === 'B' && s.safeSnapshot === 'waiting' &&
+      txns.some((t) => t.session === 'A' && t.fate === 'committed' && t.ended > at && t.statements.some((write) => write.write && write.at < at)) &&
+      result.steps.some((r, i) => r.index === s.index && r.phase === 'resumed' && r.rows.length > 0 && inside(result, i, 'B', 'committed')));
+  },
   'reuse-the-slot': ({ result }) => {
     const writes = result.steps.flatMap((step) => step.run?.write ? [step.run.write.kind] : []);
     return result.open.length === 0 && result.stuck.length === 0 && !result.steps.some((s) => s.error) &&
@@ -283,6 +290,7 @@ function lockingOf(
   return {
     granularity: setup.locking === 'page' ? 'page' : 'row',
     isolation: setup.isolation ?? 'repeatable-read',
+    ...(setup.ssi ? { ssi: true } : {}),
     ...(setup.locking === 'mvcc' ? { mvcc: true } : {}),
   };
 }
@@ -442,6 +450,7 @@ export function runScript(challenge: ScriptChallenge, text: string): ScriptRun {
       tool: 'schedule',
       lines: asLines(parsed.steps),
       locking: setup.locking,
+      ...(setup.ssi ? { ssi: true } : {}),
       rows: setup.rows,
       ...(setup.isolation !== undefined ? { isolation: setup.isolation } : {}),
     }),

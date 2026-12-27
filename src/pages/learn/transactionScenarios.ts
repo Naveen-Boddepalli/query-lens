@@ -9,6 +9,7 @@
  * decoders, so a change to either shows up there rather than as a link that opens an empty tool.
  */
 
+import { SAFE_REPORT, EARLY_PIVOT } from '../../ui/ssiSchedules.ts';
 import type { ProtocolId } from '../../engine/concurrencyCompare.ts';
 import type { IsolationLevel } from '../../engine/transactionControl.ts';
 
@@ -22,6 +23,7 @@ export interface ScheduleScenario {
   /** Row-level locks only look like row-level locks on the 20-row table, where a statement uses the index. */
   rows: 3 | 20;
   isolation?: IsolationLevel;
+  ssi?: boolean;
 }
 
 export interface ConcurrencyScenario {
@@ -195,6 +197,8 @@ export const SCENARIOS = {
       [B, 'COMMIT'],
     ],
   },
+  safeReport: { tool: 'schedule', locking: 'mvcc', isolation: 'serializable', ssi: true, rows: 20, lines: SAFE_REPORT },
+  earlyPivot: { tool: 'schedule', locking: 'mvcc', isolation: 'serializable', ssi: true, rows: 20, lines: EARLY_PIVOT },
   deadTuples: {
     tool: 'schedule',
     locking: 'mvcc',
@@ -372,6 +376,7 @@ export function scenarioHref(scenario: Scenario): string {
       params.set('s', JSON.stringify(scenario.lines));
       if (scenario.locking !== 'none') params.set('l', scenario.locking);
       params.set('n', String(scenario.rows));
+      if (scenario.ssi) params.set('z', 'ssi');
       if (scenario.isolation !== undefined) params.set('i', scenario.isolation);
       break;
     case 'concurrency':

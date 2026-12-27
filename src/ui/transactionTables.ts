@@ -39,9 +39,11 @@ export function scheduleRows(steps: readonly ScheduleStepResult[]): ScheduleRow[
       statement: s.sql,
       happened:
         s.phase === 'blocked' && s.waitingOn && s.waitingOn.length > 0
-          ? `blocked on a lock held by ${s.waitingOn.join(' and ')}`
+          ? s.safeSnapshot === 'waiting'
+            ? `waiting for a safe snapshot until ${s.waitingOn.join(' and ')} finish`
+            : `blocked on a lock held by ${s.waitingOn.join(' and ')}`
           : PHASE[s.phase],
-      result,
+      result: s.safeSnapshot && s.safeSnapshot !== 'waiting' ? [result, ...s.notes].join(' · ') : result,
       flagged: s.anomalies.length === 0 ? '—' : [...new Set(s.anomalies.map((a) => a.kind))].join(', '),
     };
   });

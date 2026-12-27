@@ -11,6 +11,11 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Safe snapshots and early SSI aborts** (plan.md §29.5 V5). In Transaction schedules, a report can use
+  `BEGIN READ ONLY DEFERRABLE` to wait for a safe snapshot and skip SIREAD marks. SSI now rolls back a pivot
+  as soon as the second edge and commit order establish the conflict. Try *Safe report* and *Early pivot*,
+  the Snapshots lesson and the *Wait for a safe snapshot* challenge.
+
 - **Bushy plans under hash joins** (plan.md §29.5 V4). The engine option `hashJoinMemory: 'pool'` gives a hash
   join's build side the buffer pool's frames. A bigger build side is partitioned Grace's way through the pool, and
   priced as `/tools/hash-join` prices it. With every join a forced hash join, the optimizer then runs a bushy plan

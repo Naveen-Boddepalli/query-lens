@@ -92,8 +92,8 @@ test('the challenge index has the two groups and a count over all of them', asyn
   await expect(page.getByRole('heading', { name: 'Queries', level: 2 })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Transactions and durability', level: 2 })).toBeVisible();
   const section = page.getByRole('region', { name: 'Transactions and durability' });
-  // K3 adds the slot reuse schedule to the transaction challenges.
-  await expect(section.getByRole('listitem')).toHaveCount(20);
+  // Includes slot reuse and the deferrable SSI report.
+  await expect(section.getByRole('listitem')).toHaveCount(21);
   await section.getByRole('link', { name: /Read a value that never existed/ }).click();
   await expect(page).toHaveURL(/\/challenges\/read-the-unreal$/);
   // Thirty-one query challenges and two lock scripts come first.
@@ -140,6 +140,17 @@ test('a schedule challenge runs a script, says what each step did, and remembers
   await expect(page.getByText(/^1 of \d+ solved$/)).toBeVisible();
   await page.getByRole('button', { name: 'Reset progress' }).click();
   await expect(page.getByText(/^0 of \d+ solved$/)).toBeVisible();
+});
+
+test('a safe report waits for a snapshot and reopens on SSI', async ({ page }) => {
+  await page.goto('/challenges/safe-report');
+  const starter = await script(page).inputValue();
+  await solve(page, starter);
+  await expect(page.getByText(/Not there yet/)).toBeVisible();
+  await solve(page, starter.replace('B: BEGIN', 'B: BEGIN READ ONLY DEFERRABLE'));
+  await expect(page.getByText('✓ Solved.')).toBeVisible();
+  await expect(page.getByRole('cell', { name: /waiting for a safe snapshot/ })).toBeVisible();
+  await expect(page.locator('a[href*="z=ssi"]').first()).toBeVisible();
 });
 
 test('moving commit before the insert frees the middle slot', async ({ page }) => {

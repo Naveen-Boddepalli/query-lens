@@ -147,6 +147,29 @@ export const TRANSACTION_STEPS: Record<string, LessonStep[]> = {
       ),
     },
     {
+      heading: 'Catch the pivot on the write',
+      body: (
+        <>
+          Both sessions read accounts 1 and 2. A writes account 1 and commits. B already missed that write.
+          When B changes account 2, the row A read, the second edge closes the loop. SSI can refuse B at
+          step 7 because A has already committed. Move A&rsquo;s commit after B&rsquo;s write to see why the order matters.
+        </>
+      ),
+      link: to('earlyPivot', 'See the second edge form'),
+    },
+    {
+      heading: 'Wait for a safe report',
+      body: (
+        <>
+          B starts with {code('BEGIN READ ONLY DEFERRABLE')}. Its first query saves a candidate snapshot
+          and waits for A. A commits a balance of 0. The snapshot proves safe, so B still reads the original
+          <strong> 100</strong> and needs no SIREAD marks. If A had missed a write already visible in that
+          snapshot, B would have discarded it and tried again.
+        </>
+      ),
+      link: to('safeReport', 'Watch the report resume'),
+    },
+    {
       heading: 'What it costs: dead versions',
       body: (
         <>
