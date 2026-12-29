@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Work toward **v5** (plan.md §29), on `version/v5`.
+## [5.1.0] - 2026-12-30
+
+The next two releases of the **v5** plan (plan.md §29) in one version: 5.2, *One disk* (K1, K3), and 5.3, *Exact where
+it is half built* (V3–V7). The plan's own 5.1 shipped in 5.0.0, so the plan's numbers and the versions differ from here
+on. Logged index pages (K2) are not built, and the launch (W3) is still to come.
 
 ### Added
 
@@ -69,6 +73,12 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 - **The npm packages build again.** Two copies in the engine used `structuredClone`, which the engine package's
   language-only settings do not include, so `pnpm build:packages` failed. CI now builds all three packages and runs
   each one.
+- **The navigation bar stays in view** while a page scrolls on a desktop screen, and a tool's settings panel
+  stays in place beside it.
+
+### Security
+
+- Updated the dependencies that had known advisories. `pnpm audit` reports none.
 
 ## [5.0.0] - 2026-12-10
 
@@ -2253,7 +2263,8 @@ the plan for what comes next is §25. (The tag marks the deployed commit; this v
 - Tested CSP security headers
 - 326 unit tests, 14 end-to-end tests
 
-[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.0.0...HEAD
+[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.1.0...HEAD
+[5.1.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.1.0
 [5.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.0.0
 [4.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v4.0.0
 [3.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v3.0.0
