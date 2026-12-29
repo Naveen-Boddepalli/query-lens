@@ -520,8 +520,10 @@ export function runQuery(
     const placed: InsertOutcome[] = [];
     try {
       for (const [i, values] of given.entries()) {
-        if (given.length > 1) emit(`Row ${String(i + 1)} of ${String(given.length)}:${i === 0 ? ' each row is checked, written and indexed before the next.' : ' the same steps again.'}`, { stage: 'execute', op: 'Insert', rowsProduced: 0 });
-        placed.push(executeInsert(buildInsertRow(ast, values, table), { emit, pool, locks, heap, trees, table, options, ...log, ...vers }));
+        // The Insert operator's row count runs over the whole statement, not one row of it.
+        const counted: typeof emit = (label, body, extra) => emit(label, body.stage === 'execute' && body.op === 'Insert' ? { ...body, rowsProduced: body.rowsProduced + i } : body, extra);
+        if (given.length > 1) counted(`Row ${String(i + 1)} of ${String(given.length)}:${i === 0 ? ' each row is checked, written and indexed before the next.' : ' the same steps again.'}`, { stage: 'execute', op: 'Insert', rowsProduced: 0 });
+        placed.push(executeInsert(buildInsertRow(ast, values, table), { emit: counted, pool, locks, heap, trees, table, options, ...log, ...vers }));
       }
     } catch (e) {
       if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);

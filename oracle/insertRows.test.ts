@@ -115,6 +115,13 @@ describe('INSERT of several rows (plan.md §30 E3)', () => {
     expect(heap.filter((page) => index.has(page))).toEqual([]);
   });
 
+  it('counts the rows the Insert operator has written so far', () => {
+    const { events } = runQuery("INSERT INTO t VALUES (5, 'a'), (6, 'b'), (7, 'c')", dbOf(START), OPTIONS);
+    const counts = events.flatMap((e) => (e.stage === 'execute' && e.op === 'Insert' ? [e.rowsProduced] : []));
+    expect(counts.at(-1)).toBe(3);
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
+  });
+
   it('says which row is refused, and why', () => {
     const own = runQuery("INSERT INTO t VALUES (5, 'a'), (6, 'a')", dbOf(START), OPTIONS);
     expect(own.error?.hint).toContain('given earlier in this INSERT');
