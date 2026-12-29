@@ -116,6 +116,7 @@ import type {
 import { aggregateKeyOf, baseTableOf, columnKey, mapChildren, outerReferencesOf, selectItemKey, walkExpr } from './ast.ts';
 import { exprToSql, sqlString } from './print.ts';
 import { arithmetic, negate } from '../value.ts';
+import { syntaxHint } from './hints.ts';
 import { TokenizeError, tokenize } from './tokenizer.ts';
 import type { Token } from './tokenizer.ts';
 
@@ -2470,18 +2471,20 @@ export function parseStatement(sql: string): StatementOutcome {
 /* -------------------------------------------------------------------------- */
 
 function runParse<T>(sql: string, body: (c: Cursor) => T): { ok: true; ast: T } | { ok: false; error: QueryError } {
+  let tokens: Token[] = [];
   try {
-    const tokens = tokenize(sql);
+    tokens = tokenize(sql);
     return { ok: true, ast: body(makeCursor(tokens, sql)) };
   } catch (err) {
     if (err instanceof ParseError || err instanceof TokenizeError) {
+      const hint = err.hint ?? syntaxHint(tokens, err.from, err.message);
       return {
         ok: false,
         error: {
           message: err.message,
           from: err.from,
           to: err.to,
-          ...(err.hint === undefined ? {} : { hint: err.hint }),
+          ...(hint === undefined ? {} : { hint }),
         },
       };
     }

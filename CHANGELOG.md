@@ -11,6 +11,10 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **SQL errors say what to write instead.** Common slips and SQL that QueryLens doesn't support, such as `SELCT`,
+  `==`, double-quoted text, `SELECT TOP 5`, `CASE` and a multi-row `INSERT`, now come with a hint. What parses is
+  unchanged.
+
 - **Safe snapshots and early SSI aborts** (plan.md §29.5 V5). In Transaction schedules, a report can use
   `BEGIN READ ONLY DEFERRABLE` to wait for a safe snapshot and skip SIREAD marks. SSI now rolls back a pivot
   as soon as the second edge and commit order establish the conflict. Try *Safe report* and *Early pivot*,
