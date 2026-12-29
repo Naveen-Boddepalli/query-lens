@@ -17,7 +17,8 @@ import type { PlanCost } from './cost.ts';
  * column, `sql` is how it is shown on the plan node (`n * 2 AS double`).
  */
 export type ProjectList =
-  | { kind: 'star' }
+  /** `drop`: what a row carries only for WHERE — a correlated subquery's answer (§28.5 Q4) — and `*` must not return. */
+  | { kind: 'star'; drop?: string[] }
   | { kind: 'columns'; names: string[] }
   | { kind: 'expressions'; items: { key: string; expr: Expr; sql: string }[] };
 

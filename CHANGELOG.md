@@ -46,6 +46,12 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Fixed
 
+- **Wrong rows from an `OR` of two subqueries.** When one subquery read the outer row and the other did not, the
+  second was never run: `… OR id IN (SELECT …)` matched nothing, and `… OR n > (SELECT …)` stopped with an internal
+  error.
+- **`SELECT *` returned an extra column** (`subquery#1`) when its `WHERE` compared with a correlated subquery.
+- The SQLite oracle has a new suite, `oracle/nesting.test.ts`, that nests conditions and subqueries at random. It found
+  both.
 - **The npm packages build again.** Two copies in the engine used `structuredClone`, which the engine package's
   language-only settings do not include, so `pnpm build:packages` failed. CI now builds all three packages and runs
   each one.

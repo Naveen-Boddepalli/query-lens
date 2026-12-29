@@ -163,7 +163,7 @@ type Statement = SelectStatement | DeleteStatement | UpdateStatement;
 
 /**
  * `ast`, with every `IN (subquery)` it holds resolved — or the first error one of them hit. Everywhere the grammar
- * lets an expression appear: `WHERE` (all three statements), and for a `SELECT` its `HAVING` and its computed
+ * lets an expression appear: `WHERE` (all three statements, and the part of a `SELECT`'s set aside in `applyFilter`), and for a `SELECT` its `HAVING` and its computed
  * columns, for an `UPDATE` each `SET` value. Each subquery runs exactly once, in source order.
  */
 export function resolveStatementSubqueries<S extends Statement>(
@@ -204,7 +204,15 @@ function resolveStatement(ast: Statement, sql: string, run: (sql: string) => Run
         if (!r.ok) return r;
         having = r.expr;
       }
-      return { ok: true, value: { ...ast, ...withWhere, select: list, ...(having ? { having } : {}) } };
+      // The WHERE parts waiting for a correlated subquery's answer (plan.md §28.5 Q4) can hold an ordinary one too:
+      // `n > (correlated) OR n IN (SELECT …)`.
+      let applyFilter = ast.applyFilter;
+      if (applyFilter) {
+        const r = resolve(applyFilter);
+        if (!r.ok) return r;
+        applyFilter = r.expr;
+      }
+      return { ok: true, value: { ...ast, ...withWhere, select: list, ...(having ? { having } : {}), ...(applyFilter ? { applyFilter } : {}) } };
     }
     case 'update': {
       const assignments = resolveEach(ast.set.assignments, (a) => resolve(a.value), (a, value) => ({ ...a, value }));

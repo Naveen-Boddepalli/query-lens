@@ -508,6 +508,12 @@ function project(columns: ProjectList, child: Operator, ctx: ExecContext): Opera
       const row = child.next();
       if (!row) return null;
 
+      if (columns.kind === 'star' && columns.drop) {
+        const { drop } = columns;
+        produced("Project keeps every column of the tables in FROM, and drops the subquery's answer.");
+        return Object.fromEntries(Object.entries(row).filter(([name]) => !drop.includes(name)));
+      }
+
       if (columns.kind === 'star') {
         produced('Project passes the row through unchanged — `*` keeps every column.');
         return row;
