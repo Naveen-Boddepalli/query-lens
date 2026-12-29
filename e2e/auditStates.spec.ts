@@ -23,7 +23,7 @@ const ROUTES = [
   '/tools/buffer-pool', '/tools/parser', '/tools/planner', '/tools/btree', '/tools/page', '/tools/sort', '/tools/locks',
   '/tools/schedule', '/tools/isolation', '/tools/concurrency', '/tools/wal', '/tools/recovery', '/tools/grammar',
   '/tools/hash-join', '/tools/join-order', '/tools/histograms', '/tools/parallel', '/tools/partitioning', '/tools/2pc', '/tools/raft', '/tools/replication', '/tools/lsm', '/tools/hash-index', '/tools/columnar',
-  '/tools/latch-crabbing', '/tools/vector-index', '/trace', '/progress', '/settings',
+  '/tools/latch-crabbing', '/tools/trie', '/tools/vector-index', '/trace', '/progress', '/settings',
 ];
 
 // One of each theme and each width: the two together cover what four runs of every state would.

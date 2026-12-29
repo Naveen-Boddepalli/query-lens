@@ -213,6 +213,12 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
           'Many threads inserting into one B+Tree: hold the whole path, release each page as soon as it is safe, or latch nothing until the write.',
       },
       {
+        id: 'trie',
+        title: 'Follow the bytes: tries and radix trees',
+        minutes: 5,
+        summary: 'An index that never compares whole keys, and the three changes that make it small enough to use.',
+      },
+      {
         id: 'vector-index',
         title: 'Nearest neighbours: exact, clustered, or graph',
         minutes: 5,

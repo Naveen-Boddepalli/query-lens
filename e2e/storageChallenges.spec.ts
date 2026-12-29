@@ -25,6 +25,7 @@ const IDS = [
   'column-store-saving',
   'crabbing-saves-a-fifth',
   'win-despite-restarts',
+  'nine-bytes-a-key',
   'recall-for-a-quarter',
 ] as const;
 

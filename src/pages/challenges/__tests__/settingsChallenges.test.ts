@@ -14,6 +14,7 @@ import { REPLICATION_LINK_LIMITS } from '../../../ui/replicationLinks.ts';
 import { TPC_LINK_LIMITS } from '../../../ui/tpcLinks.ts';
 import { HISTOGRAM_LIMITS } from '../../../ui/histogramColumns.ts';
 import { layOutPage } from '../../../ui/slottedPage.ts';
+import { TRIE_LIMITS } from '../../../ui/trie.ts';
 import { planVectorIndex, VECTOR_LIMITS } from '../../../ui/vectorIndex.ts';
 import { CHALLENGES } from '../challenges.tsx';
 import { SCRIPT_CHALLENGES } from '../scriptChallenges.tsx';
@@ -86,11 +87,12 @@ describe('settings challenges', () => {
         'raft',
         'replication',
         'sort',
+        'trie',
         'two-phase-commit',
         'vector-index',
       ].sort(),
     );
-    expect(SETTINGS_CHALLENGES.length).toBe(27);
+    expect(SETTINGS_CHALLENGES.length).toBe(28);
     expect(SETTINGS_CHALLENGES.filter((c) => c.group === 'transactions').map((c) => c.id)).toEqual([
       'commit-after-the-wait',
       'lost-in-the-minority',
@@ -104,6 +106,7 @@ describe('settings challenges', () => {
     // `[min, max]` per control key, from the drivers' own limits. A value outside a tool's range opens the tool at its
     // default, not at the nearest edge, so a control must not offer one.
     const ranges: Record<string, Record<string, [number, number]>> = {
+      'nine-bytes-a-key': { n: [TRIE_LIMITS.minKeys, TRIE_LIMITS.maxKeys] },
       'longer-runs-fewer-passes': {
         n: [SORT_LIMITS.minRecords, SORT_LIMITS.maxRecords],
         page: [SORT_LIMITS.minPageSize, SORT_LIMITS.maxPageSize],
@@ -217,6 +220,8 @@ describe('settings challenges', () => {
   const solutions: [string, Record<string, string | number>][] = [
     ['one-merge-pass', { n: 48, page: 4, mem: 4 }],
     ['one-merge-pass', { n: 64, page: 4, mem: 6 }],
+    ['nine-bytes-a-key', { set: 'dense', n: 256 }],
+    ['nine-bytes-a-key', { set: 'dense', n: 257 }],
     ['longer-runs-fewer-passes', { runs: 'replacement' }],
     ['longer-runs-fewer-passes', { n: 64, page: 4, runs: 'replacement' }],
     ['more-memory-more-io', { build: 12, probe: 20, page: 2, mem: 3 }],
@@ -289,6 +294,9 @@ describe('settings challenges', () => {
       ['one-merge-pass', 'one merge pass over too few records', { n: 40, page: 4, mem: 4 }],
       ['one-merge-pass', 'a sort that fits in memory and never merges', { n: 24, page: 4, mem: 6 }],
       ['one-merge-pass', 'three merge passes', { n: 64, page: 4, mem: 3 }],
+      ['nine-bytes-a-key', 'one key, which needs no node at all', { n: 1 }],
+      ['nine-bytes-a-key', 'a Node256 that is not full enough', { set: 'dense', n: 200 }],
+      ['nine-bytes-a-key', 'numbers that share no node', { set: 'sparse', n: 256 }],
       ['longer-runs-fewer-passes', 'the starter: five runs take three passes', {}],
       ['longer-runs-fewer-passes', 'two passes over too few records', { n: 48, runs: 'replacement' }],
       ['longer-runs-fewer-passes', 'replacement selection with pages too small', { page: 2, runs: 'replacement' }],
@@ -430,6 +438,7 @@ describe('settings challenges', () => {
       ['column-store-saving', { n: 500, page: 256, layout: 'PAX' }, '/tools/columnar', { n: '500', page: '256', layout: 'PAX' }],
       ['crabbing-saves-a-fifth', { fanout: 3, threads: 3, ops: 6 }, '/tools/latch-crabbing', { fanout: '3', threads: '3', ops: '6' }],
       ['win-despite-restarts', { fanout: 6, threads: 4, ops: 6 }, '/tools/latch-crabbing', { fanout: '6', threads: '4', ops: '6', timeline: 'optimistic' }],
+      ['nine-bytes-a-key', { set: 'dense', n: 256 }, '/tools/trie', { set: 'dense', n: '256' }],
       ['recall-for-a-quarter', { method: 'ivf', parameter: 2 }, '/tools/vector-index', { n: '400', k: '20' }],
       ['bigger-pool-more-misses', { policy: 'fifo' }, '/tools/buffer-pool', { frames: '3', policy: 'fifo', ref: '1 2 3 4 1 2 5 1 2 3 4 5' }],
       ['clock-is-not-lru', { ref: '0 1 2 0 3 0 4 2 3 0 3 2', frames: 3 }, '/tools/buffer-pool', { policy: 'clock', frames: '3' }],

@@ -47,6 +47,15 @@ export interface LatchScenario {
   timeline?: 'naive' | 'crabbing' | 'optimistic';
 }
 
+export interface TrieScenario {
+  tool: 'trie';
+  set: 'dense' | 'sparse' | 'words';
+  n: number;
+  seed: number;
+  /** The key looked up; the last one inserted when left out. */
+  q?: string;
+}
+
 export interface VectorScenario {
   tool: 'vector-index';
   n: number;
@@ -120,6 +129,7 @@ export type StorageScenario =
   | HashIndexScenario
   | ColumnarScenario
   | LatchScenario
+  | TrieScenario
   | VectorScenario
   | PageScenario
   | SortScenario
@@ -158,6 +168,12 @@ export const STORAGE_SCENARIOS = {
   latchWide: { tool: 'latch-crabbing', fanout: 6, threads: 4, ops: 6, seed: 1 },
   latchCrowdedOptimistic: { tool: 'latch-crabbing', fanout: 4, threads: 4, ops: 6, seed: 1, timeline: 'optimistic' },
   latchQuiet: { tool: 'latch-crabbing', fanout: 5, threads: 2, ops: 2, seed: 1, timeline: 'optimistic' },
+
+  // — Tries —
+  trieNames: { tool: 'trie', set: 'words', n: 40, seed: 1, q: 'employee_date' },
+  trieGrows: { tool: 'trie', set: 'dense', n: 17, seed: 1 },
+  trieSplits: { tool: 'trie', set: 'dense', n: 257, seed: 1, q: '5' },
+  trieFull: { tool: 'trie', set: 'dense', n: 256, seed: 1 },
 
   // — Nearest neighbours —
   vectorBig: { tool: 'vector-index', n: 400, k: 20, seed: 1 },
@@ -233,6 +249,12 @@ export function storageHref(scenario: StorageScenario): string {
       p.set('ops', String(scenario.ops));
       p.set('seed', String(scenario.seed));
       if (scenario.timeline !== undefined) p.set('timeline', scenario.timeline);
+      break;
+    case 'trie':
+      p.set('set', scenario.set);
+      p.set('n', String(scenario.n));
+      if (scenario.set !== 'dense') p.set('seed', String(scenario.seed));
+      if (scenario.q !== undefined) p.set('q', scenario.q);
       break;
     case 'vector-index':
       p.set('n', String(scenario.n));

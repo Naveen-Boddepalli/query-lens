@@ -505,6 +505,25 @@ test('latch crabbing: lock coupling blocks threads less than naive latching on t
   await expect.poll(() => page.url()).toMatch(/[?&]timeline=naive/);
 });
 
+test('the trie sandbox looks a key up in both trees, and an insert grows a node (plan.md §29.5 V7)', async ({ page }) => {
+  await page.goto('/tools/trie?set=dense&n=16');
+  await expect(page.getByRole('heading', { name: 'Trie and radix tree' })).toBeVisible();
+  const stat = (label: string) => page.getByLabel('Readout').getByText(label, { exact: true }).locator('..');
+  await expect(stat('Radix nodes visited').getByText('1', { exact: true })).toBeVisible();
+  await expect(stat('Trie nodes visited').getByText('4', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Insert the next key' }).click();
+  await expect(page.getByText(/found a full Node16, so the node was copied into a Node48/)).toBeVisible();
+  await expect.poll(() => page.url()).toMatch(/[?&]n=17/);
+
+  // A key that is not there, then something that is not a key.
+  await page.getByLabel('Key to find').fill('9999');
+  await expect(page.getByText(/and does not find it/)).toBeVisible();
+  await expect.poll(() => page.url()).toMatch(/[?&]q=9999/);
+  await page.getByLabel('Key to find').fill('nope');
+  await expect(page.getByText('That is not a key of this kind.')).toHaveCount(2);
+});
+
 test('vector index: brute force, IVF and HNSW, scored by distances computed and recall, on the same seeded points', async ({ page }) => {
   await page.goto('/tools/vector-index?n=200&k=10&seed=1');
   await expect(page.getByRole('heading', { name: 'Vector index', exact: true })).toBeVisible();

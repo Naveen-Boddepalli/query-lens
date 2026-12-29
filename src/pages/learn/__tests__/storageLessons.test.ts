@@ -18,6 +18,7 @@ import {
   planLayout,
   planMaterialization,
 } from '../../../ui/columnar.ts';
+import { artLookup, planTrie, readKey, TRIE_LIMITS, trieLookup } from '../../../ui/trie.ts';
 import { planExternalSort, SORT_LIMITS, sortInput } from '../../../ui/externalSort.ts';
 import { demoKeys, HASH_JOIN_LIMITS, planHashJoin } from '../../../ui/hashJoin.ts';
 import { demoWrites as hashWrites, HASH_LIMITS, planHashIndex } from '../../../ui/hashIndex.ts';
@@ -37,7 +38,7 @@ import type {
   HashJoinScenario,
   LatchScenario,
   LsmScenario,
-  SortScenario,
+  SortScenario, TrieScenario,
   StorageScenario,
 } from '../storageScenarios.ts';
 import { LESSON_GROUPS } from '../lessonIndex.ts';
@@ -90,6 +91,7 @@ describe('the storage and execution lessons are wired into the track', () => {
       'lsm-tree',
       'row-vs-column',
       'latch-crabbing',
+      'trie',
       'vector-index',
     ]);
   });
@@ -148,6 +150,11 @@ describe('the storage and execution lessons are wired into the track', () => {
           expect(within(s.ops, LATCH_LIMITS.minOpsPerThread, LATCH_LIMITS.maxOpsPerThread)).toBe(true);
           // The tool reads `timeline` by these three names and falls back to crabbing for any other.
           expect([undefined, 'naive', 'crabbing', 'optimistic']).toContain(s.timeline);
+          break;
+        case 'trie':
+          expect(within(s.n, TRIE_LIMITS.minKeys, TRIE_LIMITS.maxKeys)).toBe(true);
+          expect(url.searchParams.get('set')).toBe(s.set);
+          if (s.q !== undefined) expect(readKey(s.set, s.q)).not.toBeNull();
           break;
         case 'vector-index':
           expect(within(s.n, VECTOR_LIMITS.minPoints, VECTOR_LIMITS.maxPoints)).toBe(true);
@@ -222,6 +229,38 @@ describe('lesson: sort more than fits in memory', () => {
     expect([p.mergePassCount, p.totalIO]).toEqual([2, 100]);
     expect(sort({ ...s, order: 'sorted' }).initialRunCount).toBe(1);
     expect(sort({ ...s, order: 'reversed' }).initialRunCount).toBe(6);
+  });
+});
+
+describe('lesson: tries and radix trees', () => {
+  const plan = (s: TrieScenario) => planTrie(s.set, s.n, s.seed);
+  const visits = (s: TrieScenario, q: string) => {
+    const p = plan(s);
+    const key = readKey(s.set, q)!;
+    return [artLookup(p.art, key).steps.length, trieLookup(p.trie, key).steps.length];
+  };
+
+  it('forty names: 297 trie nodes, 15,206 bytes a key, and employee_date is 14 nodes down', () => {
+    const p = plan(STORAGE_SCENARIOS.trieNames);
+    expect([p.memory.trie.nodes, Math.round(p.memory.trie.perKey)]).toEqual([297, 15206]);
+    expect(visits(STORAGE_SCENARIOS.trieNames, 'employee_date')[1]).toBe(14);
+  });
+
+  it('the 17th number grows a full Node16 into a Node48, and the 49th a Node48 into a Node256', () => {
+    const at = (n: number) => plan({ ...STORAGE_SCENARIOS.trieGrows, n }).lastEvent;
+    expect(at(17)).toMatchObject({ kind: 'grew', from: 16, to: 48 });
+    expect(at(49)).toMatchObject({ kind: 'grew', from: 48, to: 256 });
+    expect(at(16)).toMatchObject({ kind: 'added', capacity: 16, children: 16 });
+  });
+
+  it('the 257th splits the compressed path: 5 is two nodes down, four in the plain trie', () => {
+    expect(plan(STORAGE_SCENARIOS.trieSplits).lastEvent).toMatchObject({ kind: 'prefix-split' });
+    expect(visits(STORAGE_SCENARIOS.trieSplits, '5')).toEqual([2, 4]);
+  });
+
+  it('256 numbers: one node, 2,064 bytes, 8.1 a key against the plain trie’s 32', () => {
+    const { memory } = plan(STORAGE_SCENARIOS.trieFull);
+    expect([memory.art.nodes, memory.art.bytes, memory.art.perKey.toFixed(1), memory.trie.perKey]).toEqual([1, 2064, '8.1', 32]);
   });
 });
 

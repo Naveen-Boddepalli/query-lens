@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 /**
  * The challenges for the sort, the hash join, the join order, the slotted page, hash indexes, the LSM tree, columnar
- * layouts, latch crabbing and the vector index — and for the older sandboxes: the buffer pool, the planner's rules,
+ * layouts, latch crabbing, the trie and the vector index — and for the older sandboxes: the buffer pool, the planner's rules,
  * the B+Tree and the isolation matrix. Not queries and not scripts: the player sets a few things — the same ones the
  * tool itself takes — and the check is a predicate over what the tool's own driver makes of them.
  *
@@ -37,6 +37,7 @@ export type SettingsTool =
   | 'lsm'
   | 'columnar'
   | 'latch-crabbing'
+  | 'trie'
   | 'vector-index'
   | 'buffer-pool'
   | 'planner'
@@ -890,6 +891,46 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
         Optimistic means never waiting, so it must win. It swaps waiting for restarts, and a restart is the whole
         descent again: with two threads that hardly meet, crabbing finishes first. It is a bet that conflicts are rare
         or cheap, and it pays where the queue behind a latch would have been longer than the restarts.
+      </>
+    ),
+  },
+  {
+    id: 'nine-bytes-a-key',
+    title: 'Index a key in nine bytes',
+    group: 'storage',
+    tool: 'trie',
+    brief: (
+      <>
+        One pointer is 8 bytes, so an index over <em>n</em> keys can hardly take less than 8 bytes for each. Choose the
+        keys and how many to insert so that the adaptive radix tree takes <strong>under 9 bytes a key</strong>.
+      </>
+    ),
+    hint: (
+      <>
+        What costs memory is an empty place in a node. Which keys fill a node completely? Then count how many the
+        biggest node holds.
+      </>
+    ),
+    needs: 'at least two keys, and under 9 bytes of radix tree for each',
+    controls: [
+      {
+        kind: 'select',
+        key: 'set',
+        label: 'Kind of key',
+        options: [
+          { value: 'words', label: 'Column names' },
+          { value: 'dense', label: 'Numbers in a row' },
+          { value: 'sparse', label: 'Random numbers' },
+        ],
+      },
+      { kind: 'number', key: 'n', label: 'Keys', min: 1, max: 300 },
+    ],
+    starter: { set: 'words', n: '40' },
+    misconception: (
+      <>
+        A bigger node wastes more memory. A Node256 is the biggest of the four and, when it is full, the cheapest for
+        each key: one header shared by 256 pointers. It is wasteful only when it is empty, and an adaptive tree does not
+        use one until 49 children need it.
       </>
     ),
   },
