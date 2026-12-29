@@ -58,13 +58,14 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
   const expected = /^Expected `(\w+)`/.exec(message)?.[1];
 
   if (!before) {
+    if (token.type !== 'identifier' && token.type !== 'keyword') return undefined;
     if (token.upper === 'TRUNCATE') return 'To empty a table, write `DELETE FROM t`.';
     return (
       meant(token, STATEMENTS) ??
       'QueryLens runs SELECT, INSERT, UPDATE and DELETE. To change the tables themselves, edit the seed data.'
     );
   }
-  if (before.type === 'semicolon') return 'Run one statement at a time.';
+  if (before.type === 'semicolon' && token.type !== 'semicolon') return 'Run one statement at a time.';
 
   const misspelt = expected === undefined ? undefined : meant(token, [expected]);
   if (misspelt) return misspelt;
@@ -109,6 +110,7 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
   if (expected === 'NULL' && isWord(before, 'IS')) return 'IS only tests for NULL. Compare values with `=`.';
 
   if (message.startsWith('Expected `)` after the aggregate')) {
+    if (token.type === 'comma') return 'An aggregate reads one column.';
     return 'An aggregate reads one column. Compute the value in a subquery first: `SELECT SUM(x) FROM (SELECT a * 2 AS x FROM t) AS s`.';
   }
   if (message.startsWith('Expected `)` to close the parenthesis') && token.type === 'comma') {
@@ -119,11 +121,11 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
     if (token.type === 'eof') return 'A condition compares something, like `age > 30`.';
   }
   if (token.type === 'rparen' && before.type === 'lparen' && isWord(tokens[at - 2], 'IN')) return 'IN needs at least one value.';
-  if (isWord(before, 'SELECT') && isWord(token, 'FROM')) return 'Name the columns to read, or write `*` for all of them.';
+  if ((isWord(before, 'SELECT') || isWord(before, 'DISTINCT')) && isWord(token, 'FROM')) return 'Name the columns to read, or write `*` for all of them.';
   if (isWord(before, 'WHERE') && token.type === 'eof') return 'WHERE needs a condition, like `age > 30`.';
   if (isWord(before, 'LIMIT') && token.value === '-') return 'Leave LIMIT out to get every row.';
   if (isWord(before, 'BY') && token.type === 'number') return 'Name the column: a position in the SELECT list is not supported.';
-  if (token.type === 'keyword' && /^Expected a (table|column) name/.test(message)) {
+  if (token.type === 'keyword' && /^Expected a (table|column) name(?! or)/.test(message)) {
     return `\`${token.value}\` is an SQL keyword, so it cannot be a name here.`;
   }
 

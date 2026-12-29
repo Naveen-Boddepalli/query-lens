@@ -27,6 +27,8 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   ['SELECT orders.* FROM orders', 'Write `*`', 'SELECT * FROM orders'],
   ['SELECT id, FROM orders', 'Remove the comma', 'SELECT id FROM orders'],
   ['SELECT FROM orders', 'write `*`', 'SELECT * FROM orders'],
+  ['SELECT DISTINCT FROM orders', 'Name the columns', 'SELECT DISTINCT qty FROM orders'],
+  ['SELECT SUM(id, qty) FROM orders', 'reads one column.', 'SELECT SUM(id), SUM(qty) FROM orders'],
   ['SELECT * orders', 'Write `FROM`', 'SELECT * FROM orders'],
   ['SELECT 1', 'always reads a table', 'SELECT 1 FROM orders'],
   ['SELECT UPPER(name) FROM products', '`UPPER` is not a function'],
@@ -86,6 +88,11 @@ describe('hints for SQL the parser refuses', () => {
 
   it('does not say an aggregate in the wrong place is no function', () => {
     const out = parseStatement('SELECT * FROM orders COUNT(*)');
+    expect(!out.ok && out.error.hint).toBeUndefined();
+  });
+
+  it.each(['', '-- only a comment', '5', ';', 'SELECT id FROM orders;;', 'SELECT price - FROM products'])('has no advice where it would not fit: "%s"', (sql) => {
+    const out = parseStatement(sql);
     expect(!out.ok && out.error.hint).toBeUndefined();
   });
 
