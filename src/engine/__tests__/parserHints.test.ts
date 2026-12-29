@@ -60,7 +60,6 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   ['SELECT * FROM orders LIMIT -1', 'Leave LIMIT out', 'SELECT * FROM orders'],
   ['SELECT * FROM orders FETCH FIRST 5 ROWS ONLY', '`LIMIT n`', 'SELECT * FROM orders LIMIT 5'],
   // Other statements
-  ["INSERT INTO products VALUES (90, 'a', 1), (91, 'b', 2)", 'one row', "INSERT INTO products VALUES (90, 'a', 1)"],
   ['INSERT INTO products SELECT * FROM products', 'not a query', "INSERT INTO products VALUES (90, 'a', 1)"],
   ['UPDATE orders SET qty = 1, WHERE id = 1', 'Remove the comma', 'UPDATE orders SET qty = 1 WHERE id = 1'],
   ['DELETE orders', '`DELETE FROM t`', 'DELETE FROM orders'],

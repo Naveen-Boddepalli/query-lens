@@ -16,7 +16,7 @@ export {
   toDisplayTree,
   updateDisplayTree,
 } from './display.ts';
-export { aggregateKeyOf, baseTableOf, childrenOf, columnKey, columnsIn, itemNamed, mapChildren, outerReferencesOf, outputSortSpecOf, selectItemKey, sortKeysOf, sortKeysText, sortSpecOf, sourceKeyOf, tableRefSql, walkExpr } from './ast.ts';
+export { aggregateKeyOf, baseTableOf, childrenOf, columnKey, columnsIn, itemNamed, mapChildren, outerReferencesOf, outputSortSpecOf, selectItemKey, insertRowsOf, sortKeysOf, sortKeysText, sortSpecOf, sourceKeyOf, tableRefSql, walkExpr } from './ast.ts';
 export type {
   AggregateArg,
   AggregateFn,

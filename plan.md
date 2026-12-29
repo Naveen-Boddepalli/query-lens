@@ -3653,7 +3653,7 @@ agree with SQLite.
 |---|---|---|
 | **E1** | **`ORDER BY` several keys** — **built, 2026-12-30** | `orderBy.thenBy` in the AST and on the plan's `Sort`, so a one-key query's trace is unchanged to the letter. `externalMergeSort` already compared tuples; it now takes a direction per position. Oracle: every generated `ORDER BY` has a second key half the time, and each visible key's sequence is compared, ties or not. |
 | **E2** | **Names for aggregates** — **built, 2026-12-30** | `COUNT(*) AS n`, a renamed grouped column, and `ORDER BY` a name the SELECT list gives. The Sort stays below the Project: a key keeps the name (`output`) until the plan is built, when `sortSpecOf` turns it into what the rows there hold, or into the expression to work out. **It found a wrong answer:** `SELECT n AS id … ORDER BY id` sorted by the stored `id`. The oracle had only made up new names (`x0`), so no generated query could tell; its names now collide with stored columns half the time. |
-| **E3** | **`INSERT` several rows** | `VALUES (…), (…)`, all of them or none. |
+| **E3** | **`INSERT` several rows** — **built, 2026-12-30** | `VALUES (…), (…)`, all of them or none. The single-row insert runs once per row, in the order written, each row on its page and in every tree before the next is checked: a `UNIQUE` index therefore refuses a key the statement gives twice with no rule of its own. A refusal drops the statement's private heap, trees and log copy, as a many-row `UPDATE`'s does. `runQuery` leaves room for the new heap pages before the index pages; the log does the same (`newPages`). Page locking takes every page the rows land on. |
 
 ---
 

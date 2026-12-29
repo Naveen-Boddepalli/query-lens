@@ -15,7 +15,7 @@
  *   join          := [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN identifier ON qualifiedColumn '=' qualifiedColumn
  *                  | CROSS JOIN identifier | ',' identifier
  *   delete        := DELETE FROM identifier [WHERE expr] [';'] EOF
- *   insert        := INSERT INTO identifier [columnList] VALUES valueList [';'] EOF
+ *   insert        := INSERT INTO identifier [columnList] VALUES valueList (',' valueList)* [';'] EOF
  *   update        := UPDATE identifier SET assignment (',' assignment)* [WHERE expr] [';'] EOF
  *   assignment    := identifier '=' expr
  *   columnList    := '(' identifier (',' identifier)* ')'
@@ -100,6 +100,7 @@ import type {
   GroupByClause,
   InSubquery,
   InsertStatement,
+  InsertValues,
   JoinClause,
   LimitClause,
   LockingClause,
@@ -2239,16 +2240,24 @@ function parseInsertBody(c: Cursor): InsertStatement {
   }
 
   c.expectKeyword('VALUES', columns ? 'after the column list' : 'after the table name');
-  const parsedValues = parseParenList(c, 'value list', parseLiteralValue);
-  const values = { items: parsedValues.items, span: { from: parsedValues.from, to: parsedValues.to } };
-
-  if (columns && columns.names.length !== values.items.length) {
-    throw new ParseError(
-      `${columns.names.length} column${columns.names.length === 1 ? '' : 's'} but ${
-        values.items.length
-      } value${values.items.length === 1 ? '' : 's'} — INSERT needs exactly one value per column.`,
-      values.span,
-    );
+  const row = (): InsertValues => {
+    const parsed = parseParenList(c, 'value list', parseLiteralValue);
+    const span = { from: parsed.from, to: parsed.to };
+    if (columns && columns.names.length !== parsed.items.length) {
+      throw new ParseError(
+        `${columns.names.length} column${columns.names.length === 1 ? '' : 's'} but ${
+          parsed.items.length
+        } value${parsed.items.length === 1 ? '' : 's'} — INSERT needs exactly one value per column.`,
+        span,
+      );
+    }
+    return { items: parsed.items, span };
+  };
+  const values = row();
+  const more: InsertValues[] = [];
+  while (c.peek().type === 'comma') {
+    c.next();
+    more.push(row());
   }
 
   expectStatementEnd(c);
@@ -2258,7 +2267,8 @@ function parseInsertBody(c: Cursor): InsertStatement {
     into,
     ...(columns === undefined ? {} : { columns }),
     values,
-    span: { from: insertToken.from, to: values.span.to },
+    ...(more.length === 0 ? {} : { more }),
+    span: { from: insertToken.from, to: (more.at(-1) ?? values).span.to },
   };
 }
 

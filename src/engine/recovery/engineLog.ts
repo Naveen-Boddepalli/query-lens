@@ -411,7 +411,11 @@ export class StatementLog {
   /** The statement's view of the table's kept B+Trees, which it changes in place, and how to keep what it leaves. */
   private view: ReturnType<typeof viewKept> | undefined;
 
-  constructor(log: EngineLog, table: Table, emit: Emit, options: { bufferFrames: number; rowsPerPage: number }) {
+  /** How many pages the heap may grow by in this statement: one, unless an insert gives more rows than a page holds. */
+  private readonly newPages: number;
+
+  constructor(log: EngineLog, table: Table, emit: Emit, options: { bufferFrames: number; rowsPerPage: number }, inserts = 1) {
+    this.newPages = Math.ceil(inserts / log.rowsPerPage);
     const refused = settingsRefusal(log, options);
     if (refused) throw refused;
     if (table.clusteredKey) {
@@ -437,9 +441,9 @@ export class StatementLog {
     return heapOf(this.state, this.table);
   }
 
-  /** Where the statement's index pages begin: past every heap page, and past one more for an insert's new page. */
+  /** Where the statement's index pages begin: past every heap page, and past the new ones an insert may need. */
   firstIndexPage(): number {
-    return this.state.nextPageId + 1;
+    return this.state.nextPageId + this.newPages;
   }
 
   /**
@@ -504,11 +508,14 @@ export class StatementLog {
     const live = t.rids.filter((r) => Math.floor(r / per) === index);
     // Past the page's live rows, the next position; between them, an empty slot's own fraction (keptIndexes.ts).
     const after = live.every((r) => r < rid);
-    const slot = after || !this.view ? live.filter((r) => r < rid).length : this.view.position(pageId, rid - index * per);
+    // Rows this statement already put past them took the positions before.
+    const last = Math.max(-1, ...live);
+    const mine = this.inserted.filter((r) => r > last && Math.floor(r / per) === index).length;
+    const slot = after || !this.view ? live.length + mine : this.view.position(pageId, rid - index * per);
     return { pageId, slot, rid, isNewPage, said };
   }
 
-  /** The table's rows after this statement, given in table order with an insert's row last: in slot order. */
+  /** The table's rows after this statement, given in table order with an insert's rows last: in slot order. */
   inSlotOrder(rows: readonly Row[]): Row[] {
     const t = this.state.tables[this.table.name]!;
     const rids = [...t.rids.filter((rid) => !this.removed.has(rid)), ...this.inserted];

@@ -30,7 +30,7 @@ import type {
   UpdateAssignment,
   UpdateStatement,
 } from './ast.ts';
-import { columnKey, selectItemKey, sortKeysOf, sortKeysText, tableRefSql } from './ast.ts';
+import { columnKey, insertRowsOf, selectItemKey, sortKeysOf, sortKeysText, tableRefSql } from './ast.ts';
 import { aggregateKeyOf, exprToSql } from './print.ts';
 
 function selectItemNode(item: SelectItem, id: string): ASTNode {
@@ -331,14 +331,26 @@ function insertColumnsNode(columns: InsertColumnList): ASTNode {
   };
 }
 
-function valuesNode(values: InsertValues): ASTNode {
+const countOf = (n: number, noun: string): string => `${String(n)} ${noun}${n === 1 ? '' : 's'}`;
+
+function valuesNode(ast: InsertStatement): ASTNode {
+  const rows = insertRowsOf(ast);
+  const row = (values: InsertValues, id: string, label: string): ASTNode => ({
+    id,
+    kind: 'Values',
+    label,
+    detail: countOf(values.items.length, 'value'),
+    span: values.span,
+    children: values.items.map((v, i) => exprNode(v, `${id}.v${i}`)),
+  });
+  if (rows.length === 1) return row(ast.values, 'values', 'VALUES');
   return {
     id: 'values',
     kind: 'Values',
     label: 'VALUES',
-    detail: `${values.items.length} value${values.items.length === 1 ? '' : 's'}`,
-    span: values.span,
-    children: values.items.map((v, i) => exprNode(v, `values.v${i}`)),
+    detail: countOf(rows.length, 'row'),
+    span: { from: ast.values.span.from, to: rows.at(-1)!.span.to },
+    children: rows.map((values, i) => row(values, `values.r${i}`, `row ${i + 1}`)),
   };
 }
 
@@ -591,14 +603,15 @@ export function emitDeleteParseEvents(emit: Emit, ast: DeleteStatement): void {
 export function insertDisplayTree(ast: InsertStatement): ASTNode {
   const children = [intoNode(ast.into)];
   if (ast.columns) children.push(insertColumnsNode(ast.columns));
-  children.push(valuesNode(ast.values));
+  children.push(valuesNode(ast));
   return root(children, ast.span, 'INSERT');
 }
 
 /** Emit the parse stage for an `INSERT`, one clause at a time — mirrors `emitParseEvents`. */
 export function emitInsertParseEvents(emit: Emit, ast: InsertStatement): void {
+  const rows = insertRowsOf(ast);
   const children: ASTNode[] = [intoNode(ast.into)];
-  emit(`Read the INTO clause: INSERT adds a row to the \`${ast.into.name}\` table.`, {
+  emit(`Read the INTO clause: INSERT adds ${rows.length === 1 ? 'a row' : `${String(rows.length)} rows`} to the \`${ast.into.name}\` table.`, {
     stage: 'parse',
     ast: root([...children], ast.span, 'INSERT'),
     span: ast.into.span,
@@ -612,12 +625,11 @@ export function emitInsertParseEvents(emit: Emit, ast: InsertStatement): void {
     );
   }
 
-  children.push(valuesNode(ast.values));
+  const values = valuesNode(ast);
+  children.push(values);
   emit(
-    `Read the VALUES list: ${ast.values.items.length} value${
-      ast.values.items.length === 1 ? '' : 's'
-    }. Nothing has been written yet — this is still only structure.`,
-    { stage: 'parse', ast: root([...children], ast.span, 'INSERT'), span: ast.values.span },
+    `Read the VALUES list: ${rows.length === 1 ? '' : `${String(rows.length)} rows of `}${countOf(ast.values.items.length, 'value')}. Nothing has been written yet — this is still only structure.`,
+    { stage: 'parse', ast: root([...children], ast.span, 'INSERT'), span: values.span! },
   );
 
   const tree = root([...children], ast.span, 'INSERT');

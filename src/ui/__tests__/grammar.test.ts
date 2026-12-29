@@ -89,6 +89,7 @@ describe('grammar data — every rule is demonstrated by a query the real parser
     ['delete — with WHERE', 'DELETE FROM users WHERE id = 5'],
     ['insert — with an explicit columnList', "INSERT INTO users (id, name) VALUES (1, 'a')"],
     ['insert — valueList with more than one value', 'INSERT INTO users VALUES (1, 2, 3)'],
+    ['insert — several rows', "INSERT INTO users (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c');"],
     ['update — assignment repeated', "UPDATE users SET age = 1, name = 'a'"],
     ['value — every literal kind', "INSERT INTO t VALUES (1, 'a', NULL, TRUE, FALSE)"],
     ['selectList — star', 'SELECT * FROM users'],

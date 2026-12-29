@@ -441,7 +441,7 @@ The statement returns the current statistics and changes no rows. The planner re
 ```sql
 DELETE FROM users WHERE id = 5;
 INSERT INTO users (id, name, email, age) VALUES (49, 'Ada', 'ada@example.com', 30);
-INSERT INTO users VALUES (50, 'Alan', 'alan@example.com', 41);
+INSERT INTO users VALUES (50, 'Alan', 'alan@example.com', 41), (51, 'Grace', 'grace@example.com', 45);
 UPDATE users SET name = 'Renamed', age = age + 1 WHERE id = 5;
 ```
 
@@ -450,7 +450,8 @@ UPDATE users SET name = 'Renamed', age = age + 1 WHERE id = 5;
   estimated cost beats the scan; everything else a full scan. A `UNIQUE` index also refuses an `INSERT` or
   `UPDATE` that would repeat a key (see [Engine limits](/docs/reference/limits)).
 - **`INSERT`** takes an explicit column list (any order) or none at all, meaning every column in
-  table order; either way there is exactly one row per statement. Each value is a literal, or
+  table order. It adds one row or several, separated by commas: all of them go in, or, when a `UNIQUE`
+  index refuses one, none do. Each value is a literal, or
   arithmetic on literals (`-5`, `2 * 3`), which is worked out before the row is written — no column
   references and no `SELECT` as a source.
 - **`UPDATE`**'s `SET` values are [expressions](#expressions): they may read the row's own columns

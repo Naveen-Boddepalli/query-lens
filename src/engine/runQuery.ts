@@ -19,7 +19,7 @@ import {
   sortKeysOf,
   toDisplayTree,
 } from './parser/index.ts';
-import type { CompoundStatement, InsertStatement, OrderKey, SelectStatement, Statement, TableRef } from './parser/index.ts';
+import type { CompoundStatement, InsertStatement, InsertValues, OrderKey, SelectStatement, Statement, TableRef } from './parser/index.ts';
 import { analyzeTable, statsToRows } from './stats.ts';
 import { runCreateStatistics } from './createStatistics.ts';
 import {
@@ -49,12 +49,13 @@ import { controlKindOf, isolationLevelOf } from './transactionControl.ts';
 import { buildIndexes, describeUniqueKey, findIndexSpec, indexNameOf, indexSpecsOf, pageCountFor } from './index/index.ts';
 import type { BPlusTree } from './index/index.ts';
 import type { Heap } from './storage/index.ts';
-import { baseTableOf } from './parser/index.ts';
+import { baseTableOf, insertRowsOf } from './parser/index.ts';
 import { execute } from './exec/index.ts';
 import { SubqueryRows } from './exec/operators.ts';
 import type { ExecContext } from './exec/operators.ts';
 import { executeDelete } from './exec/delete.ts';
 import { executeInsert } from './exec/insert.ts';
+import type { InsertOutcome } from './exec/insert.ts';
 import { executeUpdate } from './exec/update.ts';
 import { UniqueViolation } from './exec/unique.ts';
 import { sortTempPageCount } from './exec/sort.ts';
@@ -73,12 +74,14 @@ import { DEFAULT_ENGINE_OPTIONS } from './types.ts';
 import type { Database, EngineOptions, QueryError, Row, RunResult, StepEventBody, Table, VersionedHeap } from './types.ts';
 
 /** The error a rejected `INSERT` or `UPDATE` reports: which key is taken, by which row, and that nothing changed. */
-function uniqueError(violation: UniqueViolation, heap: Heap, span: { from: number; to: number }): QueryError {
-  const holder = heap.pages.find((p) => p.pageId === violation.holder.pageId)?.rows[violation.holder.slot];
+function uniqueError(violation: UniqueViolation, heap: Heap, span: { from: number; to: number }, placed: readonly InsertOutcome[] = []): QueryError {
+  // The holder may be a row this very INSERT gave before (plan.md §30 E3).
+  const own = placed.find((p) => p.pointer.pageId === violation.holder.pageId && p.pointer.slot === violation.holder.slot);
+  const holder = own?.row ?? heap.pages.find((p) => p.pageId === violation.holder.pageId)?.rows[violation.holder.slot];
   return {
     message: `Duplicate key — the UNIQUE index on \`${violation.index}\` already holds ${describeUniqueKey(violation.columns, violation.values)}.`,
     hint: `A UNIQUE index allows one row per key (NULLs excepted: NULL is not equal to NULL).${
-      holder ? ` The row that has it: ${JSON.stringify(holder)}.` : ''
+      holder ? ` The row that has it: ${JSON.stringify(holder)}${own ? ', given earlier in this INSERT' : ''}.` : ''
     } Use a different value, or change or delete that row first. Nothing was changed.`,
     from: span.from,
     to: span.to,
@@ -444,17 +447,19 @@ export function runQuery(
   const unknownColumn = unknownColumnError(ast, scoped, table);
   if (unknownColumn) return { events: drain(), rows: [], error: unknownColumn };
 
-  if (ast.kind === 'insert' && !ast.columns && ast.values.items.length !== table.columns.length) {
+  const given = ast.kind === 'insert' ? insertRowsOf(ast) : [];
+  const misfit = ast.kind === 'insert' && !ast.columns ? given.find((row) => row.items.length !== table.columns.length) : undefined;
+  if (misfit) {
     return {
       events: drain(),
       rows: [],
       error: {
         message: `\`${table.name}\` has ${table.columns.length} column${
           table.columns.length === 1 ? '' : 's'
-        }, but this INSERT gives ${ast.values.items.length} value${ast.values.items.length === 1 ? '' : 's'}.`,
+        }, but ${given.length === 1 ? 'this INSERT' : `row ${String(given.indexOf(misfit) + 1)} of this INSERT`} gives ${misfit.items.length} value${misfit.items.length === 1 ? '' : 's'}.`,
         hint: `Columns: ${table.columns.join(', ')}. Name the columns you're setting if you don't want to supply all of them, e.g. INSERT INTO ${table.name} (${table.columns[0]}) VALUES (...).`,
-        from: ast.values.span.from,
-        to: ast.values.span.to,
+        from: misfit.span.from,
+        to: misfit.span.to,
       },
     };
   }
@@ -463,7 +468,7 @@ export function runQuery(
   let logged: StatementLog | undefined;
   if (hooks.engineLog && (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete')) {
     try {
-      logged = new hooks.engineLog.kit.StatementLog(hooks.engineLog.log, storedTable(table, db), emit, options);
+      logged = new hooks.engineLog.kit.StatementLog(hooks.engineLog.log, storedTable(table, db), emit, options, Math.max(1, given.length));
     } catch (e) {
       if (hooks.engineLog.kit.isRefusal(e)) return logRefused(e, emit, drain);
       throw e;
@@ -475,7 +480,11 @@ export function runQuery(
   // onto new pages right after its last one — as many as the table's rows could need — so a new page keeps the number
   // the next statement's heap gives it, and this statement's index pages start past them.
   const versionedWrite = !logged && heap.snapshot !== undefined && (ast.kind === 'insert' || ast.kind === 'update' || ast.kind === 'delete');
-  const newPages = versionedWrite ? Math.ceil(table.rows.length / options.rowsPerPage) + 1 : 0;
+  const newPages = versionedWrite
+    ? Math.ceil(table.rows.length / options.rowsPerPage) + Math.ceil(Math.max(1, given.length) / options.rowsPerPage)
+    : ast.kind === 'insert' && !logged
+      ? Math.max(0, Math.ceil((given.length - (options.rowsPerPage - heap.pages.at(-1)!.rows.length)) / options.rowsPerPage)) // the same for an INSERT its last page has no room for
+      : 0;
   const heapRoom = heap.pages.length + newPages;
   // With the log on, a write runs on the trees the log kept from the last one (plan.md §29.5 K1).
   const trees = logged
@@ -507,43 +516,42 @@ export function runQuery(
 
   if (ast.kind === 'insert') {
     emitInsertParseEvents(emit, ast);
-    const row = buildInsertRow(ast, table);
-
-    const lastPage = heap.pages[heap.pages.length - 1]!;
-    const insertNeedsNewPage = lastPage.rows.length >= options.rowsPerPage;
-    const pool = writePool(pageCountFor(heap, trees) + (insertNeedsNewPage ? 1 : 0));
-
-    let inserted: Row;
+    const pool = writePool(pageCountFor(heap, trees));
+    const placed: InsertOutcome[] = [];
     try {
-      inserted = executeInsert(row, { emit, pool, locks, heap, trees, table, options, ...log, ...vers }).row;
+      for (const [i, values] of given.entries()) {
+        if (given.length > 1) emit(`Row ${String(i + 1)} of ${String(given.length)}:${i === 0 ? ' each row is checked, written and indexed before the next.' : ' the same steps again.'}`, { stage: 'execute', op: 'Insert', rowsProduced: 0 });
+        placed.push(executeInsert(buildInsertRow(ast, values, table), { emit, pool, locks, heap, trees, table, options, ...log, ...vers }));
+      }
     } catch (e) {
       if (hooks.engineLog?.kit.isRefusal(e)) return logRefused(e, emit, drain);
       if (e instanceof UniqueViolation) {
-        const error = uniqueError(e, heap, ast.values.span);
-        emit(`INSERT is rejected — ${error.message} Nothing was changed.`, { stage: 'result', rows: [] });
+        const error = uniqueError(e, heap, given[placed.length]!.span, placed);
+        emit(`INSERT is rejected — ${error.message} ${placed.length === 0 ? '' : `All its rows go in or none do, so the ${placed.length === 1 ? 'one before it is' : `${String(placed.length)} before it are`} dropped too. `}Nothing was changed.`, { stage: 'result', rows: [] });
         return { events: drain(), rows: [], error };
       }
       throw e;
     }
     hooks.afterWrite?.(trees);
+    const inserted = placed.map((p) => p.row);
     // A logged insert may take a slot the free-space map gave it before the last row (plan.md §29.5 K3): the table's
     // rows are in slot order, as a scan reads them.
-    const { rows, versioned } = versionedRows(logged ? logged.inSlotOrder([...table.rows, inserted]) : [...table.rows, inserted]);
+    const { rows, versioned } = versionedRows(logged ? logged.inSlotOrder([...table.rows, ...inserted]) : [...table.rows, ...inserted]);
     const left = leave('insert', rows);
 
     emit(
-      `1 row inserted, from ${diskReads(pool)} disk read${diskReads(pool) === 1 ? '' : 's'} and ${
+      `${String(inserted.length)} row${inserted.length === 1 ? '' : 's'} inserted, from ${diskReads(pool)} disk read${diskReads(pool) === 1 ? '' : 's'} and ${
         pool.stats.writes
       } write${pool.stats.writes === 1 ? '' : 's'}. ${table.name} now has ${rows.length} row${
         rows.length === 1 ? '' : 's'
       }.${left.note}`,
-      { stage: 'result', rows: [inserted] },
+      { stage: 'result', rows: inserted },
     );
 
     return {
       events: drain(),
-      rows: [inserted],
-      write: { kind: 'insert', table: table.name, insertedCount: 1, rows },
+      rows: inserted,
+      write: { kind: 'insert', table: table.name, insertedCount: inserted.length, rows },
       ...(versioned ? { versioned } : {}),
       ...(left.engineLog ? { engineLog: left.engineLog } : {}),
     };
@@ -1018,14 +1026,14 @@ function runCompound(
   return whilePoolLasts({ emit, drain }, options, () => execute(planned.plan, top, null));
 }
 
-/** Builds the new row: every table column defaults to `null`, then the given values overwrite it. */
-function buildInsertRow(ast: InsertStatement, table: Table): Row {
+/** Builds one new row: every table column defaults to `null`, then the given values overwrite it. */
+function buildInsertRow(ast: InsertStatement, values: InsertValues, table: Table): Row {
   const row: Row = {};
   for (const column of table.columns) row[column] = null;
 
   const names = ast.columns ? ast.columns.names.map((c) => c.name) : table.columns;
   names.forEach((name, i) => {
-    row[name] = ast.values.items[i]!.value;
+    row[name] = values.items[i]!.value;
   });
 
   return row;

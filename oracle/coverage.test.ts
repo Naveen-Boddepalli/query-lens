@@ -99,6 +99,7 @@ describe('the generators reach what the oracle is meant to check', () => {
     laterKeys: new Map<string, number>(),
     /** Reads sorted by a name the SELECT list gives: any, and ones where a stored column has that name too. */
     namedKeys: new Map<string, number>(),
+    manyRows: 0,
     /**
      * Aggregate reads with a DISTINCT aggregate in the SELECT list or ORDER BY that returned rows (plan.md §27.5 S5), by
      * strategy and whether they group — and ones whose DISTINCT aggregates read two columns, which one sort cannot order.
@@ -198,6 +199,7 @@ describe('the generators reach what the oracle is meant to check', () => {
       if (result.events.some((e) => e.label.includes('cannot help: the predicate constrains'))) stats.compositeRefused += 1;
       if (isWrite(q)) {
         stats.writes += 1;
+        if (q.kind === 'insert' && q.more && (result.write?.rows.length ?? 0) > 1) stats.manyRows += 1;
         if ((result.write?.kind === 'insert' && result.write.insertedCount > 0) ||
             (result.write?.kind === 'delete' && result.write.deletedCount > 0) ||
             (result.write?.kind === 'update' && result.write.updatedCount > 0)) stats.writesChangingRows += 1;
@@ -287,6 +289,11 @@ describe('the generators reach what the oracle is meant to check', () => {
     for (const kind of ['select', 'aggregate', 'join', 'insert', 'update', 'delete']) {
       expect(stats.kinds.get(kind) ?? 0, kind).toBeGreaterThan(N / 40);
     }
+  });
+
+  it('gives several rows to one INSERT', () => {
+    // Measured with the fixed seed above: 705. `unique.test.ts` has the ones a UNIQUE index refuses.
+    expect(stats.manyRows).toBeGreaterThan(350);
   });
 
   it('fires every optimizer rule', () => {

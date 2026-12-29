@@ -1148,15 +1148,19 @@ export function insertArb(t: TableSpec): fc.Arbitrary<WriteQuery> {
         s: nullable(fc.constantFrom(...TEXT_POOL)),
         r: nullable(quarter),
       }),
+      // Up to three more rows in the same statement (plan.md §30 E3), half the time.
+      fc.option(fc.array(fc.record({ n: nullable(fc.integer({ min: -5, max: 9 })), s: nullable(fc.constantFrom(...TEXT_POOL)), r: nullable(quarter) }), { minLength: 1, maxLength: 3 }), { nil: undefined, freq: 2 }),
     )
-    .map(([subset, v]): WriteQuery => {
+    .map(([subset, v, more]): WriteQuery => {
       const names = subset ?? [...INSERT_COLUMNS];
+      // `id` / `k` are placeholders (0) until the session numbers them.
+      const valuesOf = (row: typeof v): SqlValue[] => names.map((name) => (name === 'id' || name === 'k' ? 0 : row[name]));
       return {
         kind: 'insert',
         table: t.name,
         ...(subset ? { columns: names } : {}),
-        // `id` / `k` are placeholders (0) until the session numbers them.
-        values: names.map((name) => (name === 'id' || name === 'k' ? 0 : v[name])),
+        values: valuesOf(v),
+        ...(more ? { more: more.map(valuesOf) } : {}),
       };
     });
 }
@@ -1265,12 +1269,18 @@ export interface Session {
   steps: Query[];
 }
 
+/** `q` with the `id` and `k` of each of its rows numbered for step `i`, so no two rows of a run share one. */
+export function numberInsert(q: Extract<WriteQuery, { kind: 'insert' }>, i: number): Extract<WriteQuery, { kind: 'insert' }> {
+  const names = q.columns ?? [...INSERT_COLUMNS];
+  const fresh = (values: SqlValue[], row: number): SqlValue[] =>
+    values.map((v, j) => (names[j] === 'id' ? 100 + i + 100 * row : names[j] === 'k' ? 200 + i + 100 * row : v));
+  return { ...q, values: fresh(q.values, 0), ...(q.more ? { more: q.more.map((values, r) => fresh(values, r + 1)) } : {}) };
+}
+
 /** Numbers each INSERT's `id`/`k` from a serial no generated row uses (`id` ≤ 40, `k` ≤ 80). */
 function number(steps: Query[]): Query[] {
   return steps.map((q, i) => {
-    if (q.kind !== 'insert') return q;
-    const names = q.columns ?? [...INSERT_COLUMNS];
-    return { ...q, values: q.values.map((v, j) => (names[j] === 'id' ? 100 + i : names[j] === 'k' ? 200 + i : v)) };
+    return q.kind === 'insert' ? numberInsert(q, i) : q;
   });
 }
 

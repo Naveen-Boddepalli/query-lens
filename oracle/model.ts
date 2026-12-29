@@ -295,7 +295,7 @@ export type Query =
       limit?: undefined;
       offset?: undefined;
     }
-  | { kind: 'insert'; table: string; columns?: string[]; values: SqlValue[] }
+  | { kind: 'insert'; table: string; columns?: string[]; values: SqlValue[]; more?: SqlValue[][] }
   | { kind: 'update'; table: string; set: { col: string; value: SqlValue; expr?: Arith }[]; where: Pred[] }
   | { kind: 'delete'; table: string; where: Pred[] };
 
@@ -580,7 +580,7 @@ export function renderQuery(q: Query, dialect: Dialect = 'querylens'): string {
     }
     case 'insert': {
       const cols = q.columns ? ` (${q.columns.join(', ')})` : '';
-      return `INSERT INTO ${q.table}${cols} VALUES (${q.values.map(renderLiteral).join(', ')})`;
+      return `INSERT INTO ${q.table}${cols} VALUES ${[q.values, ...(q.more ?? [])].map((row) => `(${row.map(renderLiteral).join(', ')})`).join(', ')}`;
     }
     case 'update':
       return `UPDATE ${q.table} SET ${q.set.map((s) => `${s.col} = ${s.expr ? renderArith(s.expr) : renderLiteral(s.value)}`).join(', ')}${renderWhere(q.where)}`;

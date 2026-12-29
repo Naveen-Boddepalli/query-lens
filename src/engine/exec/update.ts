@@ -24,7 +24,7 @@ import { enforceUniqueOnUpdate } from './unique.ts';
 import { indexLookupMatches, indexRangeMatches } from './writeScan.ts';
 import type { Match, WriteVerb } from './writeScan.ts';
 import { evaluateValue, passes } from './evaluate.ts';
-import { deleteKey, entryFor, height, indexNameOf, indexSpecsOf, insert, keyText, keyValuesOf } from '../index/index.ts';
+import { deleteKey, entryFor, height, indexNameOf, indexSpecsOf, insertAmong, keyText, keyValuesOf } from '../index/index.ts';
 import type { RowPointer } from '../index/index.ts';
 import { summarizeSteps } from './delete.ts';
 import { summarizeInsert } from './insert.ts';
@@ -85,7 +85,7 @@ function reindexRow(ctx: ExecContext, before: Row, after: Row, pointer: RowPoint
       const nodesBefore = Object.keys(tree.nodes).length;
       const heightBefore = height(tree);
       const { key, pointer: stored } = entryFor(spec.columns, after, pointer, ctx.table.clusteredKey);
-      insert(tree, key, stored);
+      insertAmong(ctx.trees, tree, key, stored);
       const nodesAfter = Object.keys(tree.nodes).length;
       const heightAfter = height(tree);
       parts.push(
@@ -160,7 +160,7 @@ function writeNewVersion(ctx: ExecContext, row: Row, updated: Row, pointer: RowP
     const values = keyValuesOf(updated, spec.columns);
     if (!tree || values[0] === null) continue;
     const { key, pointer: stored } = entryFor(spec.columns, updated, placed.pointer, ctx.table.clusteredKey);
-    insert(tree, key, stored);
+    insertAmong(ctx.trees, tree, key, stored);
     entries.push(`\`${name}\` gets key ${keyText(values)} for it`);
   }
   const who = writerName(writer);

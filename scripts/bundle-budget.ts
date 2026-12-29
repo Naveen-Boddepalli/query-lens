@@ -580,12 +580,15 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /gallery 210 → 213, /compare 225 → 228, /tools/buffer-pool 222 → 225, /tools/btree 242 → 245, /tools/planner 242
  *    → 246, /tools/join-order 216 → 219, /tools/histograms 222 → 225, /docs/concepts/btree 238 → 241,
  *    /docs/concepts/buffer-pool 217 → 220.
+ *  - 2026-12-30, INSERT of several rows (plan.md §30 E3): under 0.5 kB in every route that runs the engine. The 3
+ *    that were left under the 0.5 kB CI's bigger build needs go to measured + 3, rounded up: /stages/:id 248 → 251,
+ *    /tools/parser 241 → 244, /tools/latch-crabbing 220 → 223.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 213, note: 'the landing page' },
   { route: '/playground', roots: [P('PlaygroundPage')], kb: 390, note: 'the Playground: the editor, every stage panel, the engine — the heaviest route, and the one most people land on' },
   { route: '/stages', roots: ['src/ui/StagesLayout.tsx', P('StagesIndex')], kb: 213, note: 'the stage explainers, index' },
-  { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 248, note: 'one stage explainer' },
+  { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 251, note: 'one stage explainer' },
   { route: '/learn', roots: [P('LearnPage')], kb: 123, note: 'the lesson track' },
   { route: '/learn/:id', roots: [P('LessonPage')], kb: 255, note: 'one lesson' },
   { route: '/examples', roots: [P('ExamplesPage')], kb: 117, note: 'preset queries' },
@@ -601,7 +604,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/assignments/new', roots: [P('AssignmentsNewPage')], kb: 213, note: 'assignment-link builder' },
   { route: '/tools', roots: [P('ToolsIndexPage')], kb: 122, note: 'the tools index' },
   { route: '/tools/buffer-pool', roots: [T('BufferPoolToolPage')], kb: 225, note: 'buffer-pool sandbox' },
-  { route: '/tools/parser', roots: [T('ParserToolPage')], kb: 241, note: 'tokenizer + parser sandbox' },
+  { route: '/tools/parser', roots: [T('ParserToolPage')], kb: 244, note: 'tokenizer + parser sandbox' },
   { route: '/tools/btree', roots: [T('BTreeToolPage')], kb: 245, note: 'B+Tree sandbox' },
   { route: '/tools/page', roots: [T('PageToolPage')], kb: 220, note: 'slotted-page inspector' },
   { route: '/tools/sort', roots: [T('SortToolPage')], kb: 128, note: 'external merge sort' },
@@ -626,7 +629,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/columnar', roots: [T('ColumnarToolPage')], kb: 129, note: 'NSM/DSM/PAX row vs. column storage sandbox' },
   { route: '/tools/trie', roots: [T('TrieToolPage')], kb: 129, note: 'a plain trie beside an adaptive radix tree (plan.md §29.5 V7)' },
   { route: '/tools/vector-index', roots: [T('VectorIndexToolPage')], kb: 129, note: 'brute force vs. IVF vs. HNSW vector search' },
-  { route: '/tools/latch-crabbing', roots: [T('LatchCrabbingToolPage')], kb: 220, note: 'latch crabbing: naive vs. lock coupling vs. optimistic coupling on a scripted B+Tree workload' },
+  { route: '/tools/latch-crabbing', roots: [T('LatchCrabbingToolPage')], kb: 223, note: 'latch crabbing: naive vs. lock coupling vs. optimistic coupling on a scripted B+Tree workload' },
   { route: '/docs', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 210, note: 'the docs shell and every prose page (one shared chunk)' },
   { route: '/docs/concepts/btree', roots: ['src/ui/DocsLayout.tsx', 'src/pages/DocsContent/concepts/btree.mdx'], kb: 241, note: 'a concept page with a live B+Tree widget' },
   { route: '/docs/essays/index-write-tax', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 210, note: 'an essay: prose, with links into the B+Tree sandbox (plan.md §25.4 H2)' },

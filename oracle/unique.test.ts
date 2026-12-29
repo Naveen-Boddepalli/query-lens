@@ -48,8 +48,8 @@ function rowsFor(indexes: string[][], count: number, values: (number | null)[][]
 }
 
 const statement = fc.oneof(
-  // INSERT of a key that may or may not be taken, possibly NULL.
-  fc.tuple(pool, pool).map(([a, b]) => ({ kind: 'write' as const, sql: `INSERT INTO t (id, a, b) VALUES (@ID, ${lit(a)}, ${lit(b)})` })),
+  // INSERT of one to three rows (plan.md §30 E3), each key taken or not, by a stored row or an earlier one, or NULL.
+  fc.array(fc.tuple(pool, pool), { minLength: 1, maxLength: 3 }).map((rows) => ({ kind: 'write' as const, sql: `INSERT INTO t (id, a, b) VALUES ${rows.map(([a, b], r) => `(@ID${String(r)}, ${lit(a)}, ${lit(b)})`).join(', ')}` })),
   // UPDATE one row, or several, to a literal.
   fc.tuple(fc.constantFrom('a', 'b'), pool, fc.oneof(fc.integer({ min: 1, max: 6 }).map((id) => `id = ${String(id)}`), fc.constantFrom('a = 0', 'a = 1', 'b = 2', 'id > 2', 'id >= 1', 'a IS NULL'))).map(
     ([col, v, where]) => ({ kind: 'write' as const, sql: `UPDATE t SET ${col} = ${lit(v)} WHERE ${where}` }),
@@ -60,7 +60,7 @@ const statement = fc.oneof(
 );
 
 /** What the run actually exercised — an oracle that never sees a rejection proves nothing. */
-const seen = { rejected: 0, accepted: 0, nullInserts: 0, multiRowRejections: 0 };
+const seen = { rejected: 0, accepted: 0, nullInserts: 0, multiRowRejections: 0, ownKeyRejections: 0, manyRowInserts: 0 };
 
 describe('UNIQUE agrees with SQLite', () => {
   it('accepts and rejects the same statements, and leaves the same rows', () => {
@@ -84,7 +84,7 @@ describe('UNIQUE agrees with SQLite', () => {
           try {
             steps.forEach((step, i) => {
               // Every INSERT gets a fresh id, so a rejection is always about `a`/`b`, never `id`.
-              const sql = step.sql.replace('@ID', String(serial + i));
+              const sql = step.sql.replace(/@ID(\d)/g, (_, r) => String(serial + i * 3 + Number(r)));
               const db: Database = { tables: { t: { name: 't', columns: [...COLUMNS], rows: rows.map((r) => ({ ...r })), indexes: specs } } };
               const result = runQuery(sql, db);
               let sqliteRejected = false;
@@ -97,6 +97,8 @@ describe('UNIQUE agrees with SQLite', () => {
               expect(result.error !== undefined, `${sql} — QueryLens ${result.error?.message ?? 'accepted'}, SQLite ${sqliteRejected ? 'rejected' : 'accepted'}`).toBe(sqliteRejected);
               seen[sqliteRejected ? 'rejected' : 'accepted'] += 1;
               if (!sqliteRejected && /^INSERT.*NULL/.test(sql)) seen.nullInserts += 1;
+              if (!sqliteRejected && /^INSERT.*\), \(/.test(sql)) seen.manyRowInserts += 1;
+              if (result.error?.hint?.includes('given earlier in this INSERT')) seen.ownKeyRejections += 1;
               if (sqliteRejected && /^UPDATE/.test(sql) && !/id = \d+ WHERE/.test(sql)) seen.multiRowRejections += 1;
               if (!sqliteRejected) {
                 rows = result.write!.rows;
@@ -117,5 +119,8 @@ describe('UNIQUE agrees with SQLite', () => {
     expect(seen.accepted).toBeGreaterThan(100);
     expect(seen.nullInserts).toBeGreaterThan(20);
     expect(seen.multiRowRejections).toBeGreaterThan(5);
+    // And an INSERT of several rows both let in and refused for a key it gives twice itself.
+    expect(seen.manyRowInserts).toBeGreaterThan(50);
+    expect(seen.ownKeyRejections).toBeGreaterThan(20);
   });
 });

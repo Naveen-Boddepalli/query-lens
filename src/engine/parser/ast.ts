@@ -485,8 +485,8 @@ export interface DeleteStatement {
 /**
  * `INSERT INTO table [(col, col, ...)] VALUES (value, value, ...)` (plan.md
  * §22.2, the write path's second statement). Values are literals only — v0
- * has no expressions or subqueries in a `VALUES` list — and there is exactly
- * one row per statement. Omitting the column list means every column, in
+ * has no expressions or subqueries in a `VALUES` list. `more` holds the rows
+ * after the first (plan.md §30 E3): all of them go in, or none. Omitting the column list means every column, in
  * table order, same as standard SQL.
  */
 export interface InsertColumnList {
@@ -505,8 +505,13 @@ export interface InsertStatement {
   /** Explicit column list, if given. Omitted means every column, in table order. */
   columns?: InsertColumnList;
   values: InsertValues;
+  /** The rows after the first, in the order written. Absent when there is one. */
+  more?: InsertValues[];
   span: Span;
 }
+
+/** Every row an `INSERT` gives, in the order written. */
+export const insertRowsOf = (ast: InsertStatement): InsertValues[] => [ast.values, ...(ast.more ?? [])];
 
 /**
  * `UPDATE table SET col = value [, col = value ...] [WHERE expr]` (plan.md

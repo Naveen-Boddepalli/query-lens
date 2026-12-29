@@ -192,6 +192,7 @@ export const GRAMMAR: GrammarRule[] = [
       opt(rule('columnList')),
       lit('VALUES'),
       rule('valueList'),
+      repeat(lit(','), rule('valueList')),
       opt(lit(';')),
     ],
   },
