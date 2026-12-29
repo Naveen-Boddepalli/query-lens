@@ -58,6 +58,25 @@ export const EXECUTION_STEPS: Record<string, LessonStep[]> = {
         </>
       ),
     },
+    {
+      heading: 'Longer runs from the same memory',
+      body: (
+        <>
+          Go back to three buffer pages, six records of memory. Instead of sorting six at a time, write only the
+          smallest record in memory and read the next one into its place. If the newcomer is smaller than what was just
+          written, it waits for the next run. This is <em>replacement selection</em>. It makes runs of 10, 15 and 7
+          records where sorting made six short ones, so two merge passes replace three: <strong>100</strong> page I/Os,
+          not 128. On random records the runs average twice the memory.
+        </>
+      ),
+      link: to('sortReplacement', 'Open it with replacement selection'),
+      tryThis: (
+        <>
+          Change the arrival order. Records already sorted make one run, however little memory there is. Reversed ones
+          make six runs again: every newcomer has to wait, which is the worst case.
+        </>
+      ),
+    },
   ],
   'hash-join': [
     {

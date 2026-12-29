@@ -172,11 +172,6 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
     claims: [{ phrase: 'wait a whole statement at a time, so they never contest a latch', probes: WHOLE_STATEMENTS }],
   },
   {
-    where: 'course-map: Sorting and aggregation',
-    text: 'Replacement-selection sorts',
-    claims: [{ phrase: 'Replacement-selection sorts', probes: [absent(/\b(replacementSelection|ReplacementSelection|'replacement-selection')/)] }],
-  },
-  {
     where: 'course-map: Joins',
     text: 'Bushy plans run only when one algorithm, a nested loop or a hash join with a memory budget, is forced on every join',
     claims: [{ phrase: 'Bushy plans run only when one algorithm', probes: [BUSHY_ONE_FORCED_ALGORITHM] }],

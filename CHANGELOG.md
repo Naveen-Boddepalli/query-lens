@@ -11,6 +11,11 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Replacement selection** (plan.md §29.5 V6). `/tools/sort` can make its first runs by writing the smallest record
+  that still fits and reading the next into its place: on shuffled records the runs average twice the memory, so there
+  are fewer to merge. A table shows each step. Records can also arrive sorted (one run) or reversed (no gain). The
+  external-sort lesson and the *Save a merge pass without more memory* challenge use it.
+
 - **Safe snapshots and early SSI aborts** (plan.md §29.5 V5). In Transaction schedules, a report can use
   `BEGIN READ ONLY DEFERRABLE` to wait for a safe snapshot and skip SIREAD marks. SSI now rolls back a pivot
   as soon as the second edge and commit order establish the conflict. Try *Safe report* and *Early pivot*,

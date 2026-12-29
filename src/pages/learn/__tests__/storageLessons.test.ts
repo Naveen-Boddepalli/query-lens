@@ -18,7 +18,7 @@ import {
   planLayout,
   planMaterialization,
 } from '../../../ui/columnar.ts';
-import { shuffledRange, planExternalSort, SORT_LIMITS } from '../../../ui/externalSort.ts';
+import { planExternalSort, SORT_LIMITS, sortInput } from '../../../ui/externalSort.ts';
 import { demoKeys, HASH_JOIN_LIMITS, planHashJoin } from '../../../ui/hashJoin.ts';
 import { demoWrites as hashWrites, HASH_LIMITS, planHashIndex } from '../../../ui/hashIndex.ts';
 import { DEMO_INITIAL_KEYS, demoScripts, LATCH_LIMITS, planLatchCrabbing } from '../../../ui/latchCrabbing.ts';
@@ -196,7 +196,7 @@ describe('the storage and execution lessons are wired into the track', () => {
 
 describe('lesson: sort more than fits in memory', () => {
   const sort = (s: SortScenario) =>
-    planExternalSort(shuffledRange(s.n, s.seed), { pageSize: s.page, memPages: s.mem });
+    planExternalSort(sortInput(s.n, s.seed, s.order ?? 'shuffled'), { pageSize: s.page, memPages: s.mem, runs: s.runs ?? 'load-sort' });
 
   it('three buffer pages: 16 pages make six runs, merged two at a time in three passes, 128 I/Os', () => {
     const p = sort(STORAGE_SCENARIOS.sortTight);
@@ -213,6 +213,15 @@ describe('lesson: sort more than fits in memory', () => {
   it('eight records fit: one run, no merge, one read and one write of each page', () => {
     const p = sort(STORAGE_SCENARIOS.sortFits);
     expect([p.pageCount, p.fitsInMemory, p.initialRunCount, p.mergePassCount, p.totalIO]).toEqual([4, true, 1, 0, 8]);
+  });
+
+  it('replacement selection: runs of 10, 15 and 7, two merge passes, 100 I/Os; one run if sorted, six if reversed', () => {
+    const s: SortScenario = STORAGE_SCENARIOS.sortReplacement;
+    const p = sort(s);
+    expect(p.passes[0]!.runs.map((r) => r.values.length)).toEqual([10, 15, 7]);
+    expect([p.mergePassCount, p.totalIO]).toEqual([2, 100]);
+    expect(sort({ ...s, order: 'sorted' }).initialRunCount).toBe(1);
+    expect(sort({ ...s, order: 'reversed' }).initialRunCount).toBe(6);
   });
 });
 

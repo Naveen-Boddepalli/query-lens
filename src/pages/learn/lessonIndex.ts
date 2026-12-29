@@ -140,8 +140,8 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
       {
         id: 'external-sort',
         title: 'Sort more than fits in memory',
-        minutes: 4,
-        summary: 'Run generation, then merge passes: a sort’s cost is a number of passes, and memory is what sets it.',
+        minutes: 5,
+        summary: 'Run generation, then merge passes: a sort’s cost is a number of passes, set by memory and by how long the runs are.',
       },
       {
         id: 'hash-join',

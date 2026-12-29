@@ -107,12 +107,14 @@ In [Compare](/compare) run *Index vs. sequential scan*, then *Index build*. For 
 - Nested-loop, hash, sort-merge, index nested-loop: what does each read, and when does each win?
 - Why does an index join beat a hash join with a tiny outer side — and lose with a big one?
 - How does an external merge sort work with M pages of memory and N pages of data? How many passes?
+- What does replacement selection do to the length of the runs, and when does it not help?
 - Hash aggregate vs sort aggregate: what is the memory and I/O difference? When is the sorted output free?
 - What does the Volcano (iterator) model mean, and what does it cost per row?
 - Why does a `LIMIT` above a hash-based `DISTINCT` stop early but not above a sort-based one?
 
 **Check.** [Hash beats loop](/challenges/hash-beats-loop) and [the sort spill](/challenges/sort-spill); then
-[sort in a single merge pass](/challenges/one-merge-pass) and
+[sort in a single merge pass](/challenges/one-merge-pass),
+[save a merge pass without more memory](/challenges/longer-runs-fewer-passes) and
 [give a join more memory and make it slower](/challenges/more-memory-more-io).
 
 ## Week 4 — The optimizer

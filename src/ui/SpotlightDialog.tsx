@@ -121,7 +121,7 @@ const STATIC_ITEMS: readonly Omit<SpotlightItem, 'action'>[] = [
     subtitle: 'Query • Intermediate',
     badge: 'Runs & multi-way merge',
     description: 'Sort more rows than fit in memory: initial sorted runs on disk and multi-way merge passes.',
-    tags: ['sort', 'merge', 'external', 'runs', 'memory', 'spill'],
+    tags: ['sort', 'merge', 'external', 'runs', 'memory', 'spill', 'replacement selection'],
     href: '/tools/sort',
   },
   {

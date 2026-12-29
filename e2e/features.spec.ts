@@ -273,6 +273,25 @@ test('the external merge sort sandbox trades memory for I/O', async ({ page }) =
   await expect(run).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('replacement selection makes longer runs, and a link keeps the choice (plan.md §29.5 V6)', async ({ page }) => {
+  await page.goto('/tools/sort');
+  const stat = (label: string) => page.getByLabel('Readout').getByText(label, { exact: true }).locator('..');
+  await expect(stat('Initial runs').getByText('6', { exact: true })).toBeVisible();
+
+  await page.getByRole('radiogroup', { name: 'Run generation' }).getByRole('radio', { name: 'Replacement' }).click();
+  await expect(stat('Initial runs').getByText('3', { exact: true })).toBeVisible();
+  await expect(stat('Page I/Os').getByText('100', { exact: true })).toBeVisible();
+  await expect(page.getByRole('table', { name: /Replacement selection/ }).getByRole('row')).toHaveCount(33);
+  await expect.poll(() => page.url()).toMatch(/[?&]runs=replacement/);
+
+  await page.getByRole('radiogroup', { name: 'Arrival order' }).getByRole('radio', { name: 'Sorted' }).click();
+  await expect(stat('Initial runs').getByText('1', { exact: true })).toBeVisible();
+  await expect.poll(() => page.url()).toMatch(/[?&]order=sorted/);
+
+  await page.reload();
+  await expect(stat('Merge passes').getByText('0', { exact: true })).toBeVisible();
+});
+
 test('the hash join sandbox partitions, spills, and shows a bucket collision', async ({ page }) => {
   // 12 build keys, 4 buffer pages → build side doesn't fit, forcing a spill.
   await page.goto('/tools/hash-join?build=12&probe=20&page=2&mem=4&seed=1');

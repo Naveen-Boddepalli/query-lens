@@ -66,6 +66,9 @@ export interface SortScenario {
   page: number;
   mem: number;
   seed: number;
+  /** Left out of the link when they are the tool's defaults. */
+  order?: 'sorted' | 'reversed';
+  runs?: 'replacement';
 }
 
 export interface HashJoinScenario {
@@ -162,6 +165,7 @@ export const STORAGE_SCENARIOS = {
   // — External merge sort —
   sortTight: { tool: 'sort', n: 32, page: 2, mem: 3, seed: 1 },
   sortRoomy: { tool: 'sort', n: 32, page: 2, mem: 6, seed: 1 },
+  sortReplacement: { tool: 'sort', n: 32, page: 2, mem: 3, seed: 1, runs: 'replacement' },
   sortFits: { tool: 'sort', n: 8, page: 2, mem: 6, seed: 1 },
 
   // — Grace hash join —
@@ -244,6 +248,8 @@ export function storageHref(scenario: StorageScenario): string {
       p.set('page', String(scenario.page));
       p.set('mem', String(scenario.mem));
       p.set('seed', String(scenario.seed));
+      if (scenario.order !== undefined) p.set('order', scenario.order);
+      if (scenario.runs !== undefined) p.set('runs', scenario.runs);
       break;
     case 'hash-join':
       p.set('build', String(scenario.build));

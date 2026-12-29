@@ -151,6 +151,46 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
     ),
   },
   {
+    id: 'longer-runs-fewer-passes',
+    title: 'Save a merge pass without more memory',
+    group: 'storage',
+    tool: 'sort',
+    brief: (
+      <>
+        This sort has <strong>three</strong> buffer pages and will get no more, so it can only merge two runs at a time.
+        Sort at least 56 shuffled records in <strong>at most two</strong> merge passes.
+      </>
+    ),
+    hint: (
+      <>
+        Two passes of two-way merging can take four runs at most. Loading and sorting makes runs of exactly one memory,
+        and even with four records to a page that is five runs. Pass 0 has another way to make them.
+      </>
+    ),
+    needs: 'at least 56 records, and at most two merge passes',
+    controls: [
+      { kind: 'number', key: 'n', label: 'Records', min: 6, max: 64 },
+      { kind: 'number', key: 'page', label: 'Records per page', min: 2, max: 4 },
+      {
+        kind: 'select',
+        key: 'runs',
+        label: 'Run generation',
+        options: [
+          { value: 'load-sort', label: 'Load and sort' },
+          { value: 'replacement', label: 'Replacement selection' },
+        ],
+      },
+    ],
+    starter: { n: '56', page: '4', runs: 'load-sort' },
+    misconception: (
+      <>
+        A run cannot be longer than memory. It can: a record leaves memory as soon as it is written, and its place goes
+        to the next one, which often still fits the same run. On random records replacement selection&rsquo;s runs
+        average twice the memory.
+      </>
+    ),
+  },
+  {
     id: 'more-memory-more-io',
     title: 'Give a join more memory and make it slower',
     group: 'storage',

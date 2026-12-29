@@ -3557,7 +3557,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 - [x] `employees`' estimate for a listed department–office pair is exact with `mcv`, beside the dependency's. *(V3.)*
 - [x] A bushy plan with a hash join runs, its answer SQLite's. *(V4.)*
 - [x] A deferrable read-only transaction under SSI is never aborted over the 600 fuzzed schedules. *(V5.)*
-- [ ] Replacement selection's runs on random input average within 10% of twice the memory. *(V6.)*
+- [x] Replacement selection's runs on random input average within 10% of twice the memory. *(V6: 1.99–2.00.)*
 - [ ] The *Filters, tries, vector indexes* row no longer says "Tries". *(V7.)*
 
 **5.4 — Reach**
@@ -3577,6 +3577,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 | Most-common pairs (V3) | **Done, 2026-12-13** — five entries like the column list, ties in scan order. A listed pair uses its frequency. An unlisted pair uses the independent product capped by the remaining mass. `extendedStatistics.test.ts` checks both paths and snapshot refresh. | 5.3 | — |
 | Bushy plans under hash joins (V4) | **Done, 2026-12-14 (owner: "Memory-bounded")** — opt-in, `hashJoinMemory: 'pool'`: a hash join gets the pool's frames for its build side and Grace-partitions a bigger one, priced as `/tools/hash-join` prices it. Without a memory bound every shape ties, so bushy could never win. The default keeps the unbounded hash join, so no pinned number moves | 5.3 | — |
 | SSI refinements (V5) | **Done, 2026-12-23** — the first query of a deferrable report waits for a safe snapshot. A second rw edge with OUT already committed first immediately aborts the pivot. The 600 schedules have a per-run abort ceiling from `81ba66a`. The matrix is unchanged. | 5.3 | — |
+| Replacement selection (V6) | **Done, 2026-12-29** — `src/ui/runGeneration.ts`, beside load-sort-store in `/tools/sort`. Memory is every buffer page for both methods, as the tool already modelled it. Runs of uneven length can end part-way through a page, so I/O is now counted from the pages each pass touches; load-sort-store's numbers are unchanged. | 5.3 | — |
 | Logged index pages (K2) | **Declined for v4 (owner, 2026-12-04); proposed for v5** — K1 removes the reason it was declined (no index page outlived a statement) | after K1 | The owner's yes |
 | Correlated `IN (subquery)` (V1) | **Decided, 2026-12-07 (owner)** — "Build V1 too"; built as a rewrite into `[NOT] EXISTS`, the semi-join S1 already plans, rather than through Q4's apply | 5.0 | — |
 | Variable-length rows, overflow pages | **Declined for v5** — a page of bytes, not rows, moves every pinned page count in the app | — | A lesson that needs a row larger than a page |

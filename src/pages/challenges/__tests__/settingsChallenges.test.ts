@@ -90,7 +90,7 @@ describe('settings challenges', () => {
         'vector-index',
       ].sort(),
     );
-    expect(SETTINGS_CHALLENGES.length).toBe(26);
+    expect(SETTINGS_CHALLENGES.length).toBe(27);
     expect(SETTINGS_CHALLENGES.filter((c) => c.group === 'transactions').map((c) => c.id)).toEqual([
       'commit-after-the-wait',
       'lost-in-the-minority',
@@ -104,6 +104,10 @@ describe('settings challenges', () => {
     // `[min, max]` per control key, from the drivers' own limits. A value outside a tool's range opens the tool at its
     // default, not at the nearest edge, so a control must not offer one.
     const ranges: Record<string, Record<string, [number, number]>> = {
+      'longer-runs-fewer-passes': {
+        n: [SORT_LIMITS.minRecords, SORT_LIMITS.maxRecords],
+        page: [SORT_LIMITS.minPageSize, SORT_LIMITS.maxPageSize],
+      },
       'one-merge-pass': {
         n: [SORT_LIMITS.minRecords, SORT_LIMITS.maxRecords],
         page: [SORT_LIMITS.minPageSize, SORT_LIMITS.maxPageSize],
@@ -213,6 +217,8 @@ describe('settings challenges', () => {
   const solutions: [string, Record<string, string | number>][] = [
     ['one-merge-pass', { n: 48, page: 4, mem: 4 }],
     ['one-merge-pass', { n: 64, page: 4, mem: 6 }],
+    ['longer-runs-fewer-passes', { runs: 'replacement' }],
+    ['longer-runs-fewer-passes', { n: 64, page: 4, runs: 'replacement' }],
     ['more-memory-more-io', { build: 12, probe: 20, page: 2, mem: 3 }],
     ['more-memory-more-io', { build: 10, probe: 6, page: 2, mem: 3 }],
     ['cheapest-order', { first: 'departments', second: 'employees', third: 'timesheets', fourth: 'projects' }],
@@ -283,6 +289,9 @@ describe('settings challenges', () => {
       ['one-merge-pass', 'one merge pass over too few records', { n: 40, page: 4, mem: 4 }],
       ['one-merge-pass', 'a sort that fits in memory and never merges', { n: 24, page: 4, mem: 6 }],
       ['one-merge-pass', 'three merge passes', { n: 64, page: 4, mem: 3 }],
+      ['longer-runs-fewer-passes', 'the starter: five runs take three passes', {}],
+      ['longer-runs-fewer-passes', 'two passes over too few records', { n: 48, runs: 'replacement' }],
+      ['longer-runs-fewer-passes', 'replacement selection with pages too small', { page: 2, runs: 'replacement' }],
       ['more-memory-more-io', 'one more page that makes the join far cheaper', {}],
       ['more-memory-more-io', 'one more page that changes nothing', { build: 12, probe: 20, page: 2, mem: 4 }],
       ['more-memory-more-io', 'a join that fits either way', { build: 12, probe: 20, page: 4, mem: 3 }],
@@ -411,6 +420,7 @@ describe('settings challenges', () => {
     const params = (href: string) => new URL(href, 'https://x');
     const expectations: [string, Record<string, string | number>, string, Record<string, string>][] = [
       ['one-merge-pass', { n: 48, page: 4, mem: 4 }, '/tools/sort', { n: '48', page: '4', mem: '4', seed: '1' }],
+      ['longer-runs-fewer-passes', { runs: 'replacement' }, '/tools/sort', { n: '56', page: '4', mem: '3', runs: 'replacement' }],
       ['more-memory-more-io', { build: 12, probe: 20, page: 2, mem: 3 }, '/tools/hash-join', { build: '12', probe: '20', page: '2', mem: '3' }],
       ['cheapest-order', {}, '/tools/join-order', {}],
       ['tightest-page', { page: 0, bytes: 202 }, '/tools/page', { page: '0', bytes: '202' }],
@@ -432,6 +442,16 @@ describe('settings challenges', () => {
       const url = params(run(id, over).toolHref!);
       expect(url.pathname, id).toBe(path);
       for (const [key, value] of Object.entries(want)) expect(url.searchParams.get(key), `${id} ${key}`).toBe(value);
+    }
+  });
+});
+
+describe('longer runs, fewer passes', () => {
+  it('cannot be solved by loading and sorting, whatever the other settings', () => {
+    for (let n = 56; n <= SORT_LIMITS.maxRecords; n++) {
+      for (let page: number = SORT_LIMITS.minPageSize; page <= SORT_LIMITS.maxPageSize; page++) {
+        expect(run('longer-runs-fewer-passes', { n, page }).passed, `${String(n)} ${String(page)}`).toBe(false);
+      }
     }
   });
 });
