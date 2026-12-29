@@ -101,6 +101,24 @@ describe('the two ways, and the COUNT bug (plan.md §28.5 Q4)', () => {
     expect(a.rows).toHaveLength(want);
   });
 
+  it('`*` keeps the tables’ columns and drops the answer WHERE read', () => {
+    const sql = 'SELECT * FROM orders WHERE qty < (SELECT MAX(p.price) FROM products p WHERE p.id = orders.productId)';
+    for (const s of STRATEGIES) expect(Object.keys(ok(sql, s).rows[0]!), s).toEqual(['id', 'customerId', 'productId', 'qty']);
+    // So a query over it cannot see the answer either.
+    expect(Object.keys(ok(`SELECT * FROM (${sql}) d`).rows[0]!)).toEqual(['id', 'customerId', 'productId', 'qty']);
+  });
+
+  it('an ordinary subquery beside a correlated one under an OR is run', () => {
+    const correlated = 'id > (SELECT MIN(p.price) FROM products p WHERE p.id = orders.productId)';
+    const ids = (where: string) => ok(`SELECT id FROM orders WHERE ${where}`).rows.map((r) => r.id as number);
+    const either = (x: number[], y: number[]) => [...new Set([...x, ...y])].sort((m, n) => m - n);
+    const listed = 'id IN (SELECT id FROM products)';
+    expect(ids(listed)).toHaveLength(8);
+    expect(ids(`${correlated} OR ${listed}`)).toEqual(either(ids(correlated), ids(listed)));
+    const above = 'qty > (SELECT MIN(id) FROM products)';
+    expect(ids(`${correlated} OR ${above}`)).toEqual(either(ids(correlated), ids(above)));
+  });
+
   it('EXPLAIN shows each shape', () => {
     expect(values(ok(`EXPLAIN ${COUNTS}`, 'apply')).flat().join('\n')).toMatch(/Apply c ⟕ o/);
     expect(values(ok(`EXPLAIN ${COUNTS}`, 'unnest')).flat().join('\n')).toMatch(/Left join \(grouped\) c ⟕ o .*no group: 0/);

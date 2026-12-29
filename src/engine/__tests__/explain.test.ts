@@ -155,8 +155,8 @@ describe('EXPLAIN ANALYZE — the run, reported', () => {
     const outer = out.find((l) => l.includes('employees × timesheets'))!;
     expect(inner).toMatch(/actual 200 rows/);
     expect(outer).toMatch(/actual 5000 rows/);
-    // The run emits about 2.3 million trace events (~1.3 s alone); under the parallel suite it can pass 5 s.
-  }, 20_000);
+    // The run emits about 2.3 million trace events (~1.3 s alone).
+  });
 });
 
 describe('q-error (plan.md §25.4 C2)', () => {

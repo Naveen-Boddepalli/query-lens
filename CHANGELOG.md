@@ -21,6 +21,13 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   are fewer to merge. A table shows each step. Records can also arrive sorted (one run) or reversed (no gain). The
   external-sort lesson and the *Save a merge pass without more memory* challenge use it.
 
+- **SQL errors say what to write instead.** Common slips and SQL that QueryLens doesn't support, such as `SELCT`,
+  `==`, double-quoted text, `SELECT TOP 5`, `CASE` and a multi-row `INSERT`, now come with a hint. What parses is
+  unchanged.
+
+- **Skip to content.** The first tab stop on every page now jumps past the header, and every page has one `main`
+  landmark for screen readers.
+
 - **Safe snapshots and early SSI aborts** (plan.md §29.5 V5). In Transaction schedules, a report can use
   `BEGIN READ ONLY DEFERRABLE` to wait for a safe snapshot and skip SIREAD marks. SSI now rolls back a pivot
   as soon as the second edge and commit order establish the conflict. Try *Safe report* and *Early pivot*,
@@ -50,6 +57,18 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   checkpoints and crashes, each kept tree holds exactly the entries a tree built from the heap holds and passes the
   B+Tree invariants, though its shape is often not the one a build would pack. Without the log every statement still
   builds its trees from the rows, so no pinned page count moves.
+
+### Fixed
+
+- **Wrong rows from an `OR` of two subqueries.** When one subquery read the outer row and the other did not, the
+  second was never run: `… OR id IN (SELECT …)` matched nothing, and `… OR n > (SELECT …)` stopped with an internal
+  error.
+- **`SELECT *` returned an extra column** (`subquery#1`) when its `WHERE` compared with a correlated subquery.
+- The SQLite oracle has a new suite, `oracle/nesting.test.ts`, that nests conditions and subqueries at random. It found
+  both.
+- **The npm packages build again.** Two copies in the engine used `structuredClone`, which the engine package's
+  language-only settings do not include, so `pnpm build:packages` failed. CI now builds all three packages and runs
+  each one.
 
 ## [5.0.0] - 2026-12-10
 

@@ -562,6 +562,18 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *  - 2026-12-29, replacement selection and the trie tool (plan.md §29.5 V6, V7): the tool, lesson and challenge lists
  *    every page can search grew, which left some routes under 0.5 kB of slack, and CI builds about 0.2 kB bigger than a
  *    laptop. Measured + 2, rounded up: /assignments/new 208 → 210, /tools/page 215 → 217, /docs and its essays 207 → 209.
+ *  - 2026-12-29, hints for refused SQL (`parser/hints.ts`): about 1.4 kB in every route that loads the parser. Those
+ *    left over budget, or under the 0.5 kB CI's bigger build needs, go to measured + 3, rounded up: /trace 211 → 216,
+ *    /practice 219 → 223, /assignments/new 208 → 213, /tools/page 215 → 220, /tools/schedule 242 → 245,
+ *    /tools/parallel 156 → 160, /docs 207 → 210, /docs/essays/index-write-tax 207 → 210, /docs/essays/repeatable-read
+ *    207 → 210, /docs/essays/scan-resistance 207 → 210.
+ *  - 2026-12-29, the skip link and `main` landmark: about 0.1 kB in the shell every route loads. Four docs routes went
+ *    0.1 kB over and six more were left under the 0.5 kB CI's bigger build needs; all ten go up by 2 or 3.
+ *  - 2026-12-29, the subquery fixes, SQL hints and skip link together: /tools/isolation measured 227.0 and
+ *    /tools/concurrency 231.7, so measured + 3, rounded up: 227 → 230 and 232 → 235.
+ *  - 2026-12-29, all of the above with the trie and replacement-selection lessons and challenges: measured + 3, rounded
+ *    up, for the three routes left over or too close: /learn/:id 251 → 255, /challenges 237 → 241, /challenges/:id
+ *    358 → 361.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 210, note: 'the landing page' },
@@ -569,31 +581,31 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/stages', roots: ['src/ui/StagesLayout.tsx', P('StagesIndex')], kb: 210, note: 'the stage explainers, index' },
   { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 248, note: 'one stage explainer' },
   { route: '/learn', roots: [P('LearnPage')], kb: 123, note: 'the lesson track' },
-  { route: '/learn/:id', roots: [P('LessonPage')], kb: 251, note: 'one lesson' },
+  { route: '/learn/:id', roots: [P('LessonPage')], kb: 255, note: 'one lesson' },
   { route: '/examples', roots: [P('ExamplesPage')], kb: 117, note: 'preset queries' },
   { route: '/gallery', roots: [P('GalleryPage')], kb: 210, note: 'named moments' },
   { route: '/compare', roots: [P('ComparePage')], kb: 225, note: 'index vs scan, policy vs policy, hash vs sort, join algorithms, B+Tree vs. LSM, apply vs. unnest' },
-  { route: '/trace', roots: [P('TracePage')], kb: 211, note: 'the trace inspector' },
+  { route: '/trace', roots: [P('TracePage')], kb: 216, note: 'the trace inspector' },
   { route: '/progress', roots: [P('ProgressPage')], kb: 125, note: 'the progress dashboard' },
-  { route: '/practice', roots: [P('PracticePage')], kb: 219, note: 'generated questions with engine-computed answers, and a Leitner schedule' },
-  { route: '/challenges', roots: [P('ChallengesPage')], kb: 237, note: 'challenge index' },
-  { route: '/challenges/:id', roots: [P('ChallengePage')], kb: 358, note: 'one challenge' },
-  { route: '/settings', roots: [P('SettingsPage')], kb: 117, note: 'preferences' },
-  { route: '/study', roots: [P('StudyPage')], kb: 122, note: 'the §9 study runner (unlisted); the instrument travels in the link, not the bundle (§25.4 A2)' },
-  { route: '/assignments/new', roots: [P('AssignmentsNewPage')], kb: 210, note: 'assignment-link builder' },
+  { route: '/practice', roots: [P('PracticePage')], kb: 223, note: 'generated questions with engine-computed answers, and a Leitner schedule' },
+  { route: '/challenges', roots: [P('ChallengesPage')], kb: 241, note: 'challenge index' },
+  { route: '/challenges/:id', roots: [P('ChallengePage')], kb: 361, note: 'one challenge' },
+  { route: '/settings', roots: [P('SettingsPage')], kb: 119, note: 'preferences' },
+  { route: '/study', roots: [P('StudyPage')], kb: 124, note: 'the §9 study runner (unlisted); the instrument travels in the link, not the bundle (§25.4 A2)' },
+  { route: '/assignments/new', roots: [P('AssignmentsNewPage')], kb: 213, note: 'assignment-link builder' },
   { route: '/tools', roots: [P('ToolsIndexPage')], kb: 122, note: 'the tools index' },
   { route: '/tools/buffer-pool', roots: [T('BufferPoolToolPage')], kb: 222, note: 'buffer-pool sandbox' },
   { route: '/tools/parser', roots: [T('ParserToolPage')], kb: 241, note: 'tokenizer + parser sandbox' },
   { route: '/tools/btree', roots: [T('BTreeToolPage')], kb: 242, note: 'B+Tree sandbox' },
-  { route: '/tools/page', roots: [T('PageToolPage')], kb: 217, note: 'slotted-page inspector' },
+  { route: '/tools/page', roots: [T('PageToolPage')], kb: 220, note: 'slotted-page inspector' },
   { route: '/tools/sort', roots: [T('SortToolPage')], kb: 128, note: 'external merge sort' },
   { route: '/tools/planner', roots: [T('PlannerToolPage')], kb: 242, note: 'planner sandbox' },
   { route: '/tools/locks', roots: [T('LocksToolPage')], kb: 131, note: 'lock simulator' },
-  { route: '/tools/isolation', roots: [T('IsolationToolPage')], kb: 227, note: 'the Hermitage isolation matrix (both engines, computed)' },
+  { route: '/tools/isolation', roots: [T('IsolationToolPage')], kb: 230, note: 'the Hermitage isolation matrix (both engines, computed)' },
   { route: '/tools/recovery', roots: [T('RecoveryToolPage')], kb: 132, note: 'crash recovery: checkpoints, a crash, and ARIES analysis, redo and undo' },
   { route: '/tools/wal', roots: [T('WalToolPage')], kb: 132, note: 'write-ahead log: a pool, a disk, a log and the rule between them' },
-  { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 232, note: 'one schedule under six concurrency-control protocols, each really run' },
-  { route: '/tools/schedule', roots: [T('ScheduleToolPage')], kb: 242, note: 'transaction schedules (the engine, a shared database, two sessions)' },
+  { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 235, note: 'one schedule under six concurrency-control protocols, each really run' },
+  { route: '/tools/schedule', roots: [T('ScheduleToolPage')], kb: 245, note: 'transaction schedules (the engine, a shared database, two sessions)' },
   { route: '/tools/grammar', roots: [T('GrammarToolPage')], kb: 120, note: 'the SQL grammar diagram' },
   { route: '/tools/hash-join', roots: [T('HashJoinToolPage')], kb: 129, note: 'Grace hash join' },
   { route: '/tools/join-order', roots: [T('JoinOrderToolPage')], kb: 216, note: 'Selinger join-order search over the subset lattice' },
@@ -601,7 +613,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/replication', roots: [T('ReplicationToolPage')], kb: 141, note: 'Replication: a leader and followers, async, semi-sync and sync, failover and read anomalies, and leaderless quorums (plan.md §28.5 R1, R2)' },
   { route: '/tools/2pc', roots: [T('TwoPhaseCommitToolPage')], kb: 132, note: 'two-phase commit with presumed abort; crashes and lost messages scripted (plan.md §27.5 X2)' },
   { route: '/tools/partitioning', roots: [T('PartitioningToolPage')], kb: 136, note: 'partitioning by hash, range and consistent hashing; rows moved when a node joins or leaves (plan.md §27.5 X1)' },
-  { route: '/tools/parallel', roots: [T('ParallelToolPage')], kb: 156, note: 'morsel-driven parallel execution and exchange operators, worker speeds scripted (plan.md §27.5 P1)' },
+  { route: '/tools/parallel', roots: [T('ParallelToolPage')], kb: 160, note: 'morsel-driven parallel execution and exchange operators, worker speeds scripted (plan.md §27.5 P1)' },
   { route: '/tools/histograms', roots: [T('HistogramToolPage')], kb: 222, note: 'equi-depth histograms: ANALYZE with a bucket count, and a range estimate’s q-error (plan.md §27.5 T5)' },
   { route: '/tools/lsm', roots: [T('LsmToolPage')], kb: 131, note: 'log-structured merge-tree sandbox' },
   { route: '/tools/hash-index', roots: [T('HashIndexToolPage')], kb: 130, note: 'extendible and linear hashing sandbox' },
@@ -609,11 +621,11 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/trie', roots: [T('TrieToolPage')], kb: 129, note: 'a plain trie beside an adaptive radix tree (plan.md §29.5 V7)' },
   { route: '/tools/vector-index', roots: [T('VectorIndexToolPage')], kb: 129, note: 'brute force vs. IVF vs. HNSW vector search' },
   { route: '/tools/latch-crabbing', roots: [T('LatchCrabbingToolPage')], kb: 220, note: 'latch crabbing: naive vs. lock coupling vs. optimistic coupling on a scripted B+Tree workload' },
-  { route: '/docs', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 209, note: 'the docs shell and every prose page (one shared chunk)' },
+  { route: '/docs', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 210, note: 'the docs shell and every prose page (one shared chunk)' },
   { route: '/docs/concepts/btree', roots: ['src/ui/DocsLayout.tsx', 'src/pages/DocsContent/concepts/btree.mdx'], kb: 238, note: 'a concept page with a live B+Tree widget' },
-  { route: '/docs/essays/index-write-tax', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 209, note: 'an essay: prose, with links into the B+Tree sandbox (plan.md §25.4 H2)' },
-  { route: '/docs/essays/repeatable-read', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 209, note: 'an essay: prose, with links into the isolation matrix and the schedule tool (plan.md §25.4 H2)' },
-  { route: '/docs/essays/scan-resistance', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 209, note: 'an essay: prose, with links into the buffer-pool sandbox under LRU and LRU-2 (plan.md §25.4 H2)' },
+  { route: '/docs/essays/index-write-tax', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 210, note: 'an essay: prose, with links into the B+Tree sandbox (plan.md §25.4 H2)' },
+  { route: '/docs/essays/repeatable-read', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 210, note: 'an essay: prose, with links into the isolation matrix and the schedule tool (plan.md §25.4 H2)' },
+  { route: '/docs/essays/scan-resistance', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 210, note: 'an essay: prose, with links into the buffer-pool sandbox under LRU and LRU-2 (plan.md §25.4 H2)' },
   { route: '/docs/concepts/buffer-pool', roots: ['src/ui/DocsLayout.tsx', 'src/pages/DocsContent/concepts/buffer-pool.mdx'], kb: 217, note: 'a concept page with a live buffer-pool widget' },
   { route: '/* (404)', roots: [P('NotFoundPage')], kb: 115, note: 'the not-found page' },
 ];
