@@ -45,7 +45,13 @@ function selectItemNode(item: SelectItem, id: string): ASTNode {
       children: [exprNode(item.expr, `${id}.e`)],
     };
   }
-  return { id, kind: 'Aggregate', label: selectItemKey(item), span: item.span };
+  return {
+    id,
+    kind: 'Aggregate',
+    label: selectItemKey(item),
+    ...(item.alias === undefined ? {} : { detail: aggregateKeyOf(item.fn, item.arg) }),
+    span: item.span,
+  };
 }
 
 function selectListNode(select: SelectList, distinct = false): ASTNode {

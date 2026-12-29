@@ -90,7 +90,8 @@ export const GRAMMAR: GrammarRule[] = [
     ],
   },
   // One key of an ORDER BY; each later one only orders the rows that tie on those before it (plan.md §30 E1). An
-  // aggregate call sorts the groups (§26 Feature 1, slice a); the engine then checks the query groups.
+  // aggregate call sorts the groups (§26 Feature 1, slice a); the engine then checks the query groups. A plain name may be
+  // one the SELECT list gives with AS (§30 E2).
   { name: 'orderKey', parts: [choice([rule('qualifiedColumn')], [rule('aggregateCall')]), opt(choice([lit('ASC')], [lit('DESC')]))] },
   // SELECTs joined left to right (plan.md §27.5 S3). ORDER BY and LIMIT belong to the whole result, and ORDER BY names
   // some of its columns — the first SELECT's. INTERSECT never shares a query with UNION or EXCEPT.
@@ -221,7 +222,7 @@ export const GRAMMAR: GrammarRule[] = [
   },
   {
     name: 'selectItem',
-    parts: [choice([rule('aggregateCall')], [rule('expr'), opt(lit('AS'), rule('identifier'))])],
+    parts: [choice([rule('aggregateCall')], [rule('expr')]), opt(lit('AS'), rule('identifier'))],
   },
   // DISTINCT inside the call since plan.md §27.5 S5: each distinct non-NULL value of the column once.
   {

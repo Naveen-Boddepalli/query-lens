@@ -96,9 +96,7 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
     }
     if (token.type === 'eof') return 'A SELECT here always reads a table: `SELECT … FROM t`.';
     if (token.type === 'identifier') {
-      return before.type === 'rparen'
-        ? 'Remove the name: an aggregate is named by its own text, like `COUNT(*)`.'
-        : `To name a column, write \`AS ${token.value}\`.`;
+      return `To name a column, write \`AS ${token.value}\`.`;
     }
   }
   if (expected === 'VALUES' && isWord(token, 'SELECT')) return 'INSERT takes one row of literal values, not a query.';

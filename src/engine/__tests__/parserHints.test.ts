@@ -22,7 +22,7 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   // The SELECT list
   ['SELECT TOP 5 * FROM orders', '`LIMIT 5`', 'SELECT * FROM orders LIMIT 5'],
   ['SELECT qty amount FROM orders', '`AS amount`', 'SELECT qty AS amount FROM orders'],
-  ['SELECT COUNT(*) n FROM orders', 'Remove the name', 'SELECT COUNT(*) FROM orders'],
+  ['SELECT COUNT(*) n FROM orders', '`AS n`', 'SELECT COUNT(*) AS n FROM orders'],
   ['SELECT *, qty FROM orders', 'stands alone', 'SELECT id, qty FROM orders'],
   ['SELECT orders.* FROM orders', 'Write `*`', 'SELECT * FROM orders'],
   ['SELECT id, FROM orders', 'Remove the comma', 'SELECT id FROM orders'],

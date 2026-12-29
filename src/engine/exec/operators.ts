@@ -854,7 +854,7 @@ function sort(plan: Extract<Plan, { op: 'Sort' }>, child: Operator, ctx: ExecCon
           materialised.push(row);
         }
         child.close();
-        rows = externalMergeSort(materialised, (r) => keys.map((k) => r[k.column] ?? null), keys.map((k) => k.direction), {
+        rows = externalMergeSort(materialised, (r) => keys.map((k) => (k.expr ? evaluateValue(k.expr, r) : (r[k.column] ?? null))), keys.map((k) => k.direction), {
           pool: ctx.pool,
           emit: ctx.emit,
           base: ctx.sortBase ?? pageCountFor(ctx.heap, ctx.trees),

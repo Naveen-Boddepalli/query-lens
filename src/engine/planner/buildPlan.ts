@@ -13,9 +13,9 @@
  * legible when the two are shown side by side.
  */
 
-import type { AggregateArg, AggregateFn, ApplyClause, DeleteStatement, Expr, JoinClause, OrderKey, SelectStatement, SemiJoinClause, UpdateStatement } from '../parser/index.ts';
+import type { AggregateArg, AggregateFn, ApplyClause, DeleteStatement, Expr, JoinClause, OrderKey, SelectItem, SelectStatement, SemiJoinClause, UpdateStatement } from '../parser/index.ts';
 import { exprToSql } from '../parser/print.ts';
-import { aggregateKeyOf, columnKey, selectItemKey, sortKeysOf, sortSpecOf, walkExpr } from '../parser/index.ts';
+import { aggregateKeyOf, columnKey, outputSortSpecOf, selectItemKey, sortKeysOf, sortSpecOf, walkExpr } from '../parser/index.ts';
 import type { AggregateSpec, Plan, ProjectList } from './plan.ts';
 import type { JoinAlgorithm, SubqueryStrategy, Table } from '../types.ts';
 import { indexNameOf, joinIndexFor } from '../index/spec.ts';
@@ -302,21 +302,25 @@ export function withSubqueryJoins(plan: Plan, ast: SelectStatement, strategy: Su
  */
 export function projectListFor({ select, applies = [] }: Pick<SelectStatement, 'select' | 'applies'>): ProjectList {
   if (select.kind === 'star') return applies.length > 0 ? { kind: 'star', drop: applies.map((a) => a.key) } : { kind: 'star' };
-  if (!select.items.some((item) => item.kind === 'expression')) {
+  if (!select.items.some((item) => item.kind === 'expression' || (item.kind === 'aggregate' && item.alias !== undefined))) {
     return { kind: 'columns', names: select.items.map(selectItemKey) };
   }
   return {
     kind: 'expressions',
     items: select.items.map((item) => {
-      const expr: Expr =
-        item.kind === 'expression'
-          ? item.expr
-          : { kind: 'column', name: item.kind === 'column' ? item.name : selectItemKey(item), ...(item.kind === 'column' && item.table ? { table: item.table } : {}), span: item.span };
+      // An aggregate reads the value its operator stored under the call's own text, whatever the list names it.
+      const expr: Expr = item.kind === 'expression' ? item.expr : item.kind === 'column' ? columnExpr(item) : aggregateExpr(item);
       const key = selectItemKey(item);
-      return { key, expr, sql: item.kind === 'expression' && item.alias ? `${exprToSql(item.expr)} AS ${item.alias}` : key };
+      return { key, expr, sql: item.kind !== 'column' && item.alias ? `${exprToSql(expr)} AS ${item.alias}` : key };
     }),
   };
 }
+
+const columnExpr = ({ name, table, span }: Extract<SelectItem, { kind: 'column' }>): Expr => ({ kind: 'column', name, ...(table ? { table } : {}), span });
+const aggregateExpr = ({ fn, arg, span }: Extract<SelectItem, { kind: 'aggregate' }>): Expr => ({ kind: 'aggregate', fn, arg, span });
+
+/** Whether a list of expressions only renames what the rows already hold: nothing in it is computed. */
+export const onlyRenames = (items: readonly { expr: Expr }[]): boolean => items.every(({ expr }) => expr.kind === 'column' || expr.kind === 'aggregate');
 
 /**
  * The `DISTINCT` node above the projection (plan.md §25.4 B2): a `HashDistinct` by
@@ -330,7 +334,7 @@ export function distinctNodeFor(ast: SelectStatement, child: Plan, strategy: 'ha
   if (strategy !== 'sort') return { op: 'HashDistinct', child };
   return {
     op: 'SortDistinct',
-    ...(ast.orderBy ? { sortKey: sortSpecOf(ast.orderBy) } : {}),
+    ...(ast.orderBy ? { sortKey: outputSortSpecOf(ast.orderBy, ast.select) } : {}),
     child,
   };
 }
@@ -365,7 +369,7 @@ export function buildPlan(
   // ORDER BY runs after grouping (plan.md §26 Feature 1, slice a): above an aggregate it sorts the groups, by a
   // grouped column or an aggregate's key, which is what the aggregate's output rows are keyed by.
   const sorted: Plan = ast.orderBy
-    ? { op: 'Sort', ...sortSpecOf(ast.orderBy), child: having }
+    ? { op: 'Sort', ...sortSpecOf(ast.orderBy, ast.select), child: having }
     : having;
 
   const columns = projectListFor(ast);

@@ -194,7 +194,7 @@ export interface OrderSpec {
 
 /** An aggregate query's ORDER BY (plan.md §26 Feature 1, slice a): a grouped column, or an aggregate, selected or not. */
 export interface GroupOrderSpec {
-  by: { k: 'col'; ref: Ref } | { k: 'agg'; agg: AggItem };
+  by: { k: 'col'; ref: Ref } | { k: 'agg'; agg: AggItem } | { k: 'name'; name: string };
   dir: 'asc' | 'desc';
   then?: GroupOrderSpec;
 }
@@ -212,7 +212,7 @@ export type Query =
       distinct?: boolean;
       table: string;
       proj: Ref[] | '*';
-      /** Computed columns appended after `proj`, each named by its alias (`AS x0`). */
+      /** Computed columns appended after `proj`, each named by its alias — `x0`, or a stored column's name. */
       computed?: { e: Arith; alias: string }[];
       where: Pred[];
       order?: OrderSpec;
@@ -230,6 +230,8 @@ export type Query =
       /** Which group columns appear in the SELECT list (all of them, or a subset). */
       shownGroup: Ref[];
       aggs: AggItem[];
+      /** `COUNT(*) AS n` (plan.md §30 E2): the name of each aggregate in `aggs`, by position; `undefined` for none. */
+      aggNames?: (string | undefined)[];
       where: Pred[];
       /** `HAVING`, a predicate over the groups (plan.md §25.4 B2). Absent when there is none. */
       having?: Pred;
@@ -458,7 +460,7 @@ export function orderKeysOf(q: ReadQuery): OrderKeyText[] {
     case 'derived':
       return keysOf(q.order, (o) => renderRef(o.ref));
     case 'aggregate':
-      return keysOf(q.order, (o) => (o.by.k === 'col' ? renderRef(o.by.ref) : renderAgg(o.by.agg)));
+      return keysOf(q.order, (o) => (o.by.k === 'col' ? renderRef(o.by.ref) : o.by.k === 'agg' ? renderAgg(o.by.agg) : o.by.name));
     case 'compound':
       return keysOf(q.order, (o) => o.column);
     case 'correlated':
@@ -469,7 +471,9 @@ export function orderKeysOf(q: ReadQuery): OrderKeyText[] {
 /** Each visible sort key of a row, by its position in the output. A key that is not selected cannot be read back. */
 export function orderPositions(q: ReadQuery, tables: readonly TableSpec[]): number[] {
   const out = outputKeys(q, tables);
-  return orderKeysOf(q).map((k) => out.indexOf(k.key)).filter((at) => at >= 0);
+  // An aggregate the list names is still that aggregate when ORDER BY writes it out.
+  const written = q.kind === 'aggregate' ? outputKeys({ ...q, aggNames: undefined }, tables) : out;
+  return orderKeysOf(q).map((k) => (out.includes(k.key) ? out : written).indexOf(k.key)).filter((at) => at >= 0);
 }
 
 /** ` ORDER BY key DIR, …` — with NULL placement spelled out for SQLite, whose default is the opposite of QueryLens's. */
@@ -492,7 +496,7 @@ export function outputKeys(q: ReadQuery, tables: readonly TableSpec[]): string[]
         ...computed,
       ];
     case 'aggregate':
-      return [...q.shownGroup.map(renderRef), ...q.aggs.map(renderAgg)];
+      return [...q.shownGroup.map(renderRef), ...q.aggs.map((a, i) => q.aggNames?.[i] ?? renderAgg(a))];
     case 'join':
       return [...q.proj.map(renderRef), ...computed];
     // A compound's columns are named by its first SELECT (plan.md §27.5 S3), in both engines.
@@ -543,7 +547,7 @@ export function renderQuery(q: Query, dialect: Dialect = 'querylens'): string {
       return `SELECT ${q.distinct ? 'DISTINCT ' : ''}${list} FROM ${q.table}${renderWhere(q.where)}${order}${page(q.limit, q.offset)}`;
     }
     case 'aggregate': {
-      const items = [...q.shownGroup.map(renderRef), ...q.aggs.map(renderAgg)].join(', ');
+      const items = [...q.shownGroup.map(renderRef), ...q.aggs.map((a, i) => (q.aggNames?.[i] ? `${renderAgg(a)} AS ${q.aggNames[i]}` : renderAgg(a)))].join(', ');
       const group = q.group.length > 0 ? ` GROUP BY ${q.group.map(renderRef).join(', ')}` : '';
       const having = q.having ? ` HAVING ${renderPred(q.having)}` : '';
       const order = renderOrder(q, dialect);

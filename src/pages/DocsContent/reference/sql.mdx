@@ -32,7 +32,8 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
 - **Column list**: `*` on its own; or a comma-separated list of columns, [computed columns](#expressions),
   and aggregate calls (below). `*` cannot be listed alongside anything else (`SELECT *, age * 2` is not
   accepted). A plain column and an aggregate can only sit together when every plain column is also named
-  in `GROUP BY`, and a computed column cannot be combined with `GROUP BY` or an aggregate yet.
+  in `GROUP BY`, and a computed column cannot be combined with `GROUP BY` or an aggregate yet. `AS` names any item, an
+  aggregate included: `COUNT(*) AS n`. Without it an aggregate is named by its own text, `COUNT(*)`.
 - **`FROM`**: exactly one table, plus zero or more `JOIN`s, chained left-deep (plan.md §25.4 C3 slice b):
   `FROM a JOIN b ON … JOIN c ON …` joins `c` to whatever `a ⋈ b` already produced, not to `a` and `b`
   independently.
@@ -87,6 +88,9 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   like every other column there; descending puts a `LEFT JOIN`'s NULL padding first. In a query that groups it sorts the *groups*, so
   each key is a grouped column or an aggregate — selected or not: `SELECT account FROM transactions GROUP BY
   account ORDER BY SUM(amount) DESC LIMIT 5` is the five biggest accounts. The Sort runs after `HAVING`.
+  A key may also be a name the SELECT list gives, `SELECT price * qty AS total … ORDER BY total`. That name wins over a
+  stored column of the same name, as in PostgreSQL and SQLite; qualify it (`t.total`) to mean the stored one. `WHERE`
+  and `HAVING` run before the list names anything, so they cannot use it.
 - **`LIMIT`**: a non-negative integer, always the outermost clause, optionally followed by
   **`OFFSET m`** to skip the first `m` rows of the (ordered) result: `LIMIT 10 OFFSET 20` is page three.
   An `OFFSET` needs its `LIMIT`. It is *not* free — the skipped rows are still produced by everything

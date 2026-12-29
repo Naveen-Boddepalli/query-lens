@@ -27,7 +27,7 @@
 import { passes } from './exec/evaluate.ts';
 import { parse } from './parser/index.ts';
 import type { AggregateFn, Expr, SelectStatement } from './parser/index.ts';
-import { aggregateKeyOf, columnKey } from './parser/index.ts';
+import { columnKey, selectItemKey } from './parser/index.ts';
 import { buildHeap } from './storage/index.ts';
 import type { Database, Row, SqlValue } from './types.ts';
 import { compareValues } from './value.ts';
@@ -127,7 +127,7 @@ function shapeOf(sql: string, db: Database): Shape | string {
       if (item.arg.kind === 'column' && item.arg.distinct) return 'COUNT(DISTINCT …) cannot be merged from partial counts: each worker would count its own distinct values.';
       const column = item.arg.kind === 'column' ? item.arg.name : null;
       if (column !== null && !table.columns.includes(column)) return `There is no column ${column} in ${table.name}.`;
-      outputs.push({ kind: 'aggregate', key: aggregateKeyOf(item.fn, item.arg), fn: item.fn, column });
+      outputs.push({ kind: 'aggregate', key: selectItemKey(item), fn: item.fn, column });
     } else if (item.kind === 'column' && groupBy.includes(item.name)) {
       outputs.push({ kind: 'group', key: columnKey(item), column: item.name });
     } else {

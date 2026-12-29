@@ -68,6 +68,7 @@ describe('grammar data — every rule is demonstrated by a query the real parser
     ['primary — an aggregateCall (inside HAVING)', 'SELECT age FROM users GROUP BY age HAVING SUM(id) > 10 AND COUNT(*) < 5'],
     ['select — ORDER BY with ASC/DESC', 'SELECT * FROM users ORDER BY age DESC'],
     ['orderKey — several, columns and aggregates, each with its own direction', 'SELECT age, COUNT(*) FROM users GROUP BY age ORDER BY COUNT(*) DESC, age ASC, MAX(id)'],
+    ['selectItem — a named aggregate, and ORDER BY that name', 'SELECT age AS years, COUNT(*) AS n FROM users GROUP BY age ORDER BY n DESC, years'],
     ['resultKey — several over a compound', 'SELECT id, age FROM users UNION SELECT id, userId FROM logins ORDER BY age DESC, id'],
     ['select — DISTINCT', 'SELECT DISTINCT age, name FROM users ORDER BY age'],
     ['select — LIMIT with OFFSET', 'SELECT * FROM users ORDER BY id LIMIT 5 OFFSET 10'],

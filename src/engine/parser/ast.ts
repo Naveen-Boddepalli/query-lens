@@ -180,8 +180,9 @@ export type SelectItem =
   /**
    * A computed column (plan.md §25.4 B1b): `price * qty`, `age > 30`, or a
    * plain column given an `AS` alias. Its result column is named by `alias`,
-   * or by the expression's own canonical SQL text. Not combinable with
-   * `GROUP BY` or an aggregate yet.
+   * or by the expression's own canonical SQL text. With `GROUP BY` or an
+   * aggregate, only a grouped column may be renamed; computing there is not
+   * supported yet.
    */
   | { kind: 'expression'; expr: Expr; alias?: string; span: Span }
   | {
@@ -189,6 +190,8 @@ export type SelectItem =
       fn: AggregateFn;
       /** `*` only appears on `COUNT` — every other function needs a real column. */
       arg: AggregateArg;
+      /** `COUNT(*) AS n` (plan.md §30 E2): the result column's name, instead of the call's own text. */
+      alias?: string;
       span: Span;
     };
 
@@ -197,11 +200,11 @@ export function columnKey(ref: { name: string; table?: string }): string {
   return ref.table ? `${ref.table}.${ref.name}` : ref.name;
 }
 
-/** Canonical display key for a SELECT item — its own name, or e.g. `COUNT(*)`, `SUM(age)`. */
+/** A SELECT item's name in the result — its alias, its own name, or e.g. `COUNT(*)`, `SUM(age)`. */
 export function selectItemKey(item: SelectItem): string {
   if (item.kind === 'column') return columnKey(item);
   if (item.kind === 'expression') return item.alias ?? exprToSql(item.expr);
-  return aggregateKeyOf(item.fn, item.arg);
+  return item.alias ?? aggregateKeyOf(item.fn, item.arg);
 }
 
 export type SelectList =
@@ -399,6 +402,12 @@ export interface OrderKey {
    * computes it per group like any other — selected or not — and `column` is its key.
    */
   aggregate?: Extract<Expr, { kind: 'aggregate' }>;
+  /**
+   * Set when `column` is a name the SELECT list gives with `AS` (plan.md §30 E2), not a stored column: `SELECT a * b AS
+   * total … ORDER BY total`. Such a name wins over a stored column of the same name, as in the standard, PostgreSQL and
+   * SQLite. `sortSpecOf` looks the item up when the plan is built, by which time any subquery in it has been resolved.
+   */
+  output?: true;
   span: Span;
 }
 
@@ -420,13 +429,45 @@ export function sortKeysText(first: SortKey & { thenBy?: readonly SortKey[] }, q
     .join(', then ');
 }
 
-/** What a sort needs of a key: the row key it reads, and which way. */
-export type SortKey = Pick<OrderKey, 'column' | 'direction'>;
+/**
+ * What a sort needs of a key: the row key it reads, and which way. `expr` is set for a computed SELECT item, whose value
+ * is worked out from the row, the Project being above the Sort; `column` is then its text.
+ */
+export type SortKey = Pick<OrderKey, 'column' | 'direction'> & { expr?: Expr };
 
-/** An `ORDER BY` as a plan's `Sort` holds it, without the parser's spans. */
-export function sortSpecOf(orderBy: OrderByClause): SortKey & { thenBy?: SortKey[] } {
-  const bare = ({ column, direction }: SortKey): SortKey => ({ column, direction });
-  return { ...bare(orderBy), ...(orderBy.thenBy ? { thenBy: orderBy.thenBy.map(bare) } : {}) };
+/** The item a SELECT list names `name` with `AS`. */
+export function itemNamed(select: SelectList | undefined, name: string): Exclude<SelectItem, { kind: 'column' }> | undefined {
+  if (select?.kind !== 'columns') return undefined;
+  return select.items.find((item): item is Exclude<SelectItem, { kind: 'column' }> => item.kind !== 'column' && item.alias === name);
+}
+
+/** The key a SELECT item's value is under in the rows below the Project, or `null` when the Project computes it. */
+export function sourceKeyOf(item: SelectItem): string | null {
+  if (item.kind === 'column') return columnKey(item);
+  if (item.kind === 'aggregate') return aggregateKeyOf(item.fn, item.arg);
+  return item.expr.kind === 'column' ? columnKey(item.expr) : null;
+}
+
+/** An `ORDER BY` as a plan's `Sort` holds it: each key as the rows below the Project have it. */
+export function sortSpecOf(orderBy: OrderByClause, select?: SelectList): SortKey & { thenBy?: SortKey[] } {
+  const resolve = ({ column, direction, output }: OrderKey): SortKey => {
+    const item = output ? itemNamed(select, column) : undefined;
+    if (!item) return { column, direction };
+    const source = sourceKeyOf(item);
+    if (source !== null) return { column: source, direction };
+    const { expr } = item as Extract<SelectItem, { kind: 'expression' }>;
+    return { column: exprToSql(expr), direction, expr };
+  };
+  return { ...resolve(orderBy), ...(orderBy.thenBy ? { thenBy: orderBy.thenBy.map(resolve) } : {}) };
+}
+
+/** An `ORDER BY` above the Project, where each row is keyed by the SELECT list's own names: a sort-based DISTINCT's. */
+export function outputSortSpecOf(orderBy: OrderByClause, select: SelectList): SortKey & { thenBy?: SortKey[] } {
+  const resolve = ({ column, direction, output }: OrderKey): SortKey => {
+    const item = !output && select.kind === 'columns' ? select.items.find((i) => sourceKeyOf(i) === column) : undefined;
+    return { column: item ? selectItemKey(item) : column, direction };
+  };
+  return { ...resolve(orderBy), ...(orderBy.thenBy ? { thenBy: orderBy.thenBy.map(resolve) } : {}) };
 }
 
 /**

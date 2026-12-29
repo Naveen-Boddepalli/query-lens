@@ -20,7 +20,7 @@ import type { EngineOptions, Row } from '../src/engine/types.ts';
 import { optionsArb, sessionArb } from './generate.ts';
 import { toDatabase } from './harness.ts';
 import { applyWrite } from './harness.ts';
-import { isWrite, renderQuery, renderRef, walkPred } from './model.ts';
+import { isWrite, orderKeysOf, renderQuery, renderRef, walkPred } from './model.ts';
 import type { ReadQuery, TableSpec } from './model.ts';
 
 const N = 3000;
@@ -97,6 +97,8 @@ describe('the generators reach what the oracle is meant to check', () => {
     orderedCompounds: 0,
     /** Reads whose second ORDER BY key decided something: without it, the rows come back in another order. */
     laterKeys: new Map<string, number>(),
+    /** Reads sorted by a name the SELECT list gives: any, and ones where a stored column has that name too. */
+    namedKeys: new Map<string, number>(),
     /**
      * Aggregate reads with a DISTINCT aggregate in the SELECT list or ORDER BY that returned rows (plan.md §27.5 S5), by
      * strategy and whether they group — and ones whose DISTINCT aggregates read two columns, which one sort cannot order.
@@ -203,6 +205,12 @@ describe('the generators reach what the oracle is meant to check', () => {
       } else {
         stats.reads += 1;
         if (!result.error) countLaterKey(q, tables, options, result.rows);
+        const names = q.kind === 'aggregate' ? (q.aggNames ?? []) : q.kind === 'select' || q.kind === 'join' ? (q.computed ?? []).map((c) => c.alias) : [];
+        const byName = result.rows.length > 1 ? orderKeysOf(q).find((k) => names.includes(k.key)) : undefined;
+        if (byName) {
+          const stored = tables.some((t) => t.columns.some((c) => c.name === byName.key));
+          for (const key of [q.kind, ...(stored ? [`${q.kind}:stored`] : [])]) stats.namedKeys.set(key, (stats.namedKeys.get(key) ?? 0) + 1);
+        }
         if (result.rows.length > 0) stats.readsWithRows += 1;
         const exists = q.kind === 'compound' ? [] : q.where.flatMap((p) => (p.k === 'exists' ? [p] : []));
         if (exists.length > 0) {
@@ -369,6 +377,12 @@ describe('the generators reach what the oracle is meant to check', () => {
     }
   });
 
+  it('sorts by names the SELECT list gives, stored columns’ names among them (plan.md §30 E2)', () => {
+    // Measured with the fixed seed above: 9 selects (4 where a stored column has the name too), 5 joins (3), 19 aggregates (9).
+    const floors = { select: 4, 'select:stored': 1, join: 2, aggregate: 9, 'aggregate:stored': 4 };
+    for (const [key, floor] of Object.entries(floors)) expect(stats.namedKeys.get(key) ?? 0, `sorted by a given name, ${key}`).toBeGreaterThan(floor);
+  });
+
   it('sorts joined rows under every join algorithm, LEFT joins included (plan.md §26 F1b)', () => {
     // Measured 11–20 per algorithm with the fixed seed above (each is requested by a fifth of sessions, and joins are
     // one read in four since grouped joins arrived, F1c).
@@ -425,8 +439,9 @@ describe('the generators reach what the oracle is meant to check', () => {
   });
 
   it('runs scalar subqueries to rows — aggregates and sorted columns, empty ones, and in HAVING (plan.md §27.5 S6)', () => {
-    // Measured with the fixed seed above: 53 aggregates, 23 sorted columns, 11 empty, 14 in HAVING.
-    const floors = { agg: 25, top: 10, empty: 5, having: 6 };
+    // Measured with the fixed seed above: 53 aggregates, 23 sorted columns, 14 in HAVING; 5 empty since the generators
+    // draw names for the SELECT list too (§30 E2), which moved the sample.
+    const floors = { agg: 25, top: 10, empty: 2, having: 6 };
     for (const [key, floor] of Object.entries(floors)) expect(stats.scalars.get(key) ?? 0, `scalar subqueries, ${key}`).toBeGreaterThan(floor);
   });
 

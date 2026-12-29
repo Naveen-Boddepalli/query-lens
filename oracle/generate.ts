@@ -625,6 +625,33 @@ function withOrderKeys(proj: readonly Ref[], order: OrderSpec | undefined): Ref[
   return out;
 }
 
+/** `n` numbers that choose names for a SELECT list's items: `namesFrom`. */
+const nameSeedArb = fc.array(fc.nat({ max: 11 }), { minLength: 4, maxLength: 4 });
+
+/**
+ * A name for each of `count` items: half the time a stored column's, where the list does not show that column already
+ * — the case where ORDER BY has two things the name could mean (plan.md §30 E2) — and `x0`, `x1`, … otherwise.
+ */
+function namesFrom(seed: readonly number[], count: number, refs: readonly Ref[], shown: readonly Ref[]): string[] {
+  const taken = new Set(shown.map((r) => r.name));
+  return Array.from({ length: count }, (_, i) => {
+    const pick = seed[i % seed.length];
+    const stored = refs[pick % refs.length].name;
+    const name = pick % 2 === 0 && !taken.has(stored) ? stored : `x${i}`;
+    taken.add(name);
+    return name;
+  });
+}
+
+/** Computed columns named by `namesFrom`, and the ORDER BY, whose first key is one of those names when `byName`. */
+function named(computed: readonly { e: Arith }[], order: OrderSpec | undefined, byName: boolean, seed: readonly number[], refs: readonly Ref[], shown: Ref[] | '*'): { computed?: { e: Arith; alias: string }[]; order?: OrderSpec } {
+  const names = namesFrom(seed, computed.length, refs, shown === '*' ? refs : shown);
+  return {
+    ...(computed.length > 0 ? { computed: computed.map(({ e }, i) => ({ e, alias: names[i] })) } : {}),
+    ...(order ? { order: byName && names.length > 0 ? { ...order, ref: { ...order.ref, name: names[0], table: undefined } } : order } : {}),
+  };
+}
+
 const dirArb = fc.constantFrom<'asc' | 'desc'>('asc', 'desc');
 
 /**
@@ -653,19 +680,20 @@ export function selectArb(t: TableSpec, pool: Pool, subs: readonly SubSource[] =
       // most DISTINCT queries project only the columns that do repeat.
       dupProj: uniqueRefs(refs.filter((r) => r.name !== 'id' && r.name !== 'k'), 1, 2),
       page: pageArb,
+      byName: fc.boolean(),
+      names: nameSeedArb,
     })
-    .map(({ proj: anyProj, dupProj, where, order, computed, distinct, page }): Query => {
-      const proj = distinct && dupProj.length > 0 && order === undefined ? dupProj : anyProj;
+    .map(({ proj: anyProj, dupProj, where, order, computed, distinct, page, byName, names }): Query => {
+      const proj = fixedProj(distinct && dupProj.length > 0 && order === undefined ? dupProj : anyProj, refs, computed.length, order, distinct);
       return {
       kind: 'select',
       table: t.name,
       // `*` cannot share a SELECT list with anything else in QueryLens (SQLite allows `*, x`; a documented
       // limit, plan.md §25.4 B1b) — so computed columns ride on an explicit list of every column instead.
-      proj: fixedProj(proj, refs, computed.length, order, distinct),
+      proj,
       ...(distinct ? { distinct } : {}),
-      ...(computed.length > 0 ? { computed } : {}),
       where,
-      ...(order ? { order } : {}),
+      ...named(computed, order, byName, names, refs, proj),
       ...page,
       };
     });
@@ -757,9 +785,12 @@ function aggregateOver(
       distinct: fc.integer({ min: 0, max: 5 }).map((x) => x === 0),
       where: fc.tuple(whereArb(refs, pool, 2, subs), exists).map(([w, e]) => [...w, ...e]),
       page: pageArb,
+      named: fc.boolean(),
+      byName: fc.boolean(),
+      names: nameSeedArb,
     })
     .chain((base) => fc.tuple(havingArb(base.group), orderArb(base.group)).map(([having, order]) => ({ ...base, having, order })))
-    .map(({ group, aggs, showAll, distinct, where, having, order, page }): Query => {
+    .map(({ group, aggs, showAll, distinct, where, having, order, page, named: hasNames, byName, names }): Query => {
       // A query with no aggregate and no GROUP BY is a plain SELECT — force at least one aggregate then.
       let items = group.length === 0 && aggs.length === 0 ? ([{ fn: 'COUNT', arg: '*' }] as AggItem[]) : aggs;
       let shownGroup = showAll ? group : group.slice(0, 1);
@@ -769,6 +800,8 @@ function aggregateOver(
         if (by.k === 'col' && !shownGroup.some((r) => renderRef(r) === renderRef(by.ref))) shownGroup = [...shownGroup, by.ref];
         if (by.k === 'agg' && !items.some((a) => aggKey(a) === aggKey(by.agg))) items = [...items, by.agg];
       }
+      const aggNames = hasNames && items.length > 0 ? namesFrom(names, items.length, refs, shownGroup) : undefined;
+      const sort: GroupOrderSpec | undefined = order && aggNames && byName ? { ...order, by: { k: 'name', name: aggNames[0] } } : order;
       return {
         kind: 'aggregate',
         ...(distinct ? { distinct } : {}),
@@ -779,7 +812,8 @@ function aggregateOver(
         aggs: items,
         where,
         ...(having ? { having } : {}),
-        ...(order ? { order } : {}),
+        ...(aggNames ? { aggNames } : {}),
+        ...(sort ? { order: sort } : {}),
         ...page,
       };
     });
@@ -861,17 +895,19 @@ export function joinArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool, su
         // a LEFT JOIN's NULL padding included, which is where NULL placement shows.
         order: orderOver(all),
         page: pageArb,
+        byName: fc.boolean(),
+        names: nameSeedArb,
       })
-      .map(({ proj, computed, distinct, where, order, page }): Query => ({
+      .map(({ proj, computed, distinct, where, order, page, byName, names }): Query => ({
         kind: 'join',
         ...(distinct ? { distinct } : {}),
         left: t.name,
         joins,
         // SELECT DISTINCT may only sort by a column it selects (PostgreSQL's rule, which QueryLens enforces).
         proj: distinct ? withOrderKeys(proj, order) : proj,
-        ...(computed.length > 0 ? { computed } : {}),
         where,
-        ...(order ? { order } : {}),
+        // A joined query's own columns are all qualified, so a bare name can only be the list's.
+        ...named(computed, order, byName, names, all, []),
         ...page,
       }));
   });

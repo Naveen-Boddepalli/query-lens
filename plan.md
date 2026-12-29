@@ -3652,7 +3652,7 @@ agree with SQLite.
 | ID | Item | Shape |
 |---|---|---|
 | **E1** | **`ORDER BY` several keys** — **built, 2026-12-30** | `orderBy.thenBy` in the AST and on the plan's `Sort`, so a one-key query's trace is unchanged to the letter. `externalMergeSort` already compared tuples; it now takes a direction per position. Oracle: every generated `ORDER BY` has a second key half the time, and each visible key's sequence is compared, ties or not. |
-| **E2** | **Names for aggregates** | `COUNT(*) AS n`, and `ORDER BY` a name the SELECT list gives. |
+| **E2** | **Names for aggregates** — **built, 2026-12-30** | `COUNT(*) AS n`, a renamed grouped column, and `ORDER BY` a name the SELECT list gives. The Sort stays below the Project: a key keeps the name (`output`) until the plan is built, when `sortSpecOf` turns it into what the rows there hold, or into the expression to work out. **It found a wrong answer:** `SELECT n AS id … ORDER BY id` sorted by the stored `id`. The oracle had only made up new names (`x0`), so no generated query could tell; its names now collide with stored columns half the time. |
 | **E3** | **`INSERT` several rows** | `VALUES (…), (…)`, all of them or none. |
 
 ---

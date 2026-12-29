@@ -5,10 +5,11 @@
  *   explain       := EXPLAIN [ANALYZE] select
  *   analyze       := ANALYZE identifier [WITH number BUCKETS] [';'] EOF
  *   query         := select | compound
- *   select        := selectCore [ORDER BY identifier [ASC|DESC]] [LIMIT number [OFFSET number]] [';'] EOF
+ *   select        := selectCore [ORDER BY orderKey (',' orderKey)*] [LIMIT number [OFFSET number]] [';'] EOF
+ *   orderKey      := (qualifiedColumn | aggregateCall) [ASC|DESC]   -- a name the SELECT list gives with AS comes first
  *   selectCore    := SELECT [DISTINCT] selectList FROM identifier [join]* [WHERE expr]
  *                     [GROUP BY identifier (',' identifier)*] [HAVING expr]
- *   compound      := selectCore setOp+ [ORDER BY qualifiedColumn [ASC|DESC]]
+ *   compound      := selectCore setOp+ [ORDER BY qualifiedColumn [ASC|DESC] (',' …)*]
  *                     [LIMIT number [OFFSET number]] [';'] EOF
  *   setOp         := (UNION [ALL] | INTERSECT | EXCEPT) selectCore
  *   join          := [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN identifier ON qualifiedColumn '=' qualifiedColumn
@@ -22,7 +23,7 @@
  *   value         := an expr built from literals only — number | string | NULL | TRUE | FALSE,
  *                    negated or combined with arithmetic, folded to one value at parse time
  *   selectList    := '*' | selectItem (',' selectItem)*
- *   selectItem    := aggregateCall | expr [AS identifier]
+ *   selectItem    := (aggregateCall | expr) [AS identifier]
  *   aggregateCall := ('COUNT'|'SUM'|'AVG'|'MIN'|'MAX') '(' ('*' | qualifiedColumn) ')'
  *   expr          := orExpr
  *   orExpr        := andExpr (OR andExpr)*
@@ -45,9 +46,8 @@
  *   existsSubquery := SELECT ('*' | value | qualifiedColumn) FROM identifier [WHERE expr]
  *   qualifiedColumn := identifier ['.' identifier]
  *
- * `GROUP BY` and `ORDER BY` are mutually exclusive — the parser rejects a
- * query with both, so despite both appearing under `select` above, no query
- * this grammar accepts ever has both clauses at once (see `checkGroupingValidity`).
+ * With `GROUP BY`, each `ORDER BY` key is a grouped column or an aggregate (`parseOrderKey`): it is the groups that are
+ * sorted (plan.md §26 Feature 1).
  *
  * `[join]` is a bare or `INNER JOIN` (an implicit inner join), or `LEFT [OUTER] JOIN` (plan.md §25.4 C3) —
  * `RIGHT`/`FULL`/`CROSS` stay out of scope. Zero or more may chain (plan.md §25.4 C3 slice b), left-deep: each
@@ -115,7 +115,7 @@ import type {
   UpdateAssignment,
   UpdateStatement,
 } from './ast.ts';
-import { aggregateKeyOf, baseTableOf, columnKey, mapChildren, outerReferencesOf, selectItemKey, walkExpr } from './ast.ts';
+import { aggregateKeyOf, baseTableOf, columnKey, itemNamed, mapChildren, outerReferencesOf, selectItemKey, sourceKeyOf, walkExpr } from './ast.ts';
 import { exprToSql, sqlString } from './print.ts';
 import { arithmetic, negate } from '../value.ts';
 import { syntaxHint } from './hints.ts';
@@ -257,14 +257,8 @@ function parseSelectItem(c: Cursor): SelectItem {
   }
 
   const expr = parseExpr(c, true);
-  let alias: string | undefined;
-  let end = expr.span.to;
-  if (isKeyword(c.peek(), 'AS')) {
-    c.next();
-    const name = c.expectIdentifier('a name for the column after AS');
-    alias = name.value;
-    end = name.to;
-  }
+  const name = parseItemName(c);
+  const alias = name?.value;
 
   if (expr.kind === 'column' && alias === undefined) {
     return {
@@ -274,7 +268,14 @@ function parseSelectItem(c: Cursor): SelectItem {
       span: expr.span,
     };
   }
-  return { kind: 'expression', expr, ...(alias === undefined ? {} : { alias }), span: { from: expr.span.from, to: end } };
+  return { kind: 'expression', expr, ...(alias === undefined ? {} : { alias }), span: { from: expr.span.from, to: name?.to ?? expr.span.to } };
+}
+
+/** `AS name` after a SELECT item, if present. */
+function parseItemName(c: Cursor): Token | undefined {
+  if (!isKeyword(c.peek(), 'AS')) return undefined;
+  c.next();
+  return c.expectIdentifier('a name for the column after AS');
 }
 
 /** The argument and closing parenthesis of an aggregate call, after `FN(` has been consumed. */
@@ -333,15 +334,14 @@ function parseAggregateCall(c: Cursor, token: Token, upper: string): SelectItem 
       `Compute \`${upper}(...)\` on its own; do the arithmetic on plain columns.`,
     );
   }
-  if (isKeyword(after, 'AS')) {
-    throw new ParseError(
-      '`AS` is not supported on an aggregate yet.',
-      after,
-      'An aggregate is named by its own text, like `COUNT(*)`. `AS` works on plain columns and computed ones.',
-    );
-  }
-
-  return { kind: 'aggregate', fn: upper as AggregateFn, arg, span: { from: token.from, to: close.to } };
+  const name = parseItemName(c);
+  return {
+    kind: 'aggregate',
+    fn: upper as AggregateFn,
+    arg,
+    ...(name ? { alias: name.value } : {}),
+    span: { from: token.from, to: name?.to ?? close.to },
+  };
 }
 
 function parseSelectList(c: Cursor): SelectList {
@@ -415,7 +415,8 @@ function checkGroupingValidity(select: SelectList, groupBy: GroupByClause | unde
   const hasAggregate = select.items.some((item) => item.kind === 'aggregate');
   if (!hasAggregate && !groupBy) return;
 
-  const computed = select.items.find((item) => item.kind === 'expression');
+  // A grouped column may be renamed; that computes nothing.
+  const computed = select.items.find((item) => item.kind === 'expression' && item.expr.kind !== 'column');
   if (computed) {
     throw new ParseError(
       `\`${selectItemKey(computed)}\` is a computed column, which cannot be combined with GROUP BY or an aggregate yet.`,
@@ -425,10 +426,10 @@ function checkGroupingValidity(select: SelectList, groupBy: GroupByClause | unde
   }
 
   const groupNames = new Set(groupBy?.columns.map(columnKey) ?? []);
-  const ungrouped = select.items.find((item) => item.kind === 'column' && !groupNames.has(columnKey(item)));
+  const ungrouped = select.items.find((item) => item.kind !== 'aggregate' && !groupNames.has(sourceKeyOf(item)!));
   if (ungrouped) {
     throw new ParseError(
-      `\`${columnKey(ungrouped as Extract<SelectItem, { kind: 'column' }>)}\` is not aggregated${
+      `\`${sourceKeyOf(ungrouped)!}\` is not aggregated${
         groupBy ? ' and is not in the GROUP BY list' : ''
       }.`,
       ungrouped.span,
@@ -484,6 +485,14 @@ function checkHavingValidity(
   const groupNames = new Set(groupBy?.columns.map(columnKey) ?? []);
   const ungrouped = columns.find((col) => !groupNames.has(columnKey(col)));
   if (ungrouped) {
+    const named = ungrouped.table === undefined ? itemNamed(select, ungrouped.name) : undefined;
+    if (named) {
+      throw new ParseError(
+        `HAVING cannot read \`${ungrouped.name}\`, a name the SELECT list gives.`,
+        ungrouped.span,
+        `HAVING runs before the SELECT list names anything. Write \`${sourceKeyOf(named) ?? ungrouped.name}\` again there.`,
+      );
+    }
     throw new ParseError(
       `\`${columnKey(ungrouped)}\` is not aggregated and is not in the GROUP BY list.`,
       ungrouped.span,
@@ -524,8 +533,13 @@ function parseOrderKey(
   having: Expr | undefined,
   joins: JoinClause[],
   from: TableRef,
-): { column: string; table?: string; aggregate?: Extract<Expr, { kind: 'aggregate' }>; span: Span } {
+): Omit<OrderKey, 'direction'> {
   const token = c.peek();
+  // A name the SELECT list gives with AS comes first, before a stored column of that name (plan.md §30 E2).
+  if (token.type === 'identifier' && !['dot', 'lparen'].includes(c.peekAt(1).type) && itemNamed(select, token.value)) {
+    c.next();
+    return { column: token.value, output: true, span: { from: token.from, to: token.to } };
+  }
   const grouping =
     groupBy !== undefined ||
     having !== undefined ||
@@ -1890,7 +1904,7 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
       const key = parseOrderKey(c, select, groupBy, having, joins, from);
       // SELECT DISTINCT returns each row once, so a row has no single value of a column that is not in the list
       // to sort it by — PostgreSQL's rule, and the only one that keeps DISTINCT's answer well defined.
-      if (distinct && select.kind === 'columns' && !select.items.some((item) => selectItemKey(item) === key.column)) {
+      if (distinct && select.kind === 'columns' && !key.output && !select.items.some((item) => sourceKeyOf(item) === key.column)) {
         throw new ParseError(
           `For SELECT DISTINCT, ORDER BY \`${key.column}\` must appear in the select list.`,
           key.span,
