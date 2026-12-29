@@ -41,6 +41,15 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   B+Tree invariants, though its shape is often not the one a build would pack. Without the log every statement still
   builds its trees from the rows, so no pinned page count moves.
 
+### Fixed
+
+- **Wrong rows from an `OR` of two subqueries.** When one subquery read the outer row and the other did not, the
+  second was never run: `… OR id IN (SELECT …)` matched nothing, and `… OR n > (SELECT …)` stopped with an internal
+  error.
+- **`SELECT *` returned an extra column** (`subquery#1`) when its `WHERE` compared with a correlated subquery.
+- The SQLite oracle has a new suite, `oracle/nesting.test.ts`, that nests conditions and subqueries at random. It found
+  both.
+
 ## [5.0.0] - 2026-12-10
 
 The first two releases of the **v5** plan (plan.md §29) — 5.0, *Honest again* (W1, V1, V2), and 5.1, *Two sessions*
