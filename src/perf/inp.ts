@@ -1,10 +1,10 @@
 /**
- * plan.md §25.4 A6 — field performance without telemetry.
+ * plan.md §25.4 A6 — field performance the participant volunteers.
  *
  * §14.2 left one number unmeasured: INP (Interaction to Next Paint) on a
  * lecture-hall laptop or a phone, the hardware this app is actually used on.
- * There is no telemetry (§14.4), so the number cannot be *collected* — it can
- * only be *volunteered*. A participant in the §9 study may opt in, on the
+ * Interaction timings are left out of what goes to Sentry (§14.4: they name the
+ * element touched), so the number can only be *volunteered*. A participant in the §9 study may opt in, on the
  * consent screen, to have their own device's interaction timing recorded in
  * their own browser and included in the result code they hand back by hand.
  * Nothing is transmitted by this module. It is never on for anyone who did not

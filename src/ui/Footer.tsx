@@ -131,7 +131,7 @@ export function Footer() {
             <span aria-hidden="true" className="text-ink-dim/50">
               ·
             </span>
-            <span>no telemetry</span>
+            <span>no accounts, no cookies</span>
           </p>
         </div>
 

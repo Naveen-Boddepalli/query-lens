@@ -41,7 +41,7 @@ It is a **learning tool**, not a production database. The user types SQL (`SELEC
 
 **Key characteristics:**
 - **100% client-side** — no server, no API, no backend, no database. The "database engine" runs entirely in-browser as pure TypeScript.
-- **No telemetry** — no analytics, no error tracking, no cookies. A deliberate, documented decision.
+- **No analytics, no cookies.** Crash reports and sampled page timings go to Sentry, never with SQL or data (plan.md §14.4).
 - **Static deploy** — `pnpm build` produces a static `dist/` folder deployed to Cloudflare Pages.
 - **MIT licensed** (code), CC BY 4.0 (documentation), OFL 1.1 (fonts).
 - **GitHub repo:** `https://github.com/Naveen-Boddepalli/query-lens`
@@ -620,7 +620,7 @@ The root layout rendered by `<Route element={<Layout />}>`.
 #### `Footer` (`src/ui/Footer.tsx`)
 - 4-column grid: brand block + Explore + Documentation + Project.
 - Explore links from `NAV_ITEMS`, Documentation from `DOCS_NAV`, Project includes GitHub, licence, changelog, and footer-only routes.
-- Shows `MIT · CC BY 4.0 docs · no telemetry` badge.
+- Shows `MIT · CC BY 4.0 docs · no accounts, no cookies` badge.
 
 #### `DisclaimerBanner` (`src/ui/DisclaimerBanner.tsx`)
 - Yellow-tinted bar at top: "This is a simplified educational model, not a production database."

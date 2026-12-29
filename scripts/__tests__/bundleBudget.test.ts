@@ -87,8 +87,8 @@ describe('the real route table', () => {
     const names = ROUTES.map((r) => r.route);
     expect(new Set(names).size).toBe(names.length);
     for (const r of ROUTES) {
-      expect(r.kb, r.route).toBeGreaterThan(100); // every route pays the ~110 kB React + shell floor
-      expect(r.kb, r.route).toBeLessThan(400);
+      expect(r.kb, r.route).toBeGreaterThan(100); // every route pays the ~170 kB React + Sentry + shell floor
+      expect(r.kb, r.route).toBeLessThan(460);
       expect(r.note.length, r.route).toBeGreaterThan(5);
     }
   });

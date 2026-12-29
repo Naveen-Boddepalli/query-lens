@@ -574,9 +574,17 @@ Notes: `frame-ancestors` is ignored in a `<meta>` tag and must be a real header 
 that for free. Do **not** add `X-Frame-Options` (superseded) or `X-XSS-Protection` (deprecated); the 2026
 advice is to drop headers, not accumulate them. `connect-src 'self'` will need editing the day analytics
 or error tracking is added, which is a feature: it puts §14.4's decision in a diff instead of leaving it
-silent. Verify with Mozilla Observatory and securityheaders.com — A+ is achievable here with no exceptions.
+silent. *(It was, 2026-12-29: `public/_headers` now also allows Sentry's ingest host.)* Verify with Mozilla Observatory and securityheaders.com — A+ is achievable here with no exceptions.
 
 ### 14.4 The telemetry decision, stated rather than drifted into
+
+**Changed, 2026-12-29 (owner): Sentry for crashes and sampled page timings; still no analytics.** The rest of this
+section is the original reasoning. What visitors were promised about their *data* still holds: a report never carries SQL,
+rows, schema, or the address's query string or fragment. `src/sentryScrub.ts` rebuilds each report from allowed fields and
+`src/ui/__tests__/instrument.test.ts` holds it. Left out on purpose: breadcrumbs and console capture (`formatReport`
+prints the query there), local variables, interaction timings (they name the element), session pings, locale and
+time zone, and replay. One visit in ten sends timings. The README, `SECURITY.md` and the FAQ state it; change them
+with the code. Cost: about 58 kB gzip on every route.
 
 There is no telemetry of any kind today, and **"no backend, no accounts, nothing leaves your browser" is a
 real feature for a classroom tool**, not merely an absence. It also collides with §9: if the app throws on

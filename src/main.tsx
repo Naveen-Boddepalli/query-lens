@@ -1,5 +1,7 @@
+import './instrument.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import * as Sentry from '@sentry/react';
 import App from './App.tsx';
 import { ErrorBoundary } from './ui/ErrorBoundary.tsx';
 import { formatReport, installGlobalErrorHandlers, logBuildBanner } from './ui/errorReport.ts';
@@ -27,15 +29,15 @@ if (!rootEl) throw new Error('#root missing from index.html');
 createRoot(rootEl, {
   // React 19 routes these to console.error by default and then unmounts the
   // tree — which is the blank page plan.md §14.1 item 3 is about. The boundary
-  // below renders the fallback; these hooks make sure the same report reaches
-  // the console for the errors React logs but does not surface (§14.4: the
-  // console is the only sink, because there is no telemetry).
-  onUncaughtError: (error, info) => {
+  // below renders the fallback; these hooks report to Sentry and make sure the
+  // formatted crash report still reaches the console.
+  onUncaughtError: Sentry.reactErrorHandler((error, info) => {
     console.error('[QueryLens] uncaught render error\n\n' + formatReport(error, info.componentStack));
-  },
-  onRecoverableError: (error, info) => {
+  }),
+  onCaughtError: Sentry.reactErrorHandler(),
+  onRecoverableError: Sentry.reactErrorHandler((error, info) => {
     console.warn('[QueryLens] recovered from\n\n' + formatReport(error, info.componentStack));
-  },
+  }),
 }).render(
   <StrictMode>
     <ErrorBoundary variant="page">

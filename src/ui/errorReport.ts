@@ -107,9 +107,11 @@ export function issueUrlFor(error: unknown, componentStack?: string | null): str
  * plan.md §14.1 item 3. React's boundaries only catch errors thrown while
  * rendering; a throw inside a `setTimeout`, an event listener React does not
  * own, or a rejected promise escapes them entirely and would otherwise vanish
- * into a console nobody has open. There is no telemetry by design (§14.4), so
- * the console *is* the sink — print the same report the fallback offers, so a
- * user who is asked "what does the console say" has one block to copy.
+ * into a console nobody has open. Sentry hears about
+ * them without the query (§14.4), so the console is the only place with the whole
+ * reproduction — print the same report the fallback offers, so a user who is
+ * asked "what does the console say" has one block to copy. It holds their SQL and
+ * rows, which is why `instrument.ts` must never record the console.
  */
 export function installGlobalErrorHandlers(): void {
   if (typeof window === 'undefined') return;

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Work toward **v5** (plan.md §29), on `version/v5`.
 
+### Changed
+
+- **Crash reports** (plan.md §14.4). QueryLens now tells Sentry (EU) when it crashes, and sends page timings from about
+  one visit in ten. This replaces the "no telemetry" promise. Reports never include your SQL, rows, tables or the
+  address's query string: each is rebuilt from a list of allowed fields, and anything an error message quotes is
+  removed. There are still no analytics, accounts or cookies. The FAQ says what is sent.
+
 ### Added
 
 - **Safe snapshots and early SSI aborts** (plan.md §29.5 V5). In Transaction schedules, a report can use
