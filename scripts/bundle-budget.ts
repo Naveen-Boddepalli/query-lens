@@ -564,6 +564,10 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /practice 219 → 223, /assignments/new 208 → 213, /tools/page 215 → 220, /tools/schedule 242 → 245,
  *    /tools/parallel 156 → 160, /docs 207 → 210, /docs/essays/index-write-tax 207 → 210, /docs/essays/repeatable-read
  *    207 → 210, /docs/essays/scan-resistance 207 → 210.
+ *  - 2026-12-29, the skip link and `main` landmark: about 0.1 kB in the shell every route loads. Four docs routes went
+ *    0.1 kB over and six more were left under the 0.5 kB CI's bigger build needs; all ten go up by 2 or 3.
+ *  - 2026-12-29, the subquery fixes, SQL hints and skip link together: /tools/isolation measured 227.0 and
+ *    /tools/concurrency 231.7, so measured + 3, rounded up: 227 → 230 and 232 → 235.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 210, note: 'the landing page' },
@@ -580,8 +584,8 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/practice', roots: [P('PracticePage')], kb: 223, note: 'generated questions with engine-computed answers, and a Leitner schedule' },
   { route: '/challenges', roots: [P('ChallengesPage')], kb: 237, note: 'challenge index' },
   { route: '/challenges/:id', roots: [P('ChallengePage')], kb: 358, note: 'one challenge' },
-  { route: '/settings', roots: [P('SettingsPage')], kb: 117, note: 'preferences' },
-  { route: '/study', roots: [P('StudyPage')], kb: 122, note: 'the §9 study runner (unlisted); the instrument travels in the link, not the bundle (§25.4 A2)' },
+  { route: '/settings', roots: [P('SettingsPage')], kb: 119, note: 'preferences' },
+  { route: '/study', roots: [P('StudyPage')], kb: 124, note: 'the §9 study runner (unlisted); the instrument travels in the link, not the bundle (§25.4 A2)' },
   { route: '/assignments/new', roots: [P('AssignmentsNewPage')], kb: 213, note: 'assignment-link builder' },
   { route: '/tools', roots: [P('ToolsIndexPage')], kb: 122, note: 'the tools index' },
   { route: '/tools/buffer-pool', roots: [T('BufferPoolToolPage')], kb: 222, note: 'buffer-pool sandbox' },
@@ -591,10 +595,10 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/sort', roots: [T('SortToolPage')], kb: 128, note: 'external merge sort' },
   { route: '/tools/planner', roots: [T('PlannerToolPage')], kb: 242, note: 'planner sandbox' },
   { route: '/tools/locks', roots: [T('LocksToolPage')], kb: 131, note: 'lock simulator' },
-  { route: '/tools/isolation', roots: [T('IsolationToolPage')], kb: 227, note: 'the Hermitage isolation matrix (both engines, computed)' },
+  { route: '/tools/isolation', roots: [T('IsolationToolPage')], kb: 230, note: 'the Hermitage isolation matrix (both engines, computed)' },
   { route: '/tools/recovery', roots: [T('RecoveryToolPage')], kb: 132, note: 'crash recovery: checkpoints, a crash, and ARIES analysis, redo and undo' },
   { route: '/tools/wal', roots: [T('WalToolPage')], kb: 132, note: 'write-ahead log: a pool, a disk, a log and the rule between them' },
-  { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 232, note: 'one schedule under six concurrency-control protocols, each really run' },
+  { route: '/tools/concurrency', roots: [T('ConcurrencyToolPage')], kb: 235, note: 'one schedule under six concurrency-control protocols, each really run' },
   { route: '/tools/schedule', roots: [T('ScheduleToolPage')], kb: 245, note: 'transaction schedules (the engine, a shared database, two sessions)' },
   { route: '/tools/grammar', roots: [T('GrammarToolPage')], kb: 120, note: 'the SQL grammar diagram' },
   { route: '/tools/hash-join', roots: [T('HashJoinToolPage')], kb: 129, note: 'Grace hash join' },

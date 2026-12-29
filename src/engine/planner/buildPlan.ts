@@ -299,8 +299,8 @@ export function withSubqueryJoins(plan: Plan, ast: SelectStatement, strategy: Su
  * just being the simplest expression. Shared with `emit.ts`'s narration so the
  * two never disagree.
  */
-export function projectListFor(select: SelectStatement['select']): ProjectList {
-  if (select.kind === 'star') return { kind: 'star' };
+export function projectListFor({ select, applies = [] }: Pick<SelectStatement, 'select' | 'applies'>): ProjectList {
+  if (select.kind === 'star') return applies.length > 0 ? { kind: 'star', drop: applies.map((a) => a.key) } : { kind: 'star' };
   if (!select.items.some((item) => item.kind === 'expression')) {
     return { kind: 'columns', names: select.items.map(selectItemKey) };
   }
@@ -367,7 +367,7 @@ export function buildPlan(
     ? { op: 'Sort', column: ast.orderBy.column, direction: ast.orderBy.direction, child: having }
     : having;
 
-  const columns = projectListFor(ast.select);
+  const columns = projectListFor(ast);
 
   const projected: Plan = { op: 'Project', columns, child: sorted };
   const distinct = ast.distinct ? distinctNodeFor(ast, projected, aggregateStrategy) : projected;

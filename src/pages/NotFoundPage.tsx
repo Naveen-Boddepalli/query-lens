@@ -13,7 +13,7 @@ export function NotFoundPage() {
   useDocumentTitle('Page not found');
 
   return (
-    <main className="flex flex-1 items-center justify-center p-6 text-center">
+    <div className="flex flex-1 items-center justify-center p-6 text-center">
       <div className={`w-full max-w-md p-8 ${panelSurface}`}>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-edge bg-surface-3/80 px-2.5 py-0.5 font-mono text-[11px] text-ink-dim shadow-neu-rest backdrop-blur-sm">
           <span className="h-1.5 w-1.5 rounded-full bg-evict" aria-hidden="true" />
@@ -48,6 +48,6 @@ export function NotFoundPage() {
           <Link to="/" className={btnSecondary}>Go home</Link>
         </div>
       </div>
-    </main>
+    </div>
   );
 }

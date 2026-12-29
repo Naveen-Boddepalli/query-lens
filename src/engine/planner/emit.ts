@@ -307,12 +307,14 @@ export function emitPlanEvents(
     );
   }
 
-  const columns: ProjectList = projectListFor(ast.select);
+  const columns: ProjectList = projectListFor(ast);
 
   current = { op: 'Project', columns, child: current };
   emit(
     columns.kind === 'star'
-      ? 'The SELECT list becomes a Project on top. `*` keeps every column, so it passes rows through unchanged.'
+      ? columns.drop
+        ? "The SELECT list becomes a Project on top. `*` keeps every column of the tables in FROM, and drops the subquery's answer, which only WHERE read."
+        : 'The SELECT list becomes a Project on top. `*` keeps every column, so it passes rows through unchanged.'
       : columns.kind === 'columns'
         ? `The SELECT list becomes a Project on top, keeping ${columns.names.join(', ')}.`
         : `The SELECT list becomes a Project on top that *computes* each item for every row: ${columns.items

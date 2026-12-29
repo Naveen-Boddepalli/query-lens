@@ -810,7 +810,7 @@ function whilePoolLasts(
  * holds them.
  */
 function outputColumnsOf(ast: SelectStatement, table: Table, joinTables: Record<string, Table>): string[] {
-  const list = projectListFor(ast.select);
+  const list = projectListFor(ast);
   if (list.kind === 'columns') return list.names;
   if (list.kind === 'expressions') return list.items.map((i) => i.key);
   if (!ast.joins || ast.joins.length === 0) return [...table.columns];
