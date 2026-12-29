@@ -655,7 +655,7 @@ export function PlaygroundPage() {
 
   return (
     <>
-      <main className="grid flex-1 w-full min-w-0 max-w-full gap-4 p-4 lg:min-h-0 lg:grid-cols-[minmax(320px,420px)_1fr]">
+      <div className="grid flex-1 w-full min-w-0 max-w-full gap-4 p-4 lg:min-h-0 lg:grid-cols-[minmax(320px,420px)_1fr]">
         {/* Authoring panel */}
         <div className={`${PANEL_COL} order-2 lg:order-1 lg:min-h-0 lg:overflow-y-auto`}>
           <div data-tour="editor" className="flex flex-col gap-3">
@@ -979,7 +979,7 @@ export function PlaygroundPage() {
             <ShortcutHints />
           </div>
         </div>
-      </main>
+      </div>
 
       {/* plan.md §22.6: mounted only while printing (see the `beforeprint`
           effect), so its copy of the trace never sits in the on-screen DOM. */}

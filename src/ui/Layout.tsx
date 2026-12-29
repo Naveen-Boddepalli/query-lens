@@ -31,6 +31,10 @@ const SpotlightDialog = lazy(() =>
  * `snap-sections` arms the mobile scroll-snap (§16.2 item 10) that
  * PlaygroundPage's `.snap-section` children expect; it is inert elsewhere.
  *
+ * The routed page sits in the document's one `<main>`, so no page adds its own. The first tab stop on every page is a
+ * link that moves focus there, past the banner and the nav (WCAG 2.4.1). It focuses rather than follows its `#`: the
+ * address is a page's state here, and a hash would be added to it.
+ *
  * `/study` is a kiosk (plan.md §25.4 A2): no disclaimer bar, nav or footer. A
  * control-arm participant reading a fixed text must not be one click from the
  * app's own explanation of the same material — that would contaminate the very
@@ -46,6 +50,7 @@ export function Layout() {
   const [isSpotlightOpen, setIsSpotlightOpen] = useState(false);
   const prevPathname = useRef(pathname);
   const scrollShellRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (prevPathname.current === pathname) return;
@@ -95,6 +100,18 @@ export function Layout() {
           isLanding ? '' : 'lg:h-dvh lg:overflow-hidden',
         ].join(' ')}
       >
+        {!isStudy && (
+          <a
+            href="#main"
+            onClick={(e) => {
+              e.preventDefault();
+              mainRef.current?.focus();
+            }}
+            className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:border focus:border-accent focus:bg-surface-2 focus:px-4 focus:py-2 focus:text-body focus:font-medium focus:text-ink focus:shadow-e2"
+          >
+            Skip to content
+          </a>
+        )}
         {/* The brand line: the eight stage colours, end to end. */}
         {!isStudy && <div aria-hidden="true" className="ql-spectrum-line shrink-0" />}
         {!isStudy && <DisclaimerBanner />}
@@ -108,16 +125,19 @@ export function Layout() {
             isLanding ? '' : 'lg:overflow-y-auto',
           ].join(' ')}
         >
-          <div
+          <main
+            id="main"
+            ref={mainRef}
+            tabIndex={-1}
             className={[
-              'flex min-w-0 w-full max-w-full flex-col',
+              'flex min-w-0 w-full max-w-full flex-col outline-none',
               isPlayground
                 ? 'flex-1 lg:flex-none lg:min-h-0 lg:h-full lg:overflow-hidden'
                 : 'flex-1 lg:flex-none lg:min-h-full',
             ].join(' ')}
           >
             <Outlet />
-          </div>
+          </main>
           {!isStudy && (
             <Suspense fallback={null}>
               <Footer />

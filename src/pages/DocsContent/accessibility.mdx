@@ -40,6 +40,9 @@ Automated scanning catches only part of WCAG: a pass means no *detectable* viola
 - **Keyboard, in the tree diagrams.** The parse tree, the query plan and the B+Tree are each one tab stop. The arrow
   keys move to the parent, to the first child, and left and right through siblings, and the view follows focus. Each
   node is announced with its level and its place among its siblings.
+- **Skipping the header.** The first tab stop on every page is a *Skip to content* link, which moves focus past the
+  banner and the navigation to the page itself. Each page has one `main` landmark. `e2e/skipLink.spec.ts` checks both
+  on every route.
 - **Tables for the simulators.** The hash index, LSM tree, join order and columnar storage each have a *Show as table*
   control that shows the same numbers as a table, for readers who cannot use the diagram.
 
