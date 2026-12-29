@@ -82,7 +82,7 @@ function sortShapeOf(sql: string, db: Database): SortShape | string {
   if (!parsed.ok) return parsed.error.message;
   const ast = parsed.ast;
   const refuse = 'The parallel sort takes a scan, a filter and a sort: SELECT * or columns FROM one table [WHERE …] ORDER BY a column [LIMIT …].';
-  if (!ast.orderBy || ast.joins || ast.groupBy || ast.having || ast.distinct || ast.semiJoins || ast.orderBy.aggregate) return refuse;
+  if (!ast.orderBy || ast.joins || ast.groupBy || ast.having || ast.distinct || ast.semiJoins || ast.orderBy.aggregate || ast.orderBy.thenBy) return refuse;
   const table = db.tables[ast.from.source ?? ast.from.name];
   if (!table) return `There is no table named ${ast.from.name}.`;
   const column = ast.orderBy.column;

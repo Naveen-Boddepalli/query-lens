@@ -13,9 +13,9 @@
  * legible when the two are shown side by side.
  */
 
-import type { AggregateArg, AggregateFn, ApplyClause, DeleteStatement, Expr, JoinClause, SelectStatement, SemiJoinClause, UpdateStatement } from '../parser/index.ts';
+import type { AggregateArg, AggregateFn, ApplyClause, DeleteStatement, Expr, JoinClause, OrderKey, SelectStatement, SemiJoinClause, UpdateStatement } from '../parser/index.ts';
 import { exprToSql } from '../parser/print.ts';
-import { aggregateKeyOf, columnKey, selectItemKey, walkExpr } from '../parser/index.ts';
+import { aggregateKeyOf, columnKey, selectItemKey, sortKeysOf, sortSpecOf, walkExpr } from '../parser/index.ts';
 import type { AggregateSpec, Plan, ProjectList } from './plan.ts';
 import type { JoinAlgorithm, SubqueryStrategy, Table } from '../types.ts';
 import { indexNameOf, joinIndexFor } from '../index/spec.ts';
@@ -79,8 +79,9 @@ export function aggregateSpecsOf(ast: SelectStatement): AggregateSpec[] {
       if (e.kind === 'aggregate') add(e.fn, e.arg);
     });
   }
-  const sortBy = ast.orderBy?.aggregate;
-  if (sortBy) add(sortBy.fn, sortBy.arg);
+  for (const { aggregate } of ast.orderBy ? sortKeysOf<OrderKey>(ast.orderBy) : []) {
+    if (aggregate) add(aggregate.fn, aggregate.arg);
+  }
   return [...specs.values()];
 }
 
@@ -329,7 +330,7 @@ export function distinctNodeFor(ast: SelectStatement, child: Plan, strategy: 'ha
   if (strategy !== 'sort') return { op: 'HashDistinct', child };
   return {
     op: 'SortDistinct',
-    ...(ast.orderBy ? { sortKey: { column: ast.orderBy.column, direction: ast.orderBy.direction } } : {}),
+    ...(ast.orderBy ? { sortKey: sortSpecOf(ast.orderBy) } : {}),
     child,
   };
 }
@@ -364,7 +365,7 @@ export function buildPlan(
   // ORDER BY runs after grouping (plan.md §26 Feature 1, slice a): above an aggregate it sorts the groups, by a
   // grouped column or an aggregate's key, which is what the aggregate's output rows are keyed by.
   const sorted: Plan = ast.orderBy
-    ? { op: 'Sort', column: ast.orderBy.column, direction: ast.orderBy.direction, child: having }
+    ? { op: 'Sort', ...sortSpecOf(ast.orderBy), child: having }
     : having;
 
   const columns = projectListFor(ast);

@@ -6,6 +6,7 @@
  * member's rewrites, then the whole plan that runs.
  */
 
+import { sortKeysText, sortSpecOf } from '../parser/index.ts';
 import type { CompoundStatement, SelectStatement } from '../parser/index.ts';
 import type { Emit, EmitOptions } from '../trace.ts';
 import type { JoinAlgorithm, StepEventBody, Table } from '../types.ts';
@@ -64,7 +65,7 @@ export function combineMembers(
       distincts.push(plan);
     }
   });
-  if (ast.orderBy) plan = { op: 'Sort', column: ast.orderBy.column, direction: ast.orderBy.direction, child: plan };
+  if (ast.orderBy) plan = { op: 'Sort', ...sortSpecOf(ast.orderBy), child: plan };
   if (ast.limit) {
     plan = { op: 'Limit', count: ast.limit.value, ...(ast.limit.offset ? { offset: ast.limit.offset } : {}), child: plan };
   }
@@ -140,9 +141,9 @@ export function emitCompoundPlanEvents(
     );
   });
   if (ast.orderBy) {
-    shown = { op: 'Sort', column: ast.orderBy.column, direction: ast.orderBy.direction, child: shown };
+    shown = { op: 'Sort', ...sortSpecOf(ast.orderBy), child: shown };
     emit(
-      `ORDER BY becomes one Sort above everything: the combined rows, ordered by \`${ast.orderBy.column}\` ${ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'}. No single SELECT is sorted — only the result is.`,
+      `ORDER BY becomes one Sort above everything: the combined rows, ordered by ${sortKeysText(ast.orderBy)}. No single SELECT is sorted — only the result is.`,
       { stage: 'plan', planTree: display(shown) },
     );
   }

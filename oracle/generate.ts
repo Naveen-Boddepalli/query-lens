@@ -11,7 +11,7 @@
 import fc from 'fast-check';
 import type { EngineOptions, IndexBuildOptions, JoinAlgorithm, ReplacementPolicyName, Row, SqlValue, SubqueryStrategy } from '../src/engine/types.ts';
 import { CORRELATED, crossKeysOf, derivedColumns, renderAgg, renderRef } from './model.ts';
-import type { AggItem, Arith, ArithOp, ColSpec, ColType, CorrelatedSub, DerivedInner, ExistsSub, ScalarSub, GroupOrderSpec, JoinStep, MemberSelect, Op, Pred, Query, ReadQuery, Ref, SubSelect, TableSpec, WriteQuery } from './model.ts';
+import type { AggItem, Arith, ArithOp, ColSpec, ColType, CorrelatedSub, DerivedInner, ExistsSub, ScalarSub, CompoundOrderSpec, GroupOrderSpec, JoinStep, MemberSelect, Op, OrderSpec, Pred, Query, ReadQuery, Ref, SubSelect, TableSpec, WriteQuery } from './model.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Tables                                                                      */
@@ -608,12 +608,35 @@ function fixedProj(
   proj: Ref[] | '*',
   refs: readonly Ref[],
   computed: number,
-  order: { ref: Ref } | undefined,
+  order: OrderSpec | undefined,
   distinct: boolean,
 ): Ref[] | '*' {
   if (proj === '*') return computed === 0 ? '*' : [...refs];
-  if (distinct && order && !proj.some((r) => r.name === order.ref.name && r.table === order.ref.table)) return [...proj, order.ref];
-  return proj;
+  return distinct ? withOrderKeys(proj, order) : proj;
+}
+
+/** The list with every sort key it lacks added: `SELECT DISTINCT` may only sort by what it selects. */
+function withOrderKeys(proj: readonly Ref[], order: OrderSpec | undefined): Ref[] {
+  const out = [...proj];
+  for (let at = order; at; at = at.then) {
+    const { ref } = at;
+    if (!out.some((r) => r.name === ref.name && r.table === ref.table)) out.push(ref);
+  }
+  return out;
+}
+
+const dirArb = fc.constantFrom<'asc' | 'desc'>('asc', 'desc');
+
+/**
+ * No ORDER BY half the time, and otherwise a second key as often as not. The second may repeat the first, which decides
+ * nothing and has to be harmless.
+ */
+function orderOver(refs: readonly Ref[]): fc.Arbitrary<OrderSpec | undefined> {
+  const one = fc.record({ ref: fc.constantFrom(...refs), dir: dirArb });
+  return fc.option(
+    fc.tuple(one, fc.option(one, { nil: undefined, freq: 2 })).map(([first, then]): OrderSpec => ({ ...first, ...(then ? { then } : {}) })),
+    { nil: undefined, freq: 2 },
+  );
 }
 
 export function selectArb(t: TableSpec, pool: Pool, subs: readonly SubSource[] = [], exists: readonly SubSource[] = []): fc.Arbitrary<Query> {
@@ -623,10 +646,7 @@ export function selectArb(t: TableSpec, pool: Pool, subs: readonly SubSource[] =
       proj: fc.oneof({ weight: 1, arbitrary: fc.constant('*' as const) }, { weight: 2, arbitrary: uniqueRefs(refs, 1, 4) }),
       // An EXISTS (plan.md §27.5 S1) is a whole element of the list, beside whatever else WHERE holds.
       where: fc.tuple(whereArb(refs, pool, 3, subs), existsArb(refsOf(t, true), exists)).map(([w, e]) => [...w, ...e]),
-      order: fc.option(fc.record({ ref: fc.constantFrom(...refs), dir: fc.constantFrom('asc', 'desc') }), {
-        nil: undefined,
-        freq: 2,
-      }),
+      order: orderOver(refs),
       computed: fc.oneof({ weight: 3, arbitrary: fc.constant<{ e: Arith; alias: string }[]>([]) }, { weight: 1, arbitrary: computedArb(refs) }),
       distinct: fc.integer({ min: 0, max: 3 }).map((x) => x === 0),
       // A projection with a unique column (`id`, `k`) can never repeat a row, so DISTINCT on it proves nothing:
@@ -715,17 +735,20 @@ function aggregateOver(
     );
   };
   const aggKey = renderAgg;
-  const dirArb = fc.constantFrom<'asc' | 'desc'>('asc', 'desc');
   // ORDER BY over the groups (plan.md §26 Feature 1, slice a): a grouped column — shown or not — or any aggregate,
   // selected or not. With a LIMIT this is "the top n groups", which is what the order is for.
-  const orderArb = (group: readonly Ref[]): fc.Arbitrary<GroupOrderSpec | undefined> =>
-    fc.oneof(
+  const orderArb = (group: readonly Ref[]): fc.Arbitrary<GroupOrderSpec | undefined> => {
+    const byAgg = fc.tuple(agg, dirArb).map(([a, dir]): GroupOrderSpec => ({ by: { k: 'agg', agg: a }, dir }));
+    const key =
+      group.length === 0
+        ? byAgg
+        : fc.oneof(byAgg, fc.tuple(fc.constantFrom(...group), dirArb).map(([ref, dir]): GroupOrderSpec => ({ by: { k: 'col', ref }, dir })));
+    const keys = fc.tuple(key, fc.option(key, { nil: undefined, freq: 2 })).map(([first, then]): GroupOrderSpec => ({ ...first, ...(then ? { then } : {}) }));
+    return fc.oneof(
       { weight: 3, arbitrary: fc.constant<GroupOrderSpec | undefined>(undefined) },
-      { weight: 2, arbitrary: fc.tuple(agg, dirArb).map(([a, dir]): GroupOrderSpec => ({ by: { k: 'agg', agg: a }, dir })) },
-      ...(group.length === 0
-        ? []
-        : [{ weight: 2, arbitrary: fc.tuple(fc.constantFrom(...group), dirArb).map(([ref, dir]): GroupOrderSpec => ({ by: { k: 'col', ref }, dir })) }]),
+      { weight: group.length === 0 ? 2 : 4, arbitrary: keys },
     );
+  };
   return fc
     .record({
       group: uniqueRefs(groupCandidates, 0, 2),
@@ -741,9 +764,11 @@ function aggregateOver(
       let items = group.length === 0 && aggs.length === 0 ? ([{ fn: 'COUNT', arg: '*' }] as AggItem[]) : aggs;
       let shownGroup = showAll ? group : group.slice(0, 1);
       // SELECT DISTINCT may only sort by a key it selects (PostgreSQL's rule, which QueryLens enforces) — so select it.
-      const by = order?.by;
-      if (distinct && by?.k === 'col' && !shownGroup.some((r) => renderRef(r) === renderRef(by.ref))) shownGroup = [...shownGroup, by.ref];
-      if (distinct && by?.k === 'agg' && !items.some((a) => aggKey(a) === aggKey(by.agg))) items = [...items, by.agg];
+      for (let at = distinct ? order : undefined; at; at = at.then) {
+        const { by } = at;
+        if (by.k === 'col' && !shownGroup.some((r) => renderRef(r) === renderRef(by.ref))) shownGroup = [...shownGroup, by.ref];
+        if (by.k === 'agg' && !items.some((a) => aggKey(a) === aggKey(by.agg))) items = [...items, by.agg];
+      }
       return {
         kind: 'aggregate',
         ...(distinct ? { distinct } : {}),
@@ -834,10 +859,7 @@ export function joinArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool, su
         where: fc.tuple(whereArb(all, pool, 2, subs), existsArb(all, outsideChain(exists, t.name, joins))).map(([wh, e]) => [...crossKeysOf(joins), ...wh, ...e]),
         // ORDER BY over the joined rows (plan.md §26 Feature 1, slice b): any column of any table in the chain —
         // a LEFT JOIN's NULL padding included, which is where NULL placement shows.
-        order: fc.option(fc.record({ ref: fc.constantFrom(...all), dir: fc.constantFrom<'asc' | 'desc'>('asc', 'desc') }), {
-          nil: undefined,
-          freq: 2,
-        }),
+        order: orderOver(all),
         page: pageArb,
       })
       .map(({ proj, computed, distinct, where, order, page }): Query => ({
@@ -846,7 +868,7 @@ export function joinArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool, su
         left: t.name,
         joins,
         // SELECT DISTINCT may only sort by a column it selects (PostgreSQL's rule, which QueryLens enforces).
-        proj: distinct && order && !proj.some((r) => r.name === order.ref.name && r.table === order.ref.table) ? [...proj, order.ref] : proj,
+        proj: distinct ? withOrderKeys(proj, order) : proj,
         ...(computed.length > 0 ? { computed } : {}),
         where,
         ...(order ? { order } : {}),
@@ -916,14 +938,21 @@ export function compoundArb(tables: readonly TableSpec[], pool: Pool): fc.Arbitr
         .record({
           members: fc.tuple(...Array.from({ length: n }, () => member(sig))),
           ops: opsArb(n - 1),
-          order: fc.option(fc.record({ at: fc.integer({ min: 0, max: sig.length - 1 }), dir: fc.constantFrom<'asc' | 'desc'>('asc', 'desc') }), { nil: undefined, freq: 2 }),
+          // Positions in the signature, one key or two.
+          order: fc.option(fc.array(fc.record({ at: fc.integer({ min: 0, max: sig.length - 1 }), dir: dirArb }), { minLength: 1, maxLength: 2 }), { nil: undefined, freq: 2 }),
           page: pageArb,
         })
         .map(({ members, ops, order, page }): Query => ({
           kind: 'compound',
           members,
           ops,
-          ...(order ? { order: { column: members[0].proj[order.at].name, dir: order.dir } } : {}),
+          ...(order
+            ? {
+                order: order
+                  .map(({ at, dir }): CompoundOrderSpec => ({ column: members[0].proj[at].name, dir }))
+                  .reduceRight((then, first) => ({ ...first, then })),
+              }
+            : {}),
           ...page,
         })),
     );
@@ -984,7 +1013,7 @@ export function derivedArb(t: TableSpec, u: TableSpec, pool: Pool, subs: readonl
             proj: fc.oneof({ weight: 1, arbitrary: fc.constant<Ref[] | '*'>('*') }, { weight: 2, arbitrary: uniqueRefs(columns, 1, 3) }),
             where: whereArb(columns, outerPool, 2),
             key,
-            order: fc.option(fc.record({ ref: fc.constantFrom(...columns), dir: fc.constantFrom<'asc' | 'desc'>('asc', 'desc') }), { nil: undefined, freq: 2 }),
+            order: orderOver(columns),
             page: pageArb,
           })
           .map(({ proj, where, key, order, page }): Query => ({

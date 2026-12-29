@@ -131,9 +131,8 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
 
   if (message.startsWith('Unexpected ')) {
     if (token.type === 'comma') {
-      const clause = tokens.slice(0, at).reverse().find((t) => ['VALUES', 'BY', 'LIMIT'].some((w) => isWord(t, w)));
+      const clause = tokens.slice(0, at).reverse().find((t) => ['VALUES', 'LIMIT'].some((w) => isWord(t, w)));
       if (clause?.upper === 'VALUES') return 'INSERT adds one row. Write one INSERT for each.';
-      if (clause?.upper === 'BY') return 'ORDER BY sorts by one column.';
       if (clause?.upper === 'LIMIT') return 'Write `LIMIT n OFFSET m`: the number to return, then the number to skip.';
     }
     if (isWord(token, 'AND') && tokens.slice(0, at).reverse().find((t) => isWord(t, 'ON') || isWord(t, 'WHERE'))?.upper === 'ON') {

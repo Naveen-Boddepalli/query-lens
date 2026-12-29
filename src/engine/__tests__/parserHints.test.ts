@@ -54,7 +54,7 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   ["SELECT * FROM products WHERE name IS 'lamp'", 'only tests for NULL', "SELECT * FROM products WHERE name = 'lamp'"],
   ["SELECT * FROM products WHERE name ILIKE 'l%'", 'Only `LIKE`', "SELECT * FROM products WHERE name LIKE 'l%'"],
   // Sorting and limits
-  ['SELECT * FROM orders ORDER BY qty, id', 'one column', 'SELECT * FROM orders ORDER BY qty'],
+  ['SELECT * FROM orders ORDER BY qty,', 'Remove the comma', 'SELECT * FROM orders ORDER BY qty'],
   ['SELECT * FROM orders ORDER BY 1', 'Name the column', 'SELECT * FROM orders ORDER BY id'],
   ['SELECT * FROM orders LIMIT 2, 5', '`LIMIT n OFFSET m`', 'SELECT * FROM orders LIMIT 5 OFFSET 2'],
   ['SELECT * FROM orders LIMIT -1', 'Leave LIMIT out', 'SELECT * FROM orders'],

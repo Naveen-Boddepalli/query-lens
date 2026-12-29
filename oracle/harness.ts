@@ -12,7 +12,7 @@ import { DEFAULT_ENGINE_OPTIONS } from '../src/engine/types.ts';
 import type { Database, EngineOptions, RunResult, Row } from '../src/engine/types.ts';
 import { multisetDiff, sequenceDiff, subMultisetDiff } from './compare.ts';
 import type { Tuple } from './compare.ts';
-import { isWrite, orderKeyOf, outputKeys, renderQuery } from './model.ts';
+import { isWrite, orderKeysOf, orderPositions, outputKeys, renderQuery } from './model.ts';
 import type { Query, ReadQuery, TableSpec, WriteQuery } from './model.ts';
 import { sqliteRead, sqliteTable, sqliteWith, sqliteWrite, tupleOf } from './sqlite.ts';
 
@@ -94,25 +94,24 @@ const withoutLimit = (q: ReadQuery): ReadQuery => {
   return rest;
 };
 
-/** Index of the ORDER BY key within the SELECT list, or -1 when it is not projected (or there is no ORDER BY). */
-function orderKeyIndex(q: ReadQuery, tables: readonly TableSpec[]): number {
-  const key = orderKeyOf(q);
-  return key === null ? -1 : outputKeys(q, tables).indexOf(key);
+/**
+ * `null` when the rows come in the same order as far as their ORDER BY can tell: the sequence of each key is defined even
+ * where ties on all of them leave the rows' own order open.
+ */
+export function orderDiff(q: ReadQuery, tables: readonly TableSpec[], actual: readonly Tuple[], expected: readonly Tuple[]): string | null {
+  for (const at of orderPositions(q, tables)) {
+    const seq = sequenceDiff(actual.map((t) => t[at]!), expected.map((t) => t[at]!));
+    if (seq) return `ORDER BY ${orderKeysOf(q).map((k) => `${k.key} ${k.dir}`).join(', ')}, column ${String(at + 1)}: ${seq}`;
+  }
+  return null;
 }
 
 /** `null` when QueryLens's answer to a read agrees with SQLite's; otherwise why not. */
 export function checkRead(q: ReadQuery, tables: readonly TableSpec[], ql: readonly Tuple[], lite: DatabaseSync): string | null {
   const limited = sqliteRead(lite, renderQuery(q, 'sqlite'));
-  const keyAt = orderKeyIndex(q, tables);
 
   if (q.limit === undefined) {
-    const bag = multisetDiff(ql, limited);
-    if (bag) return bag;
-    if (keyAt >= 0) {
-      const seq = sequenceDiff(ql.map((t) => t[keyAt]!), limited.map((t) => t[keyAt]!));
-      if (seq) return `ORDER BY ${orderKeyOf(q) ?? ''}: ${seq}`;
-    }
-    return null;
+    return multisetDiff(ql, limited) ?? orderDiff(q, tables, ql, limited);
   }
 
   // A LIMIT picks *some* rows of the full result unless an ORDER BY fixes which: the count is
@@ -121,12 +120,7 @@ export function checkRead(q: ReadQuery, tables: readonly TableSpec[], ql: readon
   if (ql.length !== limited.length) return `LIMIT ${q.limit} returned ${ql.length} rows, expected ${limited.length}`;
   const unlimited = sqliteRead(lite, renderQuery(withoutLimit(q), 'sqlite'));
   const sub = subMultisetDiff(ql, unlimited);
-  if (sub) return sub;
-  if (keyAt >= 0) {
-    const seq = sequenceDiff(ql.map((t) => t[keyAt]!), limited.map((t) => t[keyAt]!));
-    if (seq) return `ORDER BY … LIMIT: ${seq}`;
-  }
-  return null;
+  return sub ?? orderDiff(q, tables, ql, limited);
 }
 
 function writeCount(result: RunResult): number {

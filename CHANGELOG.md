@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`ORDER BY` several keys** (plan.md §30 E1). `ORDER BY age DESC, name` sorts by age and breaks ties by name, each key
+  in its own direction. It works on joins, groups (`ORDER BY COUNT(*) DESC, city`), `DISTINCT` and `UNION`. The plan,
+  the relational algebra and each step name every key. The parallel sort still takes one.
+
 ## [5.1.0] - 2026-12-30
 
 The next two releases of the **v5** plan (plan.md §29) in one version: 5.2, *One disk* (K1, K3), and 5.3, *Exact where

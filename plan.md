@@ -3636,6 +3636,25 @@ items, for reason 4.
 - **No bundled or local LLM, no accounts, no telemetry, no graded submission** — §25.10 unchanged.
 - **No Rust / WASM rewrite.**
 
+## 30. After 5.1.0 — the SQL people type first
+
+> Added 2026-12-30, after 5.1.0 merged. The owner asked for new features or remaining fixes while CI is down until the
+> new year: branches are pushed, pull requests are opened later.
+
+What was left of v5 is the owner's: K2 needs a yes that reverses §28.9's decline, and W3 is the launch. The declined SQL
+(window functions, recursive CTEs, DDL) stays declined. What nobody declined is a set of v0 limits that a first SQL
+course meets in its first week, and that 5.1.0's hints could only apologise for: one `ORDER BY` key, no name for an
+aggregate, one row per `INSERT`.
+
+Checked first for bugs instead: 15,000 fuzzed cases for every oracle property on `main` at `1dac2e0`, seed 20261230,
+agree with SQLite.
+
+| ID | Item | Shape |
+|---|---|---|
+| **E1** | **`ORDER BY` several keys** — **built, 2026-12-30** | `orderBy.thenBy` in the AST and on the plan's `Sort`, so a one-key query's trace is unchanged to the letter. `externalMergeSort` already compared tuples; it now takes a direction per position. Oracle: every generated `ORDER BY` has a second key half the time, and each visible key's sequence is compared, ties or not. |
+| **E2** | **Names for aggregates** | `COUNT(*) AS n`, and `ORDER BY` a name the SELECT list gives. |
+| **E3** | **`INSERT` several rows** | `VALUES (…), (…)`, all of them or none. |
+
 ---
 
 ## Appendix: Development Changelog

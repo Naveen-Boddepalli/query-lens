@@ -16,9 +16,10 @@ import {
   emitParseEvents,
   emitUpdateParseEvents,
   parseStatement,
+  sortKeysOf,
   toDisplayTree,
 } from './parser/index.ts';
-import type { CompoundStatement, InsertStatement, SelectStatement, Statement, TableRef } from './parser/index.ts';
+import type { CompoundStatement, InsertStatement, OrderKey, SelectStatement, Statement, TableRef } from './parser/index.ts';
 import { analyzeTable, statsToRows } from './stats.ts';
 import { runCreateStatistics } from './createStatistics.ts';
 import {
@@ -881,12 +882,13 @@ function runCompound(
     });
   }
   const orderBy = compound.orderBy;
-  if (orderBy && !prepared[0]!.columns.includes(orderBy.column)) {
+  const missing = orderBy && sortKeysOf<OrderKey>(orderBy).find((k) => !prepared[0]!.columns.includes(k.column));
+  if (missing) {
     return fail({
-      message: `\`${orderBy.column}\` is not a column of the combined result.`,
+      message: `\`${missing.column}\` is not a column of the combined result.`,
       hint: `After ${operators}, ORDER BY names one of the result's columns — the first SELECT's: ${prepared[0]!.columns.map((c) => `\`${c}\``).join(', ')}.`,
-      from: orderBy.span.from,
-      to: orderBy.span.to,
+      from: missing.span.from,
+      to: missing.span.to,
     });
   }
 

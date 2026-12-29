@@ -188,12 +188,21 @@ export interface AggItem {
 export interface OrderSpec {
   ref: Ref;
   dir: 'asc' | 'desc';
+  /** The next key, which orders the rows this one leaves tied. */
+  then?: OrderSpec;
 }
 
 /** An aggregate query's ORDER BY (plan.md §26 Feature 1, slice a): a grouped column, or an aggregate, selected or not. */
 export interface GroupOrderSpec {
   by: { k: 'col'; ref: Ref } | { k: 'agg'; agg: AggItem };
   dir: 'asc' | 'desc';
+  then?: GroupOrderSpec;
+}
+
+export interface CompoundOrderSpec {
+  column: string;
+  dir: 'asc' | 'desc';
+  then?: CompoundOrderSpec;
 }
 
 export type Query =
@@ -247,8 +256,8 @@ export type Query =
       kind: 'compound';
       members: MemberSelect[];
       ops: { op: 'union' | 'intersect' | 'except'; all: boolean }[];
-      /** A column of the result — one the first member projects — to sort the combined rows by. */
-      order?: { column: string; dir: 'asc' | 'desc' };
+      /** Columns of the result — ones the first member projects — to sort the combined rows by. */
+      order?: CompoundOrderSpec;
       limit?: number;
       offset?: number;
     }
@@ -433,19 +442,42 @@ export const renderWhere = (where: readonly Pred[]): string =>
 
 export const renderAgg = (a: AggItem): string => `${a.fn}(${a.arg === '*' ? '*' : `${a.distinct ? 'DISTINCT ' : ''}${renderRef(a.arg)}`})`;
 
-/** The key an ORDER BY sorts on, as the SELECT list names it — `null` without one. */
-export function orderKeyOf(q: ReadQuery): string | null {
-  if (q.kind === 'select') return q.order ? renderRef(q.order.ref) : null;
-  if (q.kind === 'aggregate' && q.order) return q.order.by.k === 'col' ? renderRef(q.order.by.ref) : renderAgg(q.order.by.agg);
-  if (q.kind === 'join' && q.order) return renderRef(q.order.ref);
-  if (q.kind === 'compound' && q.order) return q.order.column;
-  if (q.kind === 'derived' && q.order) return renderRef(q.order.ref);
-  return null;
+type OrderKeyText = { key: string; dir: 'asc' | 'desc' };
+
+function keysOf<S extends { dir: 'asc' | 'desc'; then?: S }>(order: S | undefined, text: (spec: S) => string): OrderKeyText[] {
+  const out: OrderKeyText[] = [];
+  for (let at = order; at; at = at.then) out.push({ key: text(at), dir: at.dir });
+  return out;
 }
 
-/** ` ORDER BY key DIR` — with NULL placement spelled out for SQLite, whose default is the opposite of QueryLens's. */
-function renderOrder(key: string, dir: 'asc' | 'desc', dialect: Dialect): string {
-  return ` ORDER BY ${key} ${dir.toUpperCase()}${dialect === 'sqlite' ? (dir === 'asc' ? ' NULLS LAST' : ' NULLS FIRST') : ''}`;
+/** The keys an ORDER BY sorts on, first one first, as the SELECT list names them — none without one. */
+export function orderKeysOf(q: ReadQuery): OrderKeyText[] {
+  switch (q.kind) {
+    case 'select':
+    case 'join':
+    case 'derived':
+      return keysOf(q.order, (o) => renderRef(o.ref));
+    case 'aggregate':
+      return keysOf(q.order, (o) => (o.by.k === 'col' ? renderRef(o.by.ref) : renderAgg(o.by.agg)));
+    case 'compound':
+      return keysOf(q.order, (o) => o.column);
+    case 'correlated':
+      return [];
+  }
+}
+
+/** Each visible sort key of a row, by its position in the output. A key that is not selected cannot be read back. */
+export function orderPositions(q: ReadQuery, tables: readonly TableSpec[]): number[] {
+  const out = outputKeys(q, tables);
+  return orderKeysOf(q).map((k) => out.indexOf(k.key)).filter((at) => at >= 0);
+}
+
+/** ` ORDER BY key DIR, …` — with NULL placement spelled out for SQLite, whose default is the opposite of QueryLens's. */
+function renderOrder(q: ReadQuery, dialect: Dialect): string {
+  const keys = orderKeysOf(q).map(
+    ({ key, dir }) => `${key} ${dir.toUpperCase()}${dialect === 'sqlite' ? (dir === 'asc' ? ' NULLS LAST' : ' NULLS FIRST') : ''}`,
+  );
+  return keys.length === 0 ? '' : ` ORDER BY ${keys.join(', ')}`;
 }
 
 /** The SELECT-list items of a read query, in output order — also the keys QueryLens names its result columns by. */
@@ -507,30 +539,30 @@ export function renderQuery(q: Query, dialect: Dialect = 'querylens'): string {
       const list = [q.proj === '*' ? '*' : q.proj.map(renderRef).join(', '), ...renderComputed(q.computed)]
         .filter((x) => x !== '')
         .join(', ');
-      const order = q.order ? renderOrder(renderRef(q.order.ref), q.order.dir, dialect) : '';
+      const order = renderOrder(q, dialect);
       return `SELECT ${q.distinct ? 'DISTINCT ' : ''}${list} FROM ${q.table}${renderWhere(q.where)}${order}${page(q.limit, q.offset)}`;
     }
     case 'aggregate': {
       const items = [...q.shownGroup.map(renderRef), ...q.aggs.map(renderAgg)].join(', ');
       const group = q.group.length > 0 ? ` GROUP BY ${q.group.map(renderRef).join(', ')}` : '';
       const having = q.having ? ` HAVING ${renderPred(q.having)}` : '';
-      const order = q.order ? renderOrder(orderKeyOf(q)!, q.order.dir, dialect) : '';
+      const order = renderOrder(q, dialect);
       return `SELECT ${q.distinct ? 'DISTINCT ' : ''}${items} FROM ${q.table}${renderJoins(q.joins)}${renderWhere(q.where)}${group}${having}${order}${page(q.limit, q.offset)}`;
     }
     case 'join': {
       const steps = renderJoins(q.joins);
-      const order = q.order ? renderOrder(renderRef(q.order.ref), q.order.dir, dialect) : '';
+      const order = renderOrder(q, dialect);
       return `SELECT ${q.distinct ? 'DISTINCT ' : ''}${[...q.proj.map(renderRef), ...renderComputed(q.computed)].join(', ')} FROM ${q.left}${steps}${renderWhere(q.where)}${order}${page(q.limit, q.offset)}`;
     }
     case 'compound': {
       const member = (m: MemberSelect) => `SELECT ${m.distinct ? 'DISTINCT ' : ''}${m.proj.map(renderRef).join(', ')} FROM ${m.table}${renderWhere(m.where)}`;
       const body = q.members.map((m, i) => (i === 0 ? member(m) : ` ${q.ops[i - 1].op.toUpperCase()}${q.ops[i - 1].all ? ' ALL' : ''} ${member(m)}`)).join('');
-      const order = q.order ? renderOrder(q.order.column, q.order.dir, dialect) : '';
+      const order = renderOrder(q, dialect);
       return `${body}${order}${page(q.limit, q.offset)}`;
     }
     case 'derived': {
       const list = q.proj === '*' ? '*' : q.proj.map(renderRef).join(', ');
-      const order = q.order ? renderOrder(renderRef(q.order.ref), q.order.dir, dialect) : '';
+      const order = renderOrder(q, dialect);
       const outer = `${renderWhere(q.where)}${order}${page(q.limit, q.offset)}`;
       if (q.form === 'subquery') return `SELECT ${list} FROM (${renderDerivedInner(q.inner)}) AS ${DERIVED}${outer}`;
       const names = q.inner.shape === 'grouped' ? ' (g, c)' : '';

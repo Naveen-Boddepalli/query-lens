@@ -22,6 +22,7 @@ import type {
   LimitClause,
   LockingClause,
   OrderByClause,
+  OrderKey,
   SelectItem,
   SelectList,
   SelectStatement,
@@ -29,7 +30,7 @@ import type {
   UpdateAssignment,
   UpdateStatement,
 } from './ast.ts';
-import { columnKey, selectItemKey, tableRefSql } from './ast.ts';
+import { columnKey, selectItemKey, sortKeysOf, sortKeysText, tableRefSql } from './ast.ts';
 import { aggregateKeyOf, exprToSql } from './print.ts';
 
 function selectItemNode(item: SelectItem, id: string): ASTNode {
@@ -274,13 +275,12 @@ function orderByNode(orderBy: OrderByClause): ASTNode {
     id: 'orderBy',
     kind: 'OrderBy',
     label: 'ORDER BY',
-    detail: `${orderBy.column} ${orderBy.direction === 'asc' ? 'ASC' : 'DESC'}`,
+    detail: sortKeysOf<OrderKey>(orderBy).map((k) => `${k.column} ${k.direction === 'asc' ? 'ASC' : 'DESC'}`).join(', '),
     span: orderBy.span,
-    children: [
-      orderBy.aggregate
-        ? exprNode(orderBy.aggregate, 'orderBy.expr')
-        : { id: 'orderBy.col', kind: 'Column', label: orderBy.column, span: orderBy.span },
-    ],
+    children: sortKeysOf<OrderKey>(orderBy).map((k, i) => {
+      const at = i === 0 ? 'orderBy' : `orderBy.${String(i)}`;
+      return k.aggregate ? exprNode(k.aggregate, `${at}.expr`) : { id: `${at}.col`, kind: 'Column', label: k.column, span: k.span };
+    }),
   };
 }
 
@@ -437,7 +437,7 @@ export function emitCompoundParseEvents(emit: Emit, ast: CompoundStatement): voi
   });
   if (ast.orderBy) {
     children.push(orderByNode({ ...ast.orderBy }));
-    emit(`Read the ORDER BY clause: it sorts the combined result by \`${ast.orderBy.column}\`, ${ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'} — once, after the SELECTs are combined.`, {
+    emit(`Read the ORDER BY clause: it sorts the combined result by ${ast.orderBy.thenBy ? sortKeysText(ast.orderBy) : `\`${ast.orderBy.column}\`, ${ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'}`} — once, after the SELECTs are combined.`, {
       stage: 'parse',
       ast: compoundRoot(ast, [...children]),
       span: ast.orderBy.span,
@@ -516,8 +516,10 @@ export function emitParseEvents(emit: Emit, ast: SelectStatement): void {
   if (ast.orderBy) {
     children.push(orderByNode(ast.orderBy));
     emit(
-      `Read the ORDER BY clause: sort by \`${ast.orderBy.column}\`, ${
-        ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'
+      `Read the ORDER BY clause: sort by ${
+        ast.orderBy.thenBy
+          ? `${sortKeysText(ast.orderBy)}. Each later key only breaks the ties the keys before it leave`
+          : `\`${ast.orderBy.column}\`, ${ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'}`
       }.`,
       { stage: 'parse', ast: root([...children], ast.span), span: ast.orderBy.span },
     );

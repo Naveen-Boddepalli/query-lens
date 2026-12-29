@@ -103,6 +103,8 @@ import type {
   JoinClause,
   LimitClause,
   LockingClause,
+  OrderByClause,
+  OrderKey,
   SelectItem,
   SelectList,
   SelectStatement,
@@ -490,6 +492,22 @@ function checkHavingValidity(
         : 'Without a GROUP BY the whole table is one group, so HAVING can only test aggregates.',
     );
   }
+}
+
+/**
+ * The keys after `ORDER BY`, separated by commas, each with its own `ASC` or `DESC`. `parseKey` reads one key and checks
+ * it against the query. The clause's span takes in its keyword, as LIMIT's does; each later key's is its own.
+ */
+function parseOrderKeys(c: Cursor, orderToken: Token, parseKey: () => Omit<OrderKey, 'direction'>): OrderByClause {
+  const keys: OrderKey[] = [];
+  do {
+    if (keys.length > 0) c.next(); // ','
+    const key = parseKey();
+    const dir = isKeyword(c.peek(), 'ASC', 'DESC') ? c.next() : undefined;
+    keys.push({ ...key, direction: dir?.upper === 'DESC' ? 'desc' : 'asc', span: { from: key.span.from, to: dir?.to ?? key.span.to } });
+  } while (c.peek().type === 'comma');
+  const [first, ...thenBy] = keys as [OrderKey, ...OrderKey[]];
+  return { ...first, span: { from: orderToken.from, to: keys.at(-1)!.span.to }, ...(thenBy.length > 0 ? { thenBy } : {}) };
 }
 
 /**
@@ -1868,32 +1886,19 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   if (c.peek().type === 'keyword' && c.peek().upper === 'ORDER') {
     const orderToken = c.next();
     c.expectKeyword('BY', 'after ORDER');
-    const key = parseOrderKey(c, select, groupBy, having, joins, from);
-    // SELECT DISTINCT returns each row once, so a row has no single value of a column that is not in the list
-    // to sort it by — PostgreSQL's rule, and the only one that keeps DISTINCT's answer well defined.
-    if (distinct && select.kind === 'columns' && !select.items.some((item) => selectItemKey(item) === key.column)) {
-      throw new ParseError(
-        `For SELECT DISTINCT, ORDER BY \`${key.column}\` must appear in the select list.`,
-        key.span,
-        'Add it to the list, or drop DISTINCT: each distinct row stands for many source rows, so a column that is not selected has no one value to sort it by.',
-      );
-    }
-    let direction: 'asc' | 'desc' = 'asc';
-    let end = key.span.to;
-    if (c.peek().type === 'keyword' && (c.peek().upper === 'ASC' || c.peek().upper === 'DESC')) {
-      const dir = c.next();
-      direction = dir.upper === 'ASC' ? 'asc' : 'desc';
-      end = dir.to;
-    }
-    // Spans the whole clause including the keyword, like LIMIT — unlike
-    // WHERE, whose span is its Expr's own and never includes "WHERE" itself.
-    orderBy = {
-      column: key.column,
-      direction,
-      ...(key.table === undefined ? {} : { table: key.table }),
-      ...(key.aggregate ? { aggregate: key.aggregate } : {}),
-      span: { from: orderToken.from, to: end },
-    };
+    orderBy = parseOrderKeys(c, orderToken, () => {
+      const key = parseOrderKey(c, select, groupBy, having, joins, from);
+      // SELECT DISTINCT returns each row once, so a row has no single value of a column that is not in the list
+      // to sort it by — PostgreSQL's rule, and the only one that keeps DISTINCT's answer well defined.
+      if (distinct && select.kind === 'columns' && !select.items.some((item) => selectItemKey(item) === key.column)) {
+        throw new ParseError(
+          `For SELECT DISTINCT, ORDER BY \`${key.column}\` must appear in the select list.`,
+          key.span,
+          'Add it to the list, or drop DISTINCT: each distinct row stands for many source rows, so a column that is not selected has no one value to sort it by.',
+        );
+      }
+      return key;
+    });
   }
 
   const limit = parseLimit(c);
@@ -2053,33 +2058,28 @@ function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
     c.expectKeyword('BY', 'after ORDER');
     const keys = first.select.kind === 'columns' ? first.select.items.map(selectItemKey) : null;
     const operator = ops[0]!.op.toUpperCase();
-    const token = c.peek();
-    if (token.type !== 'identifier' || (AGGREGATE_FNS.has(token.value.toUpperCase()) && c.peekAt(1).type === 'lparen')) {
-      c.guardScope(token);
-      throw new ParseError(
-        `After ${operator}, ORDER BY names a column of the combined result, found ${describe(token)}.`,
-        token,
-        `Name one of the first SELECT's columns${keys ? ` — ${keys.map((k) => `\`${k}\``).join(', ')}` : ''}; give a computed one a name with AS.`,
-      );
-    }
-    c.next();
-    const tail = parseQualifiedColumnTail(c, token);
-    const column = tail.table === undefined ? tail.name : `${tail.table}.${tail.name}`;
-    if (keys && !keys.includes(column)) {
-      throw new ParseError(
-        `\`${column}\` is not a column of the combined result.`,
-        { from: tail.from, to: tail.to },
-        `After ${operator}, ORDER BY sorts the rows of every SELECT together, so it names one of the result's columns — named by the first SELECT: ${keys.map((k) => `\`${k}\``).join(', ')}.`,
-      );
-    }
-    let direction: 'asc' | 'desc' = 'asc';
-    let end = tail.to;
-    if (isKeyword(c.peek(), 'ASC', 'DESC')) {
-      const dir = c.next();
-      direction = dir.upper === 'ASC' ? 'asc' : 'desc';
-      end = dir.to;
-    }
-    orderBy = { column, direction, span: { from: orderToken.from, to: end } };
+    orderBy = parseOrderKeys(c, orderToken, () => {
+      const token = c.peek();
+      if (token.type !== 'identifier' || (AGGREGATE_FNS.has(token.value.toUpperCase()) && c.peekAt(1).type === 'lparen')) {
+        c.guardScope(token);
+        throw new ParseError(
+          `After ${operator}, ORDER BY names a column of the combined result, found ${describe(token)}.`,
+          token,
+          `Name one of the first SELECT's columns${keys ? ` — ${keys.map((k) => `\`${k}\``).join(', ')}` : ''}; give a computed one a name with AS.`,
+        );
+      }
+      c.next();
+      const tail = parseQualifiedColumnTail(c, token);
+      const column = tail.table === undefined ? tail.name : `${tail.table}.${tail.name}`;
+      if (keys && !keys.includes(column)) {
+        throw new ParseError(
+          `\`${column}\` is not a column of the combined result.`,
+          { from: tail.from, to: tail.to },
+          `After ${operator}, ORDER BY sorts the rows of every SELECT together, so it names one of the result's columns — named by the first SELECT: ${keys.map((k) => `\`${k}\``).join(', ')}.`,
+        );
+      }
+      return { column, span: { from: tail.from, to: tail.to } };
+    });
   }
   const limit = parseLimit(c);
   refuseMidCompound(c);

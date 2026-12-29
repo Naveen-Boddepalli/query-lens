@@ -334,8 +334,8 @@ export interface SelectStatement {
    */
   having?: Expr;
   /**
-   * `ORDER BY key [ASC|DESC]` — one sort key. In a grouping query (plan.md §26 Feature 1, slice a) it sorts the
-   * *groups*, so the key is a grouped column or an aggregate, and the Sort sits above the aggregate.
+   * `ORDER BY key [ASC|DESC] [, key …]`. In a grouping query (plan.md §26 Feature 1, slice a) it sorts the
+   * *groups*, so each key is a grouped column or an aggregate, and the Sort sits above the aggregate.
    */
   orderBy?: OrderByClause;
   /** `LIMIT n [OFFSET m]` — non-negative whole numbers, checked at parse time. */
@@ -384,7 +384,8 @@ export interface LimitClause {
   span: Span;
 }
 
-export interface OrderByClause {
+/** One key of an `ORDER BY`: what to sort by, and which way. */
+export interface OrderKey {
   /**
    * The row key the Sort reads: a column's name — `table.column` in a query with a `JOIN`, whose rows are keyed
    * that way (plan.md §26 Feature 1, slice b) — or an aggregate's canonical text (`SUM(amount)`).
@@ -398,8 +399,34 @@ export interface OrderByClause {
    * computes it per group like any other — selected or not — and `column` is its key.
    */
   aggregate?: Extract<Expr, { kind: 'aggregate' }>;
-  /** Span of the whole clause, keyword included, for the "no column called X" check. */
   span: Span;
+}
+
+/** `ORDER BY key [ASC|DESC] [, key …]`: the first key, whose `span` is the whole clause, keyword included. */
+export interface OrderByClause extends OrderKey {
+  /** The keys after the first, in order: each decides only between rows equal on every key before it. */
+  thenBy?: OrderKey[];
+}
+
+/** Every key of an `ORDER BY`, or of a plan's `Sort`, the first one first. */
+export function sortKeysOf<K>(first: K & { thenBy?: readonly K[] }): K[] {
+  return [first, ...(first.thenBy ?? [])];
+}
+
+/** The keys in words, for the narration: "`age` descending, then `name` ascending". */
+export function sortKeysText(first: SortKey & { thenBy?: readonly SortKey[] }, quote = '`'): string {
+  return sortKeysOf<SortKey>(first)
+    .map((k) => `${quote}${k.column}${quote} ${k.direction === 'asc' ? 'ascending' : 'descending'}`)
+    .join(', then ');
+}
+
+/** What a sort needs of a key: the row key it reads, and which way. */
+export type SortKey = Pick<OrderKey, 'column' | 'direction'>;
+
+/** An `ORDER BY` as a plan's `Sort` holds it, without the parser's spans. */
+export function sortSpecOf(orderBy: OrderByClause): SortKey & { thenBy?: SortKey[] } {
+  const bare = ({ column, direction }: SortKey): SortKey => ({ column, direction });
+  return { ...bare(orderBy), ...(orderBy.thenBy ? { thenBy: orderBy.thenBy.map(bare) } : {}) };
 }
 
 /**
@@ -495,8 +522,8 @@ export interface CompoundStatement {
   kind: 'compound';
   members: SelectStatement[];
   ops: { op: SetOperator; all: boolean; span: Span }[];
-  /** A column of the result — one the first member names — to sort the combined rows by. */
-  orderBy?: { column: string; direction: 'asc' | 'desc'; span: Span };
+  /** Columns of the result — ones the first member names — to sort the combined rows by. */
+  orderBy?: OrderByClause;
   limit?: LimitClause;
   span: Span;
 }
