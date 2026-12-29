@@ -11,6 +11,10 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **SQL errors say what to write instead.** Common slips and SQL that QueryLens doesn't support, such as `SELCT`,
+  `==`, double-quoted text, `SELECT TOP 5`, `CASE` and a multi-row `INSERT`, now come with a hint. What parses is
+  unchanged.
+
 - **Skip to content.** The first tab stop on every page now jumps past the header, and every page has one `main`
   landmark for screen readers.
 
