@@ -41,6 +41,12 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   B+Tree invariants, though its shape is often not the one a build would pack. Without the log every statement still
   builds its trees from the rows, so no pinned page count moves.
 
+### Fixed
+
+- **The npm packages build again.** Two copies in the engine used `structuredClone`, which the engine package's
+  language-only settings do not include, so `pnpm build:packages` failed. CI now builds all three packages and runs
+  each one.
+
 ## [5.0.0] - 2026-12-10
 
 The first two releases of the **v5** plan (plan.md §29) — 5.0, *Honest again* (W1, V1, V2), and 5.1, *Two sessions*

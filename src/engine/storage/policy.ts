@@ -54,6 +54,22 @@ export interface BufferState {
   ghost?: number[];
 }
 
+/**
+ * A copy that shares nothing a policy changes in place. Written out rather than `structuredClone`d: that is a host
+ * function, and the engine is built for npm against the language alone (`packages/engine/tsconfig.build.json`).
+ */
+export function copyBufferState(state: BufferState): BufferState {
+  return {
+    ...state,
+    frames: state.frames.map((f) => ({ ...f })),
+    ...(state.history && {
+      history: Object.fromEntries(Object.entries(state.history).map(([page, times]) => [page, [...times]])),
+    }),
+    ...(state.queues && { queues: { ...state.queues } }),
+    ...(state.ghost && { ghost: [...state.ghost] }),
+  };
+}
+
 /** Postgres caps `usage_count` at 5. Same here. */
 export const USAGE_COUNT_CAP = 5;
 
