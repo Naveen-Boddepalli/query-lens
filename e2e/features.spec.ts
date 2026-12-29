@@ -273,6 +273,25 @@ test('the external merge sort sandbox trades memory for I/O', async ({ page }) =
   await expect(run).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('replacement selection makes longer runs, and a link keeps the choice (plan.md §29.5 V6)', async ({ page }) => {
+  await page.goto('/tools/sort');
+  const stat = (label: string) => page.getByLabel('Readout').getByText(label, { exact: true }).locator('..');
+  await expect(stat('Initial runs').getByText('6', { exact: true })).toBeVisible();
+
+  await page.getByRole('radiogroup', { name: 'Run generation' }).getByRole('radio', { name: 'Replacement' }).click();
+  await expect(stat('Initial runs').getByText('3', { exact: true })).toBeVisible();
+  await expect(stat('Page I/Os').getByText('100', { exact: true })).toBeVisible();
+  await expect(page.getByRole('table', { name: /Replacement selection/ }).getByRole('row')).toHaveCount(33);
+  await expect.poll(() => page.url()).toMatch(/[?&]runs=replacement/);
+
+  await page.getByRole('radiogroup', { name: 'Arrival order' }).getByRole('radio', { name: 'Sorted' }).click();
+  await expect(stat('Initial runs').getByText('1', { exact: true })).toBeVisible();
+  await expect.poll(() => page.url()).toMatch(/[?&]order=sorted/);
+
+  await page.reload();
+  await expect(stat('Merge passes').getByText('0', { exact: true })).toBeVisible();
+});
+
 test('the hash join sandbox partitions, spills, and shows a bucket collision', async ({ page }) => {
   // 12 build keys, 4 buffer pages → build side doesn't fit, forcing a spill.
   await page.goto('/tools/hash-join?build=12&probe=20&page=2&mem=4&seed=1');
@@ -484,6 +503,25 @@ test('latch crabbing: lock coupling blocks threads less than naive latching on t
   await expect(page.getByRole('cell', { name: 'blocked' }).first()).toBeVisible();
   await expect(stat('Ticks blocked').getByText('30', { exact: true })).toBeVisible();
   await expect.poll(() => page.url()).toMatch(/[?&]timeline=naive/);
+});
+
+test('the trie sandbox looks a key up in both trees, and an insert grows a node (plan.md §29.5 V7)', async ({ page }) => {
+  await page.goto('/tools/trie?set=dense&n=16');
+  await expect(page.getByRole('heading', { name: 'Trie and radix tree' })).toBeVisible();
+  const stat = (label: string) => page.getByLabel('Readout').getByText(label, { exact: true }).locator('..');
+  await expect(stat('Radix nodes visited').getByText('1', { exact: true })).toBeVisible();
+  await expect(stat('Trie nodes visited').getByText('4', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Insert the next key' }).click();
+  await expect(page.getByText(/found a full Node16, so the node was copied into a Node48/)).toBeVisible();
+  await expect.poll(() => page.url()).toMatch(/[?&]n=17/);
+
+  // A key that is not there, then something that is not a key.
+  await page.getByLabel('Key to find').fill('9999');
+  await expect(page.getByText(/and does not find it/)).toBeVisible();
+  await expect.poll(() => page.url()).toMatch(/[?&]q=9999/);
+  await page.getByLabel('Key to find').fill('nope');
+  await expect(page.getByText('That is not a key of this kind.')).toHaveCount(2);
 });
 
 test('vector index: brute force, IVF and HNSW, scored by distances computed and recall, on the same seeded points', async ({ page }) => {

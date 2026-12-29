@@ -923,6 +923,7 @@ const LESSON_METADATA: Record<string, { difficulty: LessonDifficulty; category: 
   'lsm-tree': { difficulty: 'Advanced', category: 'Storage' },
   'row-vs-column': { difficulty: 'Intermediate', category: 'Storage' },
   'latch-crabbing': { difficulty: 'Advanced', category: 'Storage' },
+  'trie': { difficulty: 'Intermediate', category: 'Storage' },
   'vector-index': { difficulty: 'Advanced', category: 'Storage' },
   'lock-table': { difficulty: 'Intermediate', category: 'Storage' },
   'dirty-read': { difficulty: 'Intermediate', category: 'Storage' },

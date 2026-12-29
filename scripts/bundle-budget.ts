@@ -559,6 +559,9 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    /tools/concurrency 228 → 232, /tools/schedule 239 → 242, /tools/join-order 212 → 216, /tools/histograms
  *    219 → 222, /tools/latch-crabbing 216 → 220, /docs/concepts/btree 235 → 238, /docs/concepts/buffer-pool
  *    214 → 217.
+ *  - 2026-12-29, replacement selection and the trie tool (plan.md §29.5 V6, V7): the tool, lesson and challenge lists
+ *    every page can search grew, which left some routes under 0.5 kB of slack, and CI builds about 0.2 kB bigger than a
+ *    laptop. Measured + 2, rounded up: /assignments/new 208 → 210, /tools/page 215 → 217, /docs and its essays 207 → 209.
  *  - 2026-12-29, hints for refused SQL (`parser/hints.ts`): about 1.4 kB in every route that loads the parser. Those
  *    left over budget, or under the 0.5 kB CI's bigger build needs, go to measured + 3, rounded up: /trace 211 → 216,
  *    /practice 219 → 223, /assignments/new 208 → 213, /tools/page 215 → 220, /tools/schedule 242 → 245,
@@ -568,6 +571,9 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *    0.1 kB over and six more were left under the 0.5 kB CI's bigger build needs; all ten go up by 2 or 3.
  *  - 2026-12-29, the subquery fixes, SQL hints and skip link together: /tools/isolation measured 227.0 and
  *    /tools/concurrency 231.7, so measured + 3, rounded up: 227 → 230 and 232 → 235.
+ *  - 2026-12-29, all of the above with the trie and replacement-selection lessons and challenges: measured + 3, rounded
+ *    up, for the three routes left over or too close: /learn/:id 251 → 255, /challenges 237 → 241, /challenges/:id
+ *    358 → 361.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 210, note: 'the landing page' },
@@ -575,15 +581,15 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/stages', roots: ['src/ui/StagesLayout.tsx', P('StagesIndex')], kb: 210, note: 'the stage explainers, index' },
   { route: '/stages/:id', roots: ['src/ui/StagesLayout.tsx', P('StagePage')], kb: 248, note: 'one stage explainer' },
   { route: '/learn', roots: [P('LearnPage')], kb: 123, note: 'the lesson track' },
-  { route: '/learn/:id', roots: [P('LessonPage')], kb: 251, note: 'one lesson' },
+  { route: '/learn/:id', roots: [P('LessonPage')], kb: 255, note: 'one lesson' },
   { route: '/examples', roots: [P('ExamplesPage')], kb: 117, note: 'preset queries' },
   { route: '/gallery', roots: [P('GalleryPage')], kb: 210, note: 'named moments' },
   { route: '/compare', roots: [P('ComparePage')], kb: 225, note: 'index vs scan, policy vs policy, hash vs sort, join algorithms, B+Tree vs. LSM, apply vs. unnest' },
   { route: '/trace', roots: [P('TracePage')], kb: 216, note: 'the trace inspector' },
   { route: '/progress', roots: [P('ProgressPage')], kb: 125, note: 'the progress dashboard' },
   { route: '/practice', roots: [P('PracticePage')], kb: 223, note: 'generated questions with engine-computed answers, and a Leitner schedule' },
-  { route: '/challenges', roots: [P('ChallengesPage')], kb: 237, note: 'challenge index' },
-  { route: '/challenges/:id', roots: [P('ChallengePage')], kb: 358, note: 'one challenge' },
+  { route: '/challenges', roots: [P('ChallengesPage')], kb: 241, note: 'challenge index' },
+  { route: '/challenges/:id', roots: [P('ChallengePage')], kb: 361, note: 'one challenge' },
   { route: '/settings', roots: [P('SettingsPage')], kb: 119, note: 'preferences' },
   { route: '/study', roots: [P('StudyPage')], kb: 124, note: 'the §9 study runner (unlisted); the instrument travels in the link, not the bundle (§25.4 A2)' },
   { route: '/assignments/new', roots: [P('AssignmentsNewPage')], kb: 213, note: 'assignment-link builder' },
@@ -612,6 +618,7 @@ export const ROUTES: readonly RouteBudget[] = [
   { route: '/tools/lsm', roots: [T('LsmToolPage')], kb: 131, note: 'log-structured merge-tree sandbox' },
   { route: '/tools/hash-index', roots: [T('HashIndexToolPage')], kb: 130, note: 'extendible and linear hashing sandbox' },
   { route: '/tools/columnar', roots: [T('ColumnarToolPage')], kb: 129, note: 'NSM/DSM/PAX row vs. column storage sandbox' },
+  { route: '/tools/trie', roots: [T('TrieToolPage')], kb: 129, note: 'a plain trie beside an adaptive radix tree (plan.md §29.5 V7)' },
   { route: '/tools/vector-index', roots: [T('VectorIndexToolPage')], kb: 129, note: 'brute force vs. IVF vs. HNSW vector search' },
   { route: '/tools/latch-crabbing', roots: [T('LatchCrabbingToolPage')], kb: 220, note: 'latch crabbing: naive vs. lock coupling vs. optimistic coupling on a scripted B+Tree workload' },
   { route: '/docs', roots: ['src/ui/DocsLayout.tsx', '_docs'], kb: 210, note: 'the docs shell and every prose page (one shared chunk)' },
@@ -643,6 +650,7 @@ const SETTINGS_TOOL_CHECKS: readonly (readonly [string, number, string])[] = [
   ['lsm', 7, 'the LSM tree planner'],
   ['columnar', 6, 'the row-and-column layout planner'],
   ['latch-crabbing', 7, 'the latch-crabbing workload and planner'],
+  ['trie', 5, 'the trie and the adaptive radix tree'],
   ['vector-index', 7, 'the brute-force, IVF and HNSW search'],
   ['buffer-pool', 5, 'the buffer-pool trace and its policies'],
   ['planner', 4, 'the planner’s rewrite-rule pipeline'],

@@ -47,6 +47,15 @@ export interface LatchScenario {
   timeline?: 'naive' | 'crabbing' | 'optimistic';
 }
 
+export interface TrieScenario {
+  tool: 'trie';
+  set: 'dense' | 'sparse' | 'words';
+  n: number;
+  seed: number;
+  /** The key looked up; the last one inserted when left out. */
+  q?: string;
+}
+
 export interface VectorScenario {
   tool: 'vector-index';
   n: number;
@@ -66,6 +75,9 @@ export interface SortScenario {
   page: number;
   mem: number;
   seed: number;
+  /** Left out of the link when they are the tool's defaults. */
+  order?: 'sorted' | 'reversed';
+  runs?: 'replacement';
 }
 
 export interface HashJoinScenario {
@@ -117,6 +129,7 @@ export type StorageScenario =
   | HashIndexScenario
   | ColumnarScenario
   | LatchScenario
+  | TrieScenario
   | VectorScenario
   | PageScenario
   | SortScenario
@@ -156,12 +169,19 @@ export const STORAGE_SCENARIOS = {
   latchCrowdedOptimistic: { tool: 'latch-crabbing', fanout: 4, threads: 4, ops: 6, seed: 1, timeline: 'optimistic' },
   latchQuiet: { tool: 'latch-crabbing', fanout: 5, threads: 2, ops: 2, seed: 1, timeline: 'optimistic' },
 
+  // — Tries —
+  trieNames: { tool: 'trie', set: 'words', n: 40, seed: 1, q: 'employee_date' },
+  trieGrows: { tool: 'trie', set: 'dense', n: 17, seed: 1 },
+  trieSplits: { tool: 'trie', set: 'dense', n: 257, seed: 1, q: '5' },
+  trieFull: { tool: 'trie', set: 'dense', n: 256, seed: 1 },
+
   // — Nearest neighbours —
   vectorBig: { tool: 'vector-index', n: 400, k: 20, seed: 1 },
 
   // — External merge sort —
   sortTight: { tool: 'sort', n: 32, page: 2, mem: 3, seed: 1 },
   sortRoomy: { tool: 'sort', n: 32, page: 2, mem: 6, seed: 1 },
+  sortReplacement: { tool: 'sort', n: 32, page: 2, mem: 3, seed: 1, runs: 'replacement' },
   sortFits: { tool: 'sort', n: 8, page: 2, mem: 6, seed: 1 },
 
   // — Grace hash join —
@@ -230,6 +250,12 @@ export function storageHref(scenario: StorageScenario): string {
       p.set('seed', String(scenario.seed));
       if (scenario.timeline !== undefined) p.set('timeline', scenario.timeline);
       break;
+    case 'trie':
+      p.set('set', scenario.set);
+      p.set('n', String(scenario.n));
+      if (scenario.set !== 'dense') p.set('seed', String(scenario.seed));
+      if (scenario.q !== undefined) p.set('q', scenario.q);
+      break;
     case 'vector-index':
       p.set('n', String(scenario.n));
       p.set('k', String(scenario.k));
@@ -244,6 +270,8 @@ export function storageHref(scenario: StorageScenario): string {
       p.set('page', String(scenario.page));
       p.set('mem', String(scenario.mem));
       p.set('seed', String(scenario.seed));
+      if (scenario.order !== undefined) p.set('order', scenario.order);
+      if (scenario.runs !== undefined) p.set('runs', scenario.runs);
       break;
     case 'hash-join':
       p.set('build', String(scenario.build));

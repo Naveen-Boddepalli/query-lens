@@ -140,8 +140,8 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
       {
         id: 'external-sort',
         title: 'Sort more than fits in memory',
-        minutes: 4,
-        summary: 'Run generation, then merge passes: a sort’s cost is a number of passes, and memory is what sets it.',
+        minutes: 5,
+        summary: 'Run generation, then merge passes: a sort’s cost is a number of passes, set by memory and by how long the runs are.',
       },
       {
         id: 'hash-join',
@@ -211,6 +211,12 @@ export const LESSON_GROUPS: readonly LessonGroup[] = [
         minutes: 5,
         summary:
           'Many threads inserting into one B+Tree: hold the whole path, release each page as soon as it is safe, or latch nothing until the write.',
+      },
+      {
+        id: 'trie',
+        title: 'Follow the bytes: tries and radix trees',
+        minutes: 5,
+        summary: 'An index that never compares whole keys, and the three changes that make it small enough to use.',
       },
       {
         id: 'vector-index',

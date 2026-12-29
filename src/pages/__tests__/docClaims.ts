@@ -106,7 +106,6 @@ const BUSHY_ONE_FORCED_ALGORITHM = holds(() => {
     /joins\.every\(\(j\) => [^;]*j\.algorithm === algorithm/.test(source)
   );
 });
-const NO_TRIE = [{ kind: 'no-route', path: '/tools/trie' } as const, absent(/\b(radixTree|RadixTree|adaptiveRadix|TrieNode)\b/)];
 const SQL_DECLINED = {
   window: refused(['SELECT name, ROW_NUMBER() OVER (ORDER BY id) FROM customers']),
   recursive: refused(['WITH RECURSIVE r AS (SELECT * FROM orders) SELECT * FROM r']),
@@ -160,21 +159,15 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
   },
   {
     where: 'course-map: Filters, tries, vector indexes',
-    text: 'Tries; vector indexes at real dimensionality and scale',
+    text: 'Vector indexes at real dimensionality and scale',
     claims: [
-      { phrase: 'Tries', probes: NO_TRIE },
-      { phrase: 'vector indexes at real dimensionality and scale', probes: [prose('a scale, not a mechanism: F6’s index is a teaching size by decision (plan.md §29.9)')] },
+      { phrase: 'Vector indexes at real dimensionality and scale', probes: [prose('a scale, not a mechanism: F6’s index is a teaching size by decision (plan.md §29.9)')] },
     ],
   },
   {
     where: 'course-map: Index concurrency',
     text: "The Playground's two sessions wait a whole statement at a time, so they never contest a latch",
     claims: [{ phrase: 'wait a whole statement at a time, so they never contest a latch', probes: WHOLE_STATEMENTS }],
-  },
-  {
-    where: 'course-map: Sorting and aggregation',
-    text: 'Replacement-selection sorts',
-    claims: [{ phrase: 'Replacement-selection sorts', probes: [absent(/\b(replacementSelection|ReplacementSelection|'replacement-selection')/)] }],
   },
   {
     where: 'course-map: Joins',
@@ -253,11 +246,6 @@ export const CLAIMING_PLACES: readonly ClaimingPlace[] = [
       { phrase: 'no recursive CTEs', probes: [SQL_DECLINED.recursive] },
       { phrase: 'no DDL', probes: [SQL_DECLINED.ddl] },
     ],
-  },
-  {
-    where: 'course-map: biggest holes',
-    text: '- **Tries** are absent.',
-    claims: [{ phrase: '**Tries** are absent', probes: NO_TRIE }],
   },
 
   // `limits.mdx`'s *What's out of scope entirely*.

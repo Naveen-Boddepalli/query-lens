@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 /**
  * The challenges for the sort, the hash join, the join order, the slotted page, hash indexes, the LSM tree, columnar
- * layouts, latch crabbing and the vector index — and for the older sandboxes: the buffer pool, the planner's rules,
+ * layouts, latch crabbing, the trie and the vector index — and for the older sandboxes: the buffer pool, the planner's rules,
  * the B+Tree and the isolation matrix. Not queries and not scripts: the player sets a few things — the same ones the
  * tool itself takes — and the check is a predicate over what the tool's own driver makes of them.
  *
@@ -37,6 +37,7 @@ export type SettingsTool =
   | 'lsm'
   | 'columnar'
   | 'latch-crabbing'
+  | 'trie'
   | 'vector-index'
   | 'buffer-pool'
   | 'planner'
@@ -147,6 +148,46 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
         An external sort is one read and one write of the data, and memory only changes how quickly. Its cost is a number
         of passes, and memory sets the number: too few buffer pages leave more runs than one merge can take, and every
         extra pass reads and writes every page again.
+      </>
+    ),
+  },
+  {
+    id: 'longer-runs-fewer-passes',
+    title: 'Save a merge pass without more memory',
+    group: 'storage',
+    tool: 'sort',
+    brief: (
+      <>
+        This sort has <strong>three</strong> buffer pages and will get no more, so it can only merge two runs at a time.
+        Sort at least 56 shuffled records in <strong>at most two</strong> merge passes.
+      </>
+    ),
+    hint: (
+      <>
+        Two passes of two-way merging can take four runs at most. Loading and sorting makes runs of exactly one memory,
+        and even with four records to a page that is five runs. Pass 0 has another way to make them.
+      </>
+    ),
+    needs: 'at least 56 records, and at most two merge passes',
+    controls: [
+      { kind: 'number', key: 'n', label: 'Records', min: 6, max: 64 },
+      { kind: 'number', key: 'page', label: 'Records per page', min: 2, max: 4 },
+      {
+        kind: 'select',
+        key: 'runs',
+        label: 'Run generation',
+        options: [
+          { value: 'load-sort', label: 'Load and sort' },
+          { value: 'replacement', label: 'Replacement selection' },
+        ],
+      },
+    ],
+    starter: { n: '56', page: '4', runs: 'load-sort' },
+    misconception: (
+      <>
+        A run cannot be longer than memory. It can: a record leaves memory as soon as it is written, and its place goes
+        to the next one, which often still fits the same run. On random records replacement selection&rsquo;s runs
+        average twice the memory.
       </>
     ),
   },
@@ -850,6 +891,46 @@ export const SETTINGS_CHALLENGES: SettingsChallenge[] = [
         Optimistic means never waiting, so it must win. It swaps waiting for restarts, and a restart is the whole
         descent again: with two threads that hardly meet, crabbing finishes first. It is a bet that conflicts are rare
         or cheap, and it pays where the queue behind a latch would have been longer than the restarts.
+      </>
+    ),
+  },
+  {
+    id: 'nine-bytes-a-key',
+    title: 'Index a key in nine bytes',
+    group: 'storage',
+    tool: 'trie',
+    brief: (
+      <>
+        One pointer is 8 bytes, so an index over <em>n</em> keys can hardly take less than 8 bytes for each. Choose the
+        keys and how many to insert so that the adaptive radix tree takes <strong>under 9 bytes a key</strong>.
+      </>
+    ),
+    hint: (
+      <>
+        What costs memory is an empty place in a node. Which keys fill a node completely? Then count how many the
+        biggest node holds.
+      </>
+    ),
+    needs: 'at least two keys, and under 9 bytes of radix tree for each',
+    controls: [
+      {
+        kind: 'select',
+        key: 'set',
+        label: 'Kind of key',
+        options: [
+          { value: 'words', label: 'Column names' },
+          { value: 'dense', label: 'Numbers in a row' },
+          { value: 'sparse', label: 'Random numbers' },
+        ],
+      },
+      { kind: 'number', key: 'n', label: 'Keys', min: 1, max: 300 },
+    ],
+    starter: { set: 'words', n: '40' },
+    misconception: (
+      <>
+        A bigger node wastes more memory. A Node256 is the biggest of the four and, when it is full, the cheapest for
+        each key: one header shared by 256 pointers. It is wasteful only when it is empty, and an adaptive tree does not
+        use one until 49 children need it.
       </>
     ),
   },

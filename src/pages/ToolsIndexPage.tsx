@@ -96,6 +96,17 @@ const TOOLS: ToolItem[] = [
       'Extendible hashing (a directory that doubles, buckets with local depth) and linear hashing (round-robin split pointer). See why neither can answer range queries.',
   },
   {
+    id: 'trie',
+    title: 'Trie and radix tree',
+    href: '/tools/trie',
+    category: 'indexing',
+    topic: 'Indexing',
+    difficulty: 'Intermediate',
+    metric: 'Node4, 16, 48 & 256',
+    description:
+      'Look a key up byte by byte in a plain trie and in an adaptive radix tree. Insert keys until a node grows, and compare the memory each tree spends per key.',
+  },
+  {
     id: 'vector-index',
     title: 'Vector index (HNSW / IVF)',
     href: '/tools/vector-index',

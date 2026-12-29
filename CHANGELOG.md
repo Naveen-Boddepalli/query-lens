@@ -11,6 +11,16 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Tries** (plan.md §29.5 V7). A new tool, `/tools/trie`, looks a key up byte by byte in a plain trie and in an
+  adaptive radix tree over the same keys. Insert keys to see a node grow from 4 to 16, 48 and 256 children or a
+  compressed path split, and compare the memory for each key. It has a lesson and the *Index a key in nine bytes*
+  challenge.
+
+- **Replacement selection** (plan.md §29.5 V6). `/tools/sort` can make its first runs by writing the smallest record
+  that still fits and reading the next into its place: on shuffled records the runs average twice the memory, so there
+  are fewer to merge. A table shows each step. Records can also arrive sorted (one run) or reversed (no gain). The
+  external-sort lesson and the *Save a merge pass without more memory* challenge use it.
+
 - **SQL errors say what to write instead.** Common slips and SQL that QueryLens doesn't support, such as `SELCT`,
   `==`, double-quoted text, `SELECT TOP 5`, `CASE` and a multi-row `INSERT`, now come with a hint. What parses is
   unchanged.

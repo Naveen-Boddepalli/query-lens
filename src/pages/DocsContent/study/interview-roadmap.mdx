@@ -74,7 +74,8 @@ node splits, delete until it merges, and watch the invariants hold. In the Playg
 scan and read the *Index* panel; step through the [B+Tree split](/learn/btree-split) lesson, then
 [find where a tree gets its third level](/challenges/third-level). For the
 alternatives, the [hash-index lesson](/learn/hash-index) shows why a hash cannot scan a range, and the
-[LSM-tree lesson](/learn/lsm-tree) what writing to sorted files costs and buys.
+[LSM-tree lesson](/learn/lsm-tree) what writing to sorted files costs and buys. The
+[trie lesson](/learn/trie) follows a key byte by byte instead of comparing it.
 
 **Explain.**
 
@@ -83,6 +84,7 @@ alternatives, the [hash-index lesson](/learn/hash-index) shows why a hash cannot
 - What happens on a leaf split? A merge or borrow? How does the root grow and shrink?
 - What is an index over a column that *repeats* — how do the entries stay distinct?
 - An index on `(a, b)`: which of `a = 1`, `b = 2`, `a = 1 AND b > 5` can use it? Why? (The leftmost-prefix rule.)
+- How does a radix tree find a key without comparing it to others? What do its four node sizes save?
 - What is a covering index? Why is `SELECT a, b … WHERE a = 1` cheaper with one?
 - How does `UNIQUE` work — what does an `INSERT` do that a plain index would not?
 - When is an index *worse* than a scan? (In the Custom database, index a column with only two values and read the optimizer's cost note.)
@@ -92,6 +94,7 @@ alternatives, the [hash-index lesson](/learn/hash-index) shows why a hash cannot
 [the range leap](/challenges/range-leap), and [the selective end of a skew](/challenges/needle-in-the-skew).
 In [Compare](/compare) run *Index vs. sequential scan*, then *Index build*. For the alternatives,
 [split a bucket that did not overflow](/challenges/split-the-other-bucket),
+[index a key in nine bytes](/challenges/nine-bytes-a-key),
 [get cheap writes and cheap reads](/challenges/cheap-writes-cheap-reads) and
 [write less than you were asked to](/challenges/write-amp-below-one).
 
@@ -107,12 +110,14 @@ In [Compare](/compare) run *Index vs. sequential scan*, then *Index build*. For 
 - Nested-loop, hash, sort-merge, index nested-loop: what does each read, and when does each win?
 - Why does an index join beat a hash join with a tiny outer side — and lose with a big one?
 - How does an external merge sort work with M pages of memory and N pages of data? How many passes?
+- What does replacement selection do to the length of the runs, and when does it not help?
 - Hash aggregate vs sort aggregate: what is the memory and I/O difference? When is the sorted output free?
 - What does the Volcano (iterator) model mean, and what does it cost per row?
 - Why does a `LIMIT` above a hash-based `DISTINCT` stop early but not above a sort-based one?
 
 **Check.** [Hash beats loop](/challenges/hash-beats-loop) and [the sort spill](/challenges/sort-spill); then
-[sort in a single merge pass](/challenges/one-merge-pass) and
+[sort in a single merge pass](/challenges/one-merge-pass),
+[save a merge pass without more memory](/challenges/longer-runs-fewer-passes) and
 [give a join more memory and make it slower](/challenges/more-memory-more-io).
 
 ## Week 4 — The optimizer
