@@ -257,6 +257,9 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
+    // The fuzz tests replay hundreds of schedules: a few seconds each alone, and well past Vitest's 5 s default when
+    // the suite shares its CPU. No test here asserts how long it takes, so the limit is only there to stop a hang.
+    testTimeout: 60_000,
     // `src/`, the `bin/` CLI and `scripts/` (the study kit's researcher CLI,
     // plan.md §25.4 A2), `oracle/` (the SQLite differential + metamorphic
     // suites, §25.4 A1 — Node-only, since it drives `node:sqlite`), and

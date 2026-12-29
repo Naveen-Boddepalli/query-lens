@@ -210,6 +210,17 @@ jobs:
       - name: CLI JSON Mode
         run: pnpm querylens "SELECT * FROM orders WHERE id = 1" --dataset orders --json
 
+      # The npm packages are compiled with narrower settings than the app (no DOM, no Node types in the engine), so a
+      # green typecheck does not mean they build. Without this, that first shows on a release tag.
+      - name: Build the npm packages
+        run: pnpm build:packages
+
+      - name: Built packages run
+        run: |
+          node --input-type=module -e "import { runQuery, DATASETS, DEFAULT_ENGINE_OPTIONS } from './packages/engine/dist/index.js'; const r = runQuery('SELECT * FROM users WHERE id = 5', DATASETS.users.make(), DEFAULT_ENGINE_OPTIONS); if (r.rows.length !== 1 || r.error) process.exit(1);"
+          node packages/cli/dist/bin/querylens.js "SELECT * FROM users WHERE id = 5" --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{ if (JSON.parse(s).rows.length !== 1) process.exit(1); })"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' | node packages/mcp/dist/mcp/server.js | grep -q '"name":"querylens"'
+
   # Three shards, each on its own runner. One runner ran all ~600 tests on a single worker (a private
   # repository's runner has 2 vCPUs, so Playwright starts one) and sat at this job's 20 minutes: after
   # the v2 merge most runs timed out at ~560 of 608 tests, and Playwright 1.64 made each test about a

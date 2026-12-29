@@ -121,8 +121,20 @@ export function emptyTable(): LockTableState {
   return { holders: {}, waiters: {}, aborted: [], startOrder: {}, nextOrder: 0 };
 }
 
+/**
+ * The table a step starts from: the caller's is never changed. Written out, not `structuredClone`d, which is a host
+ * function (see `copyBufferState`).
+ */
 function clone(state: LockTableState): LockTableState {
-  return structuredClone(state);
+  return {
+    ...state,
+    holders: Object.fromEntries(Object.entries(state.holders).map(([resource, held]) => [resource, held.map((h) => ({ ...h }))])),
+    waiters: Object.fromEntries(
+      Object.entries(state.waiters).map(([resource, queue]) => [resource, queue.map((w) => ({ ...w, waitingOn: [...w.waitingOn] }))]),
+    ),
+    aborted: [...state.aborted],
+    startOrder: { ...state.startOrder },
+  };
 }
 
 /**

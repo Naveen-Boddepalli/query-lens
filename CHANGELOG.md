@@ -11,6 +11,9 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 
 ### Added
 
+- **Skip to content.** The first tab stop on every page now jumps past the header, and every page has one `main`
+  landmark for screen readers.
+
 - **Safe snapshots and early SSI aborts** (plan.md §29.5 V5). In Transaction schedules, a report can use
   `BEGIN READ ONLY DEFERRABLE` to wait for a safe snapshot and skip SIREAD marks. SSI now rolls back a pivot
   as soon as the second edge and commit order establish the conflict. Try *Safe report* and *Early pivot*,
@@ -49,6 +52,9 @@ Work toward **v5** (plan.md §29), on `version/v5`.
 - **`SELECT *` returned an extra column** (`subquery#1`) when its `WHERE` compared with a correlated subquery.
 - The SQLite oracle has a new suite, `oracle/nesting.test.ts`, that nests conditions and subqueries at random. It found
   both.
+- **The npm packages build again.** Two copies in the engine used `structuredClone`, which the engine package's
+  language-only settings do not include, so `pnpm build:packages` failed. CI now builds all three packages and runs
+  each one.
 
 ## [5.0.0] - 2026-12-10
 
