@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [5.1.0] - 2026-12-29
+## [5.1.0] - 2026-12-30
 
 The next two releases of the **v5** plan (plan.md §29) in one version: 5.2, *One disk* (K1, K3), and 5.3, *Exact where
 it is half built* (V3–V7). The plan's own 5.1 shipped in 5.0.0, so the plan's numbers and the versions differ from here

@@ -1,7 +1,7 @@
 # Project Plan: QueryLens — Interactive Database Internals Visualizer
 
-**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28 · v5 in progress — §29; its 5.0 and 5.1 released as **5.0.0** (2026-12-10), its 5.2 (without K2) and 5.3 as **5.1.0** (2026-12-29)
-**Last Updated**: 2026-12-29
+**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28 · v5 in progress — §29; its 5.0 and 5.1 released as **5.0.0** (2026-12-10), its 5.2 (without K2) and 5.3 as **5.1.0** (2026-12-30)
+**Last Updated**: 2026-12-30
 
 ## Executive Summary
 QueryLens is a 100% client-side, interactive database internals visualizer built for educational purposes. It executes real SQL queries inside the browser (zero server), rendering step-by-step visualizations of parsing, query planning, B+Tree index traversal, buffer pool eviction, locking, and execution. Designed specifically for students and educators, QueryLens focuses on pedagogical clarity over enterprise performance.
