@@ -612,9 +612,11 @@ test('the planner sandbox plans a real JOIN against its authors/posts demo table
   await expect(optimized.getByText(/Join \(hash\)/)).toBeVisible();
   await expect(page.getByText(/^join-algorithm-selection — /)).toContainText(/hash join chosen by cost/);
 
-  // An unqualified column once the query joins two tables is a real parse error.
-  await page.getByLabel('SQL query').fill('SELECT name FROM authors JOIN posts ON authors.id = posts.authorId');
-  await expect(page.getByText(/needs a table name/)).toBeVisible();
+  // A plain name one of the two tables has is found there (plan.md §30 E4); one both have is a real parse error.
+  await page.getByLabel('SQL query').fill('SELECT name FROM authors LEFT JOIN posts ON authors.id = authorId AND posts.id > 3');
+  await expect(canonical.getByText(/posts\.id > 3/)).toBeVisible();
+  await page.getByLabel('SQL query').fill('SELECT id FROM authors JOIN posts ON authors.id = posts.authorId');
+  await expect(page.getByText(/`?id`? is ambiguous/)).toBeVisible();
 });
 
 test('the planner sandbox plans NOT EXISTS as an anti-join, and picks its algorithm by cost (plan.md §27.5 S1)', async ({ page }) => {

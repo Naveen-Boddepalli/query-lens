@@ -284,7 +284,7 @@ export interface InSubquery {
 /**
  * `[INNER | LEFT [OUTER]] JOIN table ON t1.col = t2.col` (plan.md §22.2, `LEFT` since §25.4 C3; `RIGHT`, `FULL` and
  * `CROSS` since §27.5 S4). `on` is always a single equality between one qualified column from each side — checked at
- * parse time (`checkJoinOn`), so the planner never has to — and absent only on a cross join. `ORDER BY`, `GROUP BY`, `HAVING` and aggregates
+ * parse time (`splitJoinCondition`), so the planner never has to — and absent only on a cross join. `ORDER BY`, `GROUP BY`, `HAVING` and aggregates
  * all work over the joined rows (plan.md §26 Feature 1, slices b and c), each column qualified.
  *
  * A `SelectStatement` may chain several of these (plan.md §25.4 C3 slice b), left-deep: `FROM a JOIN b ON … JOIN c
@@ -296,6 +296,11 @@ export interface JoinClause {
   table: TableRef;
   /** The equality the join matches on — absent exactly for a cross join, which keeps every pair (plan.md §27.5 S4). */
   on?: Extract<Expr, { kind: 'compare' }>;
+  /**
+   * What else `ON` asks for, after `on` (plan.md §30 E4), every column qualified: checked on each pair whose keys match,
+   * before either row counts as matched. In an outer join that is not what the same condition in `WHERE` does.
+   */
+  residual?: Expr;
   /**
    * `LEFT [OUTER] JOIN`: every row on the other side of this join survives, NULL-padded when nothing on `table` matched
    * it. `RIGHT [OUTER]` (plan.md §27.5 S4) keeps every row of `table` the same way, and `FULL [OUTER]` both; `CROSS`

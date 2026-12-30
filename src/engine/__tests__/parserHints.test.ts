@@ -24,7 +24,7 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   ['SELECT qty amount FROM orders', '`AS amount`', 'SELECT qty AS amount FROM orders'],
   ['SELECT COUNT(*) n FROM orders', '`AS n`', 'SELECT COUNT(*) AS n FROM orders'],
   ['SELECT *, qty FROM orders', 'stands alone', 'SELECT id, qty FROM orders'],
-  ['SELECT orders.* FROM orders', 'Write `*`', 'SELECT * FROM orders'],
+  ['SELECT COUNT(orders.*) FROM orders', 'Write `*`', 'SELECT COUNT(*) FROM orders'],
   ['SELECT id, FROM orders', 'Remove the comma', 'SELECT id FROM orders'],
   ['SELECT FROM orders', 'write `*`', 'SELECT * FROM orders'],
   ['SELECT DISTINCT FROM orders', 'Name the columns', 'SELECT DISTINCT qty FROM orders'],
@@ -39,13 +39,7 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   // Joins
   ['SELECT * FROM orders JOIN products', 'CROSS JOIN', 'SELECT * FROM orders CROSS JOIN products'],
   ['SELECT * FROM orders NATURAL JOIN products', 'NATURAL JOIN is not', 'SELECT * FROM orders JOIN products ON orders.productId = products.id'],
-  [
-    'SELECT * FROM orders JOIN products ON orders.productId = products.id AND products.price > 5',
-    'other conditions in WHERE',
-    'SELECT * FROM orders JOIN products ON orders.productId = products.id WHERE products.price > 5',
-  ],
   // In an outer join the same move changes the answer, so the hint must not recommend it.
-  ['SELECT * FROM orders LEFT JOIN products ON orders.productId = products.id AND products.price > 5', 'also drops the unmatched rows'],
   // Conditions
   ['SELECT * FROM orders WHERE', 'needs a condition', 'SELECT * FROM orders WHERE qty > 1'],
   ['SELECT * FROM orders WHERE qty', 'compares something', 'SELECT * FROM orders WHERE qty > 1'],

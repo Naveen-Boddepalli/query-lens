@@ -297,11 +297,12 @@ export function writtenOrderFromAst(ast: SelectStatement): string[] {
 
 /**
  * A chain real execution may reorder (plan.md §25.4 C5 slice 3): 2+ `JOIN`s, every one a plain inner join — no LEFT,
- * RIGHT or FULL (not commutative or associative in general) and no CROSS (no edge to price, plan.md §27.5 S4).
+ * RIGHT or FULL (not commutative or associative in general) and no CROSS (no edge to price, plan.md §27.5 S4). Nor one whose ON asks for more than its
+ * equality (§30 E4): the rest may name tables another order has not joined yet.
  */
 export function isReorderableChain(ast: SelectStatement): boolean {
   const joins = ast.joins ?? [];
-  return joins.length >= 2 && joins.every((j) => j.joinType === undefined);
+  return joins.length >= 2 && joins.every((j) => j.joinType === undefined && !j.residual);
 }
 
 /**

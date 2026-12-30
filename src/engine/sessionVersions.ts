@@ -162,7 +162,7 @@ export function runVersionedSessions(
    * key wait for each other rather than both succeed unseen.
    */
   function needsOf(sql: string, run: RunResult, sees: ReadonlySet<number>, xid: number): Need[] {
-    const target = targetOf(sql);
+    const target = targetOf(sql, db);
     if (!target) return [];
     const needs: Need[] = [];
     const lockRead = target.kind === 'select' ? target.lock : undefined;
@@ -345,7 +345,7 @@ export function runVersionedSessions(
     // A statement. Its snapshot: a fresh one for each statement at READ COMMITTED and below, the transaction's own from
     // its first statement at REPEATABLE READ and above.
     const isolation = txn?.isolation ?? defaultIsolation;
-    const target = targetOf(sql);
+    const target = targetOf(sql, db);
     if (target && target.kind !== 'select' && db.tables[target.table]?.clusteredKey) {
       record(step, phase, {
         error: `\`${target.table}\` is a clustered table, whose rows move to stay in key order; under versions each version keeps its slot, so a write to it is refused.`,

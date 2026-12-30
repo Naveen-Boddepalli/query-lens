@@ -245,7 +245,7 @@ describe('lesson: read the grammar diagram', () => {
       'SELECT DISTINCT authors.name, COUNT(*) FROM authors JOIN posts ON authors.id = posts.authorId WHERE posts.id > 0 GROUP BY authors.name HAVING COUNT(*) > 0 ORDER BY authors.name LIMIT 3 OFFSET 1';
     expect(msg(eight, demo)).toBeUndefined();
     expect(msg('SELECT name, age FROM users GROUP BY age')).toMatch(/`name` is not aggregated/);
-    expect(msg('SELECT authors.name FROM authors JOIN posts ON authors.id = posts.authorId GROUP BY name', demo)).toMatch(/needs a table name/);
+    expect(msg('SELECT authors.name FROM authors JOIN posts ON authors.id = posts.authorId GROUP BY id', demo)).toMatch(/`id` is ambiguous/);
     expect(msg('SELECT DISTINCT name FROM users ORDER BY age')).toMatch(/must appear in the select list/);
   });
 });

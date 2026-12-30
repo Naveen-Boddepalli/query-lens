@@ -46,7 +46,7 @@ describe('JOIN — parsing', () => {
     });
   });
 
-  it('rejects an unqualified column once a JOIN is present', () => {
+  it('rejects an unqualified column in a JOIN when it has no tables to look it up in', () => {
     const parsed = parse('SELECT name FROM authors JOIN posts ON authors.id = posts.authorId');
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) expect(parsed.error.message).toMatch(/needs a table name/);
@@ -980,9 +980,10 @@ describe('ORDER BY above a JOIN (plan.md §26 Feature 1, slice b)', () => {
     expect(JSON.stringify(plan.planTree)).toMatch(/"op":"Project".*"op":"Sort".*"op":"Join"/);
   });
 
-  it('asks for a table name, and checks it, as every other column in a JOIN query does', () => {
+  it('finds the table of a plain name, and checks one that is written', () => {
     const base = 'SELECT authors.name FROM authors JOIN posts ON authors.id = posts.authorId ORDER BY';
-    expect(run(`${base} name`).error?.message).toMatch(/needs a table name/);
+    expect(run(`${base} name`).error).toBeUndefined();
+    expect(run(`${base} id`).error?.message).toMatch(/`id` is ambiguous/);
     expect(run(`${base} nope.name`).error?.message).toMatch(/no table called `nope`/);
     expect(run(`${base} posts.nope`).error?.message).toMatch(/`posts` has no column called `nope`/);
     // With no JOIN, the one table's own name is allowed, and dropped (plan.md §27.5 S7).
@@ -1075,12 +1076,12 @@ describe('GROUP BY, HAVING and aggregates above a JOIN (plan.md §26 Feature 1, 
     expect(explained.find((l) => l.includes('HashAggregate'))).toMatch(/est ~4 rows/);
   });
 
-  it('asks for table names in GROUP BY, HAVING and an aggregate’s argument, and checks grouping by the qualified name', () => {
+  it('finds the table of a plain name in GROUP BY, HAVING and an aggregate’s argument, and checks grouping by the qualified name', () => {
     const base = 'FROM authors JOIN posts ON authors.id = posts.authorId';
-    expect(run(`SELECT authors.name ${base} GROUP BY name`).error?.message).toMatch(/`name` needs a table name/);
+    expect(run(`SELECT authors.name ${base} GROUP BY name`).rows).toHaveLength(4);
     expect(run(`SELECT authors.name, COUNT(*) ${base} GROUP BY authors.id`).error?.message).toMatch(/`authors.name` is not aggregated/);
-    expect(run(`SELECT authors.name ${base} GROUP BY authors.name HAVING MAX(id) > 1`).error?.message).toMatch(/`id` needs a table name/);
-    expect(run(`SELECT authors.name ${base} GROUP BY authors.name ORDER BY SUM(id)`).error?.message).toMatch(/`id` needs a table name/);
+    expect(run(`SELECT authors.name ${base} GROUP BY authors.name HAVING MAX(id) > 1`).error?.message).toMatch(/`id` is ambiguous/);
+    expect(run(`SELECT authors.name ${base} GROUP BY authors.name ORDER BY SUM(id)`).error?.message).toMatch(/`id` is ambiguous/);
     expect(run(`SELECT authors.name ${base} GROUP BY authors.name ORDER BY posts.title`).error?.message).toMatch(/`posts.title` is not aggregated/);
   });
 });

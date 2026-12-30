@@ -67,7 +67,7 @@ export interface RwEdge {
 
 /** The marks one statement leaves: a predicate over each table it reads, every row of every table when it cannot narrow it down. */
 export function marksOf(sql: string, saw: Database, step: number): SireadMark[] {
-  const parsed = parseStatement(sql);
+  const parsed = parseStatement(sql, saw);
   if (!parsed.ok) return [];
   const ast = parsed.ast;
   const everything = (): SireadMark[] => Object.keys(saw.tables).map((table) => ({ table, where: undefined, any: true, step }));

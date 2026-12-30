@@ -33,7 +33,8 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   and aggregate calls (below). `*` cannot be listed alongside anything else (`SELECT *, age * 2` is not
   accepted). A plain column and an aggregate can only sit together when every plain column is also named
   in `GROUP BY`, and a computed column cannot be combined with `GROUP BY` or an aggregate yet. `AS` names any item, an
-  aggregate included: `COUNT(*) AS n`. Without it an aggregate is named by its own text, `COUNT(*)`.
+  aggregate included: `COUNT(*) AS n`. `t.*` is every column of `t`, one of the query's tables, and can sit beside
+  other items: `SELECT authors.*, posts.title`. Without `AS` an aggregate is named by its own text, `COUNT(*)`.
 - **`FROM`**: exactly one table, plus zero or more `JOIN`s, chained left-deep (plan.md §25.4 C3 slice b):
   `FROM a JOIN b ON … JOIN c ON …` joins `c` to whatever `a ⋈ b` already produced, not to `a` and `b`
   independently.
@@ -45,8 +46,8 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   the one stored table — the same pages and the same indexes — so a self-join's second scan can find the first's
   pages in the pool. The plan and the trace call it `customers AS r`, and relational algebra a rename,
   `ρ_r(customers)`. A write (`DELETE`, `UPDATE`, `INSERT`) names its one table plainly.
-- **`JOIN`**: `[INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN table ON a.col = b.col`, always an
-  equality between one qualified column on each side. A bare `JOIN` and `INNER JOIN` are the same thing: a row
+- **`JOIN`**: `[INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN table ON a.col = b.col`: an
+  equality between a column of each side, which may be joined with more conditions by `AND` (below). A bare `JOIN` and `INNER JOIN` are the same thing: a row
   from either side with no match on the other simply does not appear. `LEFT [OUTER] JOIN` (plan.md §25.4 C3)
   keeps every row on the other side of *this* join, even one with no match — its columns from the table this
   `JOIN` introduces come back `NULL` instead. `RIGHT [OUTER] JOIN` (plan.md §27.5 S4) is the mirror: it keeps
@@ -61,11 +62,19 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   optimizer's **product-to-join** rule, σ over × becomes ⋈ — so the textbook's `FROM customers, orders WHERE
   customers.id = orders.customerId` plans exactly as the `JOIN … ON` it means. The rule leaves a cross join a
   later `RIGHT` or `FULL` join pads alone: there, the `WHERE` must stay above to remove the padded rows.
+- **More in `ON`** (plan.md §30 E4): `ON a.id = b.aId AND b.qty > 4`. The first equality between the new table and
+  one before it is what the join matches on, and the rest is checked on each pair whose keys match, before the pair
+  counts as a match. In an inner join that is the same as putting it in `WHERE`. In an outer join it is not:
+  `customers LEFT JOIN orders ON customers.id = orders.customerId AND orders.qty > 4` keeps a customer with no big order,
+  padded with `NULL`, where `WHERE orders.qty > 4` would drop them. An `ON` with no such equality is refused, and so
+  is a subquery in one. The join-order search leaves a chain with more in an `ON` as written.
 - No `USING`. One name appears once in a query — a table twice needs an alias for one of them — and each
   `JOIN`'s `ON` must name the table it introduces on one side and some table already in the query (`FROM`'s, or
-  an earlier `JOIN`'s — not necessarily the one written just before it) on the other. Every column reference is
-  qualified (`authors.id`, not `id`) once a query has any `JOIN` — there is no ambiguity resolution. Without a
-  `JOIN` a qualifier is optional, and may only name the query's own table (or its alias). `ORDER BY` sorts the joined rows, by a qualified column (`ORDER BY posts.id DESC`), and
+  an earlier `JOIN`'s — not necessarily the one written just before it) on the other. A column may be written plainly
+  (`title`) when only one of the query's tables has it; one that two of them have needs its table (`authors.id`), and
+  the error names both (plan.md §30 E4). The result's heading is always the full `posts.title`. The
+  [parser tool](/tools/parser) knows no tables, so there every column of a join needs its table's name. Without a
+  `JOIN` a qualifier is optional, and may only name the query's own table (or its alias). `ORDER BY` sorts the joined rows (`ORDER BY posts.id DESC`), and
   `GROUP BY`, `HAVING` and aggregates group them: `SELECT authors.name, COUNT(posts.id) FROM authors LEFT JOIN
   posts ON authors.id = posts.authorId GROUP BY authors.name` counts each author's posts, zero for one with
   none — `COUNT(*)` would say one, counting the padded row. A `WHERE` on the table a `LEFT JOIN` introduces is never pushed below it — the classic pitfall
@@ -77,15 +86,15 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   and grouped with parentheses — see [Predicates](#predicates) below.
 - **`DISTINCT`**: `SELECT DISTINCT a, b …` returns each distinct combination once — see
   [DISTINCT](#distinct) below.
-- **`GROUP BY`**: one or more columns — qualified in a query with a `JOIN`. Aggregates: `COUNT(*)`,
+- **`GROUP BY`**: one or more columns. Aggregates: `COUNT(*)`,
   `COUNT`/`SUM`/`AVG`/`MIN`/`MAX` over a column, or over its distinct values — `COUNT(DISTINCT col)`, see
   [DISTINCT](#distinct). Every plain column in the SELECT list must be grouped or
   wrapped in an aggregate — and with `HAVING` but no `GROUP BY` the whole table is one group, so the list can
   only hold aggregates.
 - **`HAVING`**: a predicate over the *groups*, after `GROUP BY` — see [HAVING](#having) below.
 - **`ORDER BY`**: one key or several, each `ASC` (default) or `DESC`: `ORDER BY age DESC, name` sorts by age, and by
-  name among people of the same age. A key is qualified (`posts.title`) in a query with a `JOIN`,
-  like every other column there; descending puts a `LEFT JOIN`'s NULL padding first. In a query that groups it sorts the *groups*, so
+  name among people of the same age. In a query with a `JOIN` a plain name is first a
+  column the list selects, then the one table that has it; descending puts a `LEFT JOIN`'s NULL padding first. In a query that groups it sorts the *groups*, so
   each key is a grouped column or an aggregate — selected or not: `SELECT account FROM transactions GROUP BY
   account ORDER BY SUM(amount) DESC LIMIT 5` is the five biggest accounts. The Sort runs after `HAVING`.
   A key may also be a name the SELECT list gives, `SELECT price * qty AS total … ORDER BY total`. That name wins over a
@@ -470,6 +479,7 @@ with a generic syntax error:
 | `JOIN ... USING (...)` | *USING is not in the v0 subset — write the equality out.* |
 | Joining the same table twice, with no alias | *`customers` is already in this query.* — give one of the two its own name: `JOIN customers AS c2 ON …`. |
 | A table's own name after it has an alias | *There is no table called `customers` in this query.* — in this query it is called `c`. |
+| `SELECT id` in a join of two tables with an `id` | *`id` is ambiguous: both `authors` and `posts` have a column of that name.* — write `authors.id` or `posts.id`. |
 | A `JOIN`'s `ON` naming a table not yet in the query | *There is no table called that yet in this query — it has to be named in FROM or an earlier JOIN first.* |
 | `SELECT a, DISTINCT b` | *DISTINCT applies to the whole SELECT list — write `SELECT DISTINCT a, b …` — or to an aggregate's argument, as in `COUNT(DISTINCT x)`.* |
 | `COUNT(DISTINCT *)` | *`COUNT(DISTINCT *)` is not valid SQL. — DISTINCT needs a column whose distinct values to read; to count distinct rows, write `SELECT DISTINCT …`.* |

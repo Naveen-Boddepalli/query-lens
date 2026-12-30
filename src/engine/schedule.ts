@@ -418,8 +418,9 @@ export function entriesOf(
 /** The table a statement reads or changes and what it filters on — enough to decide what it must lock. */
 function targetOf(
   sql: string,
+  db: Database,
 ): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined; lock?: 'update' | 'share'; rows?: number } | null {
-  const parsed = parseStatement(sql);
+  const parsed = parseStatement(sql, db);
   if (!parsed.ok) return null;
   const ast = parsed.ast;
   // The stored table, not an alias for it (plan.md §27.5 S7): a lock is on what is stored.
@@ -704,7 +705,7 @@ export function runSchedule(
   function hierarchical(session: string, sql: string, leaves: Need[], db: Database): { needs: Need[]; escalated: Need[] } {
     const multi = Object.keys(db.tables).length > 1;
     const tableKey = (table: string) => `${table}/table`;
-    const target = targetOf(sql);
+    const target = targetOf(sql, current);
     const out = new Map<string, Need>();
     const ask = (need: Need): void => {
       const had = out.get(need.key);
@@ -779,7 +780,7 @@ export function runSchedule(
 
   /** The locks a statement needs, in the order it will ask: what it reads is shared, what it changes is exclusive. */
   function footprint(sql: string, run: RunResult, db: Database): Need[] {
-    const target = targetOf(sql);
+    const target = targetOf(sql, current);
     if (!target) return [];
     const table = db.tables[target.table];
     if (!table) return [];
@@ -894,7 +895,7 @@ export function runSchedule(
 
   /** The rows of the statement's table that its `WHERE` picks out, as the table stands now. */
   function matchedRows(sql: string, db: Database): Row[] {
-    const target = targetOf(sql);
+    const target = targetOf(sql, current);
     const table = target ? db.tables[target.table] : undefined;
     if (!target || !table || target.kind === 'insert') return [];
     const all = opaque(target.where);
@@ -907,7 +908,7 @@ export function runSchedule(
    * each other, only on the readers whose answer they would change (plan.md §25.4 D3, the toy predicate lock).
    */
   function predicateNeeds(session: string, sql: string, run: RunResult): Need[] {
-    const target = targetOf(sql);
+    const target = targetOf(sql, current);
     if (!target || !run.write || (target.kind !== 'insert' && target.kind !== 'update')) return [];
     const before = current.tables[run.write.table]?.rows ?? [];
     const images = entriesOf(run.write.kind, run.write.table, before, run.write.rows, ridOf).flatMap((entry) =>
@@ -1000,7 +1001,7 @@ export function runSchedule(
    * key, so there is no gap to guard. Null for an `INSERT`, which reads no range.
    */
   function nextKeyFootprint(sql: string, run: RunResult, view: Database): Need[] | null {
-    const target = targetOf(sql);
+    const target = targetOf(sql, current);
     if (!target || target.kind === 'insert') return null;
     const table = view.tables[target.table];
     if (!table) return null;
@@ -1355,7 +1356,7 @@ export function runSchedule(
     }
     // Rows that are not there to carry a stamp: ones a younger transaction has changed or removed, and ones a younger
     // transaction's WHERE would have picked up had they existed then.
-    const target = targetOf(sql);
+    const target = targetOf(sql, current);
     if (target) {
       if (target.kind !== 'insert') {
         const any = target.where === undefined || opaque(target.where);
@@ -1614,7 +1615,7 @@ export function runSchedule(
     }
 
     if (txn?.deferrable) {
-      const parsed = parseStatement(sql);
+      const parsed = parseStatement(sql, current);
       if (!parsed.ok || !((parsed.ast.kind === 'compound' && parsed.ast.members.every((m) => !m.lock)) || (parsed.ast.kind === 'select' && !parsed.ast.lock))) {
         record(step, 'statement', phase, { error: 'READ ONLY DEFERRABLE accepts only non-locking queries.' });
         return 'done';
@@ -1660,7 +1661,7 @@ export function runSchedule(
     // snapshot can see, whatever else is going on.
     const isolation = txn?.isolation ?? defaultIsolation;
     // A locking read, `FOR UPDATE` or `FOR SHARE` (plan.md §28.5 Q5): it locks what it reads, where the protocol locks.
-    const lockRead = locking && !optimistic && !timestamped ? targetOf(sql)?.lock : undefined;
+    const lockRead = locking && !optimistic && !timestamped ? targetOf(sql, current)?.lock : undefined;
     // InnoDB's current read: a write — or a locking read — at REPEATABLE READ sees what is committed now, whatever the
     // snapshot says.
     const currentRead =
@@ -2135,7 +2136,7 @@ export function runSchedule(
 
     // SERIALIZABLE under MVCC re-checks, at COMMIT, everything the transaction read.
     if (mvcc && txn && (optimistic || txn.isolation === 'serializable') && !run.analyze) {
-      const target = targetOf(sql);
+      const target = targetOf(sql, current);
       if (target && target.kind !== 'insert') txn.readPredicates.push({ table: target.table, where: target.where });
     }
 
@@ -2244,7 +2245,7 @@ export function runSchedule(
         }
       } else if (isolation === 'serializable' && !mvcc && !nextKey) {
         // SERIALIZABLE keeps the read's WHERE as a lock until the transaction ends, against inserts that would match.
-        const target = targetOf(sql);
+        const target = targetOf(sql, current);
         if (target && target.kind !== 'insert') {
           const key = `${target.table}/predicate/${String(nextPredicate)}`;
           nextPredicate += 1;

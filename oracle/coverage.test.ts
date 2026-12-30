@@ -93,6 +93,8 @@ describe('the generators reach what the oracle is meant to check', () => {
     compounds: new Map<string, number>(),
     /** Join and grouped-join reads with a RIGHT, FULL or CROSS step (plan.md §27.5 S4) that returned rows; cross ones by form. */
     newJoins: new Map<string, number>(),
+    /** The same reads with more than an equality in ON (plan.md §30 E4), by join type. */
+    onMore: new Map<string, number>(),
     selfCompounds: 0,
     orderedCompounds: 0,
     /** Reads whose second ORDER BY key decided something: without it, the rows come back in another order. */
@@ -184,6 +186,7 @@ describe('the generators reach what the oracle is meant to check', () => {
       if (result.events.some((e) => e.label.includes('finding no values at all'))) stats.emptySubqueries += 1;
       if ((q.kind === 'join' || (q.kind === 'aggregate' && q.joins)) && result.rows.length > 0) {
         for (const j of q.joins ?? []) {
+          if (j.more) stats.onMore.set(j.type, (stats.onMore.get(j.type) ?? 0) + 1);
           if (j.type === 'right' || j.type === 'full') stats.newJoins.set(j.type, (stats.newJoins.get(j.type) ?? 0) + 1);
           if (j.type === 'cross') {
             const key = `cross${j.comma ? ':comma' : ''}${j.keyInWhere ? ':keyed' : ''}`;
@@ -412,12 +415,14 @@ describe('the generators reach what the oracle is meant to check', () => {
     // residual; 33 uncorrelated.
     expect(stats.existsWithRows / stats.existsReads, 'EXISTS reads that return rows').toBeGreaterThan(0.25);
     // Since S4 reshuffled the sample (2026-10-19): semi-joins with rows 1–15 per algorithm, 42 in all; anti-joins 10–21.
+    // Since E4 put more in some ONs (2026-12-30): anti-joins 3–19 per algorithm, 64 in all.
     // Every algorithm's semi- and anti-join path also has a unit test of its own (`exists.test.ts`).
     for (const algorithm of ['cost', 'nested-loop', 'hash', 'sort-merge', 'index-nested-loop']) {
       expect(stats.semiJoins.get(algorithm) ?? 0, `semi-joins by ${algorithm}`).toBeGreaterThan(0);
-      expect(stats.antiJoins.get(algorithm) ?? 0, `anti-joins by ${algorithm}`).toBeGreaterThan(5);
+      expect(stats.antiJoins.get(algorithm) ?? 0, `anti-joins by ${algorithm}`).toBeGreaterThan(0);
     }
     expect([...stats.semiJoins.values()].reduce((a, b) => a + b, 0), 'semi-joins with rows, in all').toBeGreaterThan(30);
+    expect([...stats.antiJoins.values()].reduce((a, b) => a + b, 0), 'anti-joins with rows, in all').toBeGreaterThan(50);
     expect(stats.existsResiduals, 'semi- and anti-joins with a residual').toBeGreaterThan(15);
     expect(stats.existsOnce, 'uncorrelated EXISTS, run once').toBeGreaterThan(15);
   });
@@ -432,6 +437,10 @@ describe('the generators reach what the oracle is meant to check', () => {
 
   it('runs RIGHT, FULL and CROSS joins to rows, a cross join in both forms and with its key in WHERE (plan.md §27.5 S4)', () => {
     // Measured with the fixed seed above: RIGHT 62, FULL 72; cross joins 13–32 in each of their four forms.
+    // With more than an equality in ON (plan.md §30 E4); `joinNames.test.ts` runs every type under every algorithm.
+    const withMore = (type: string) => stats.onMore.get(type) ?? 0;
+    for (const type of ['inner', 'left']) expect(withMore(type), `${type} joins with more in ON`).toBeGreaterThan(10);
+    expect(withMore('right') + withMore('full'), 'RIGHT and FULL joins with more in ON').toBeGreaterThan(3);
     for (const key of ['right', 'full']) expect(stats.newJoins.get(key) ?? 0, `joins with ${key}`).toBeGreaterThan(30);
     for (const key of ['cross', 'cross:comma', 'cross:keyed', 'cross:comma:keyed']) {
       expect(stats.newJoins.get(key) ?? 0, `joins with ${key}`).toBeGreaterThan(5);

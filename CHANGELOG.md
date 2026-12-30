@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Easier joins** (plan.md §30 E4). `SELECT name, title FROM authors JOIN posts ON authors.id = authorId` now runs: a
+  plain column name is found in the one table that has it, and a name two tables share is refused with both choices.
+  `t.*` selects every column of one table, beside other items too. `ON` takes more conditions after its equality, joined by
+  `AND`, in every kind of join and under all four join algorithms; in an outer join they decide what counts as a match,
+  so a row they leave without one is kept.
+
 - **`INSERT` several rows** (plan.md §30 E3). `INSERT INTO t VALUES (1, 'a'), (2, 'b')` adds every row or none. Each row
   is checked, written and indexed before the next, so a `UNIQUE` index also refuses a key the statement gives twice.
   It works with the write-ahead log, in transactions, and in the schedule and Two sessions tools.

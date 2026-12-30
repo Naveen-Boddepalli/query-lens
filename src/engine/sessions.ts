@@ -209,7 +209,7 @@ export function runSessions(script: readonly SessionStep[], db: Database, option
    * to lock until it has one.
    */
   function footprint(session: SessionName, sql: string, run: RunResult): Need[] {
-    const target = targetOf(sql);
+    const target = targetOf(sql, database);
     if (!target || target.kind === 'insert') return [];
     const table = database.tables[target.table];
     if (!table) return [];
@@ -249,7 +249,7 @@ export function runSessions(script: readonly SessionStep[], db: Database, option
 
   /** A write that would add a row matching a read the other session holds a predicate lock on waits for it. */
   function predicateNeeds(session: SessionName, sql: string, run: RunResult, before: readonly Row[]): Need[] {
-    const target = targetOf(sql);
+    const target = targetOf(sql, database);
     if (!target || !run.write || (target.kind !== 'insert' && target.kind !== 'update')) return [];
     const old = new Set(before);
     const images = target.kind === 'insert' ? run.write.rows.filter((row) => !old.has(row)) : run.write.rows.filter((row, i) => row !== before[i]);
@@ -362,7 +362,7 @@ export function runSessions(script: readonly SessionStep[], db: Database, option
       record(step, phase, { run: probe, error: probe.error.message, notes: [...notes, txn ? `No effect, and ${txn.txn} stays open.` : 'No effect.'] });
       return 'done';
     }
-    const target = targetOf(sql);
+    const target = targetOf(sql, database);
     let needs = footprint(session, sql, probe);
     if (isolation === 'read-uncommitted' && target?.lock === undefined) needs = needs.filter((n) => n.mode === 'exclusive');
     needs = [...needs, ...predicateNeeds(session, sql, probe, (target && before.tables[target.table]?.rows) ?? [])];

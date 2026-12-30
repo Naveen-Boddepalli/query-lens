@@ -116,9 +116,11 @@ concept explanation.
 ## JOIN
 
 - **Zero or more `JOIN`s, chained left-deep** (plan.md §25.4 C3 slice b): `[INNER | LEFT [OUTER] | RIGHT
-  [OUTER] | FULL [OUTER]] JOIN table ON a.col = b.col`, always an equality between one qualified column from each side, one of which
-  must name the table this `JOIN` introduces and the other some table already in the query — `FROM`'s,
-  or an earlier `JOIN`'s, not necessarily the one written just before it. `FROM a JOIN b ON … JOIN c ON
+  [OUTER] | FULL [OUTER]] JOIN table ON a.col = b.col`, always with an equality between two columns, one of
+  the table this `JOIN` introduces and the other of some table already in the query — `FROM`'s,
+  or an earlier `JOIN`'s, not necessarily the one written just before it. `AND` may join more conditions to it (plan.md
+  §30 E4), checked on each pair whose keys match; the estimated row count ignores them, and a chain with any is never
+  reordered. No subquery in `ON`. `FROM a JOIN b ON … JOIN c ON
   …` joins `c` against whatever `a ⋈ b` already produced, never against `a` and `b` independently. A table
   can appear twice under two names (plan.md §27.5 S7): `customers AS c JOIN customers AS r ON …` — two scans of one
   heap, which share its pages in the pool and its indexes. A bare `JOIN`/`INNER JOIN` drops an
