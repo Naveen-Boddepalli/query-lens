@@ -165,6 +165,8 @@ export interface JoinStep {
   comma?: boolean;
   /** A cross join whose `on` is added to WHERE — the shape QueryLens's `product-to-join` rule turns into a join. */
   keyInWhere?: boolean;
+  /** What `ON` asks for besides `on`, with AND (plan.md §30 E4): in an outer join, not what the same WHERE does. */
+  more?: Pred[];
   /** The stored table, when `table` is an alias for it (plan.md §27.5 S7): a self-join, `t JOIN t AS ts ON …`. */
   source?: string;
 }
@@ -527,7 +529,7 @@ const renderJoins = (joins: readonly JoinStep[] | undefined): string =>
         ? j.comma
           ? `, ${table}`
           : ` CROSS JOIN ${table}`
-        : ` ${JOIN_WORDS[j.type]}JOIN ${table} ON ${renderRef(j.on.l)} = ${renderRef(j.on.r)}`;
+        : ` ${JOIN_WORDS[j.type]}JOIN ${table} ON ${renderRef(j.on.l)} = ${renderRef(j.on.r)}${(j.more ?? []).map((m) => ` AND ${renderPred(m)}`).join('')}`;
     })
     .join('');
 

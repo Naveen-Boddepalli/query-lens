@@ -81,7 +81,7 @@ export const GRAMMAR: GrammarRule[] = [
       // between one JOIN clause and the next, unlike every other `repeat` here.
       repeat(opt(), rule('join')),
       opt(lit('WHERE'), rule('expr')),
-      // Columns are qualified (`posts.authorId`) in a query with a JOIN, here as everywhere (plan.md §26 Feature 1).
+      // In a query with a JOIN a column that two of its tables have is qualified (`posts.id`), here as everywhere.
       opt(lit('GROUP'), lit('BY'), rule('qualifiedColumn'), repeat(lit(','), rule('qualifiedColumn'))),
       opt(lit('HAVING'), rule('expr')),
       opt(lit('ORDER'), lit('BY'), rule('orderKey'), repeat(lit(','), rule('orderKey'))),
@@ -126,6 +126,7 @@ export const GRAMMAR: GrammarRule[] = [
       opt(lit('HAVING'), rule('expr')),
     ],
   },
+  // ON is any condition, one part of it an equality between the new table and one before it (plan.md §30 E4).
   // RIGHT, FULL and CROSS since plan.md §27.5 S4; a comma in FROM is a cross join, as a textbook writes one.
   {
     name: 'join',
@@ -136,9 +137,7 @@ export const GRAMMAR: GrammarRule[] = [
           lit('JOIN'),
           rule('fromItem'),
           lit('ON'),
-          rule('qualifiedColumn'),
-          lit('='),
-          rule('qualifiedColumn'),
+          rule('expr'),
         ],
         [lit('CROSS'), lit('JOIN'), rule('fromItem')],
         [lit(','), rule('fromItem')],
@@ -223,7 +222,8 @@ export const GRAMMAR: GrammarRule[] = [
   },
   {
     name: 'selectItem',
-    parts: [choice([rule('aggregateCall')], [rule('expr')]), opt(lit('AS'), rule('identifier'))],
+    // `posts.*` is every column of one of the query's tables (plan.md §30 E4).
+    parts: [choice([rule('identifier'), lit('.'), lit('*')], [choice([rule('aggregateCall')], [rule('expr')]), opt(lit('AS'), rule('identifier'))])],
   },
   // DISTINCT inside the call since plan.md §27.5 S5: each distinct non-NULL value of the column once.
   {

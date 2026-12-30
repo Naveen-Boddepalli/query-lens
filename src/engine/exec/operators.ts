@@ -1161,8 +1161,8 @@ function semiKindOf(plan: Extract<Plan, { op: 'Join' }>): 'semi' | 'anti' | null
 }
 
 /**
- * A semi- or anti-join's own test of a pair whose keys already matched (plan.md §27.5 S1): the rest of the
- * subquery's `WHERE` that names both tables — `residual`, qualified — must hold too, read off the two rows merged the
+ * A join's own test of a pair whose keys already matched: the rest of its ON (plan.md §30 E4), or of a semi- or
+ * anti-join's subquery's `WHERE` (§27.5 S1) — `residual`, qualified — must hold too, read off the two rows merged the
  * way an inner join would merge them. With no residual, a key match is the whole test.
  */
 function residualHolds(plan: Extract<Plan, { op: 'Join' }>, leftRow: Row, rightRow: Row): boolean {
@@ -1309,6 +1309,8 @@ function join(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operator {
           return leftRow;
         }
 
+        // The rest of ON decides whether a pair is a match at all (plan.md §30 E4).
+        if (!residualHolds(plan, leftRow!, rightRow)) continue;
         matched = true;
         if (keepsRight) matchedRight.add(rightRow);
         produced(
@@ -1488,7 +1490,9 @@ function hashJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): Operat
             continue;
           }
           const value = leftJoinValue(leftRow, plan.leftTable, plan.leftColumn);
-          bucket = value === null ? [] : (built.get(equalityKeyOf(value)) ?? []);
+          // A row with its key is a match only if the rest of ON holds too (plan.md §30 E4).
+          const probing = leftRow;
+          bucket = value === null ? [] : (built.get(equalityKeyOf(value)) ?? []).filter((row) => residualHolds(plan, probing, row));
           bucketIndex = 0;
           // Empty bucket, or a NULL key that was never even looked up — nothing matched this left row at all.
           if (isLeft && bucket.length === 0) {
@@ -1622,7 +1626,7 @@ function graceJoin(
       }
       for (const row of pPart) {
         for (const match of table.get(equalityKeyOf(probeKey(row)!)) ?? []) {
-          out.push({ row: mergeJoinedRow(plan.leftTable, row, plan.rightTable, match), partition: name });
+          if (residualHolds(plan, row, match)) out.push({ row: mergeJoinedRow(plan.leftTable, row, plan.rightTable, match), partition: name });
         }
       }
     });
@@ -1766,6 +1770,7 @@ function indexNestedLoopJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecConte
         const rightRow = visibleRowAt(ctx, pointer, 'Join', joinRight.heap);
         if (!rightRow) continue;
         if (compare('=', leftJoinValue(leftRow!, plan.leftTable, plan.leftColumn), rightRow[plan.rightColumn] ?? null) !== true) continue;
+        if (!residualHolds(plan, leftRow!, rightRow)) continue;
 
         matchedThisRow = true;
         matched += 1;
@@ -1826,6 +1831,8 @@ function* sortMergeMatches(
   isLeft: boolean,
   /** RIGHT or FULL (plan.md §27.5 S4): after the merge, every right row no run of equal keys paired, as `[null, row]`. */
   keepRight = false,
+  /** Whether a pair whose keys match passes the rest of ON (plan.md §30 E4); a left row no pair of which does is unmatched. */
+  test: (leftRow: Row, rightRow: Row) => boolean = () => true,
 ): Generator<readonly [Row | null, Row | null]> {
   let i = 0;
   let j = 0;
@@ -1854,10 +1861,14 @@ function* sortMergeMatches(
 
     const runStart = j;
     while (i < left.length && leftJoinKeyOf(left[i]!, leftTable, leftColumn) === leftKey) {
+      let found = false;
       for (let k = runStart; k < right.length && joinKeyOf(right[k]!, rightColumn) === leftKey; k++) {
+        if (!test(left[i]!, right[k]!)) continue;
+        found = true;
         if (keepRight) paired.add(right[k]!);
         yield [left[i]!, right[k]!];
       }
+      if (isLeft && !found) yield [left[i]!, null];
       i += 1;
     }
     j = runStart;
@@ -2010,7 +2021,7 @@ function sortMergeJoin(plan: Extract<Plan, { op: 'Join' }>, ctx: ExecContext): O
         if (semi) {
           survivors = sortMergeSemi(leftSorted, rightSorted, plan.leftTable, plan.leftColumn, plan.rightColumn, semi, (l, r) => residualHolds(plan, l, r));
         }
-        matches = sortMergeMatches(leftSorted, rightSorted, plan.leftTable, plan.leftColumn, plan.rightColumn, isLeft, keepsRight);
+        matches = sortMergeMatches(leftSorted, rightSorted, plan.leftTable, plan.leftColumn, plan.rightColumn, isLeft, keepsRight, (l, r) => residualHolds(plan, l, r));
       }
 
       if (survivors) {

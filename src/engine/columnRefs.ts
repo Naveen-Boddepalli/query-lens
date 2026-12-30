@@ -43,6 +43,7 @@ export function referencedColumns(ast: Exclude<Statement, { kind: 'explain' | 'c
     for (const join of ast.joins ?? []) {
       if (join.on?.left.kind === 'column') push(join.on.left);
       if (join.on?.right.kind === 'column') push(join.on.right);
+      if (join.residual) walkExpr(join.residual, (e) => { if (e.kind === 'column') push(e); });
     }
   }
   // A correlated scalar subquery (plan.md §28.5 Q4) is a scope of its own too; `resolveCorrelated` listed its columns,

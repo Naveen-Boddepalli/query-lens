@@ -102,12 +102,12 @@ const homes = (count: number, workers: number): number[] => {
 };
 
 export function runParallelJoin(sql: string, db: Database, options: ExchangeOptions): ParallelJoinResult | ParallelJoinError {
-  const parsed = parse(sql);
+  const parsed = parse(sql, db);
   if (!parsed.ok) return { ok: false, error: parsed.error.message };
   const ast = parsed.ast;
   const join = ast.joins?.[0];
   const refuse = 'The parallel join takes two tables and one equality: SELECT * or SELECT COUNT(*) FROM a JOIN b ON a.x = b.y.';
-  if (!join || ast.joins!.length !== 1 || join.joinType !== undefined || !join.on || ast.where || ast.groupBy || ast.orderBy || ast.limit || ast.distinct) {
+  if (!join || ast.joins!.length !== 1 || join.joinType !== undefined || !join.on || join.residual || ast.where || ast.groupBy || ast.orderBy || ast.limit || ast.distinct) {
     return { ok: false, error: refuse };
   }
   const counting =

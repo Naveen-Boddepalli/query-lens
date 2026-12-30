@@ -104,8 +104,9 @@ export type Plan =
        *  NULL-padded on every column of `left`'s tables; `cross` pairs every row with every row — no key, so
        *  `leftColumn`/`rightColumn` are empty and only nested-loop can run it. */
       joinType?: 'left' | 'right' | 'full' | 'cross' | 'semi' | 'anti';
-      /** A semi- or anti-join's further condition on each key-matched pair (plan.md §27.5 S1) — the rest of the
-       *  subquery's `WHERE` that names both tables, qualified, read off the two rows merged. */
+      /** A further condition on each key-matched pair, qualified, read off the two rows merged: the rest of a join's ON
+       *  (plan.md §30 E4), or for a semi- or anti-join the rest of the subquery's `WHERE` that names both tables (§27.5
+       *  S1). A pair that fails it is no match, so an outer join pads the row if every one of its pairs does. */
       residual?: Expr;
       /** With `EngineOptions.hashJoinMemory: 'pool'` (plan.md §29.5 V4): the pages a hash join's build side may hold in
        *  memory — the pool's frames. A bigger build side is partitioned first, Grace's way (`hashMemory.ts`). Absent:

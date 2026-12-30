@@ -131,11 +131,6 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
     if (token.type === 'comma') {
       if (tokens.slice(0, at).some((t) => isWord(t, 'LIMIT'))) return 'Write `LIMIT n OFFSET m`: the number to return, then the number to skip.';
     }
-    if (isWord(token, 'AND') && tokens.slice(0, at).reverse().find((t) => isWord(t, 'ON') || isWord(t, 'WHERE'))?.upper === 'ON') {
-      return tokens.slice(0, at).some((t) => ['LEFT', 'RIGHT', 'FULL'].some((w) => isWord(t, w)))
-        ? 'ON takes one equality. In an outer join, a condition moved to WHERE also drops the unmatched rows.'
-        : 'ON takes one equality. Put the other conditions in WHERE.';
-    }
     // `FROM users WHER id = 1` reads `WHER` as the table's alias, and is refused at the word after it.
     return meant(token, CLAUSES) ?? meant(before, CLAUSES);
   }

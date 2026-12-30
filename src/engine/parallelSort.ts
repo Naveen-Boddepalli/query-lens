@@ -78,7 +78,7 @@ export const sortCost = (r: number): number => (r <= 1 ? 0 : r * Math.ceil(Math.
 export const mergePerRow = (k: number): number => Math.max(1, Math.ceil(Math.log2(Math.max(1, k))));
 
 function sortShapeOf(sql: string, db: Database): SortShape | string {
-  const parsed = parse(sql);
+  const parsed = parse(sql, db);
   if (!parsed.ok) return parsed.error.message;
   const ast = parsed.ast;
   const refuse = 'The parallel sort takes a scan, a filter and a sort: SELECT * or columns FROM one table [WHERE …] ORDER BY a column [LIMIT …].';

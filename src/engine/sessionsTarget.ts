@@ -5,6 +5,7 @@
 
 import { baseTableOf, parseStatement, walkExpr } from './parser/index.ts';
 import type { Expr } from './parser/index.ts';
+import type { Database } from './types.ts';
 
 export interface StatementTarget {
   table: string;
@@ -14,8 +15,8 @@ export interface StatementTarget {
 }
 
 /** The table a statement reads or changes and what it filters on, or null for one that names none. */
-export function targetOf(sql: string): StatementTarget | null {
-  const parsed = parseStatement(sql);
+export function targetOf(sql: string, db: Database): StatementTarget | null {
+  const parsed = parseStatement(sql, db);
   if (!parsed.ok) return null;
   const ast = parsed.ast;
   if (ast.kind === 'select') return { table: baseTableOf(ast.from), kind: 'select', where: ast.where, ...(ast.lock ? { lock: ast.lock.mode } : {}) };

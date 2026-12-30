@@ -113,7 +113,7 @@ interface Shape {
 }
 
 function shapeOf(sql: string, db: Database): Shape | string {
-  const parsed = parse(sql);
+  const parsed = parse(sql, db);
   if (!parsed.ok) return parsed.error.message;
   const ast: SelectStatement = parsed.ast;
   const refuse = 'The parallel run takes a scan, a filter and an aggregate: SELECT [grouped columns,] aggregates FROM one table [WHERE …] [GROUP BY …].';

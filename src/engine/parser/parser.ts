@@ -12,7 +12,7 @@
  *   compound      := selectCore setOp+ [ORDER BY qualifiedColumn [ASC|DESC] (',' …)*]
  *                     [LIMIT number [OFFSET number]] [';'] EOF
  *   setOp         := (UNION [ALL] | INTERSECT | EXCEPT) selectCore
- *   join          := [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN identifier ON qualifiedColumn '=' qualifiedColumn
+ *   join          := [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN identifier ON expr   -- one part of it `a.x = b.y`
  *                  | CROSS JOIN identifier | ',' identifier
  *   delete        := DELETE FROM identifier [WHERE expr] [';'] EOF
  *   insert        := INSERT INTO identifier [columnList] VALUES valueList (',' valueList)* [';'] EOF
@@ -23,7 +23,7 @@
  *   value         := an expr built from literals only — number | string | NULL | TRUE | FALSE,
  *                    negated or combined with arithmetic, folded to one value at parse time
  *   selectList    := '*' | selectItem (',' selectItem)*
- *   selectItem    := (aggregateCall | expr) [AS identifier]
+ *   selectItem    := (aggregateCall | expr) [AS identifier] | identifier '.' '*'
  *   aggregateCall := ('COUNT'|'SUM'|'AVG'|'MIN'|'MAX') '(' ('*' | qualifiedColumn) ')'
  *   expr          := orExpr
  *   orExpr        := andExpr (OR andExpr)*
@@ -54,9 +54,9 @@
  * one's `ON` names the table it introduces plus *some* table the query already knows — `FROM`'s, or an earlier
  * `JOIN`'s — never a fresh third table on both sides, and never repeats a table name (no aliasing, so two same-named
  * tables could never be told apart). None of this combines with `GROUP BY`, `ORDER BY`, or an aggregate
- * `selectItem` — each rejected at parse time (`checkJoinValidity`). A `qualifiedColumn`'s `table` half is required
- * on every column reference once any `join` is present (there is no ambiguity resolution — v0 asks the query to say
- * which table), and validated against the tables the query actually names.
+ * `selectItem` — each rejected at parse time (`checkJoinValidity`). Once any `join` is present, a `qualifiedColumn`'s
+ * `table` half may be left out only where one table has the column (`names.ts`, plan.md §30 E4): that takes the tables'
+ * columns, so it is required when the caller passes no catalog.
  *
  * `inSubquery` (plan.md §25.4 C3 slice c, closing C3) is the one shape `IN` accepts besides a literal list —
  * always exactly one plain column, no `JOIN`/`GROUP BY`/`HAVING`/`ORDER BY`/`LIMIT`/`DISTINCT`/aggregate, and
@@ -120,22 +120,11 @@ import { aggregateKeyOf, baseTableOf, columnKey, itemNamed, mapChildren, outerRe
 import { exprToSql, sqlString } from './print.ts';
 import { arithmetic, negate } from '../value.ts';
 import { syntaxHint } from './hints.ts';
+import { expandStars, outputColumns, resolverFor } from './names.ts';
+import type { Catalog, NameSource, Resolver, TableStar, WrittenSelectList } from './names.ts';
+import { ParseError } from './parseError.ts';
 import { TokenizeError, tokenize } from './tokenizer.ts';
 import type { Token } from './tokenizer.ts';
-
-class ParseError extends Error {
-  from: number;
-  to: number;
-  hint?: string;
-
-  constructor(message: string, at: { from: number; to: number }, hint?: string) {
-    super(message);
-    this.name = 'ParseError';
-    this.from = at.from;
-    this.to = Math.max(at.to, at.from + 1);
-    if (hint !== undefined) this.hint = hint;
-  }
-}
 
 /** Keywords that tokenise cleanly but land outside the v0 subset. */
 const OUT_OF_SCOPE: Record<string, string> = {
@@ -171,6 +160,8 @@ interface Cursor {
    * `FROM` is known.
    */
   correlating: boolean;
+  /** The tables a plain column name in a join is looked up in, and `t.*` read from (plan.md §30 E4). */
+  names: NameSource & { ctes: Map<string, readonly string[] | undefined> };
   /** The text being parsed — a scalar subquery keeps its own slice of it (plan.md §27.5 S6). */
   sql: string;
   peek: () => Token;
@@ -183,7 +174,7 @@ interface Cursor {
   expectIdentifier: (what: string) => Token;
 }
 
-function makeCursor(tokens: Token[], sql: string): Cursor {
+function makeCursor(tokens: Token[], sql: string, catalog?: Catalog): Cursor {
   let pos = 0;
   const peek = (): Token => tokens[pos]!;
   const peekAt = (n: number): Token => tokens[Math.min(pos + n, tokens.length - 1)]!;
@@ -218,7 +209,7 @@ function makeCursor(tokens: Token[], sql: string): Cursor {
     throw new ParseError(`Expected ${what}, found ${describe(token)}.`, token);
   }
 
-  return { allowAggregates: false, allowExists: false, inSubquery: false, correlating: false, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
+  return { allowAggregates: false, allowExists: false, inSubquery: false, correlating: false, names: { catalog, ctes: new Map() }, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
 }
 
 /** The v0 aggregate functions. Not tokenizer keywords — they parse as identifiers, recognised by name here. */
@@ -345,7 +336,7 @@ function parseAggregateCall(c: Cursor, token: Token, upper: string): SelectItem 
   };
 }
 
-function parseSelectList(c: Cursor): SelectList {
+function parseSelectList(c: Cursor): WrittenSelectList {
   const first = c.peek();
 
   if (first.type === 'star') {
@@ -353,27 +344,49 @@ function parseSelectList(c: Cursor): SelectList {
     return { kind: 'star', span: { from: first.from, to: first.to } };
   }
 
-  const items: SelectItem[] = [];
-  const names = new Set<string>();
+  const items: (SelectItem | TableStar)[] = [];
   for (;;) {
-    const item = parseSelectItem(c);
-    // A result row is keyed by column name, so a second column of one name would overwrite the first — silently
-    // dropping a column (and, under UNION, comparing the wrong ones; the SQLite oracle found it, plan.md §27.5 S3).
-    const key = selectItemKey(item);
-    if (names.has(key)) {
-      throw new ParseError(
-        `\`${key}\` is selected twice.`,
-        item.span,
-        `Each column of the result needs its own name here — QueryLens keys a row by column name, so a second \`${key}\` would overwrite the first. Give one an alias: \`… AS ${key.replace(/[^A-Za-z0-9_]/g, '_')}_2\`.`,
-      );
-    }
-    names.add(key);
-    items.push(item);
+    items.push(parseTableStar(c) ?? parseSelectItem(c));
     if (c.peek().type !== 'comma') break;
     c.next();
   }
+  checkSelectedOnce(items);
   const last = items[items.length - 1]!;
   return { kind: 'columns', items, span: { from: first.from, to: last.span.to } };
+}
+
+/** `t.*` (plan.md §30 E4): every column of one of the query's tables. */
+function parseTableStar(c: Cursor): TableStar | undefined {
+  const table = c.peek();
+  if (table.type !== 'identifier' || c.peekAt(1).type !== 'dot' || c.peekAt(2).type !== 'star') return undefined;
+  c.next();
+  c.next();
+  const star = c.next();
+  return { kind: 'tableStar', table: table.value, span: { from: table.from, to: star.to } };
+}
+
+/**
+ * A result row is keyed by column name, so a second column of one name would overwrite the first — silently dropping a
+ * column (and, under UNION, comparing the wrong ones; the SQLite oracle found it, plan.md §27.5 S3). Checked as the list
+ * is read, and again once names are resolved: `name, authors.name` may be one column written twice.
+ */
+function checkSelectedOnce(items: readonly (SelectItem | TableStar)[], written: readonly (SelectItem | TableStar)[] = []): void {
+  const names = new Set<string>();
+  for (const item of items) {
+    if (item.kind === 'tableStar') continue;
+    const key = selectItemKey(item);
+    if (names.has(key)) {
+      const star = written.find((w): w is TableStar => w.kind === 'tableStar' && (w.table === (item.kind === 'column' ? item.table : undefined) || w.span === item.span));
+      throw new ParseError(
+        `\`${key}\` is selected twice.`,
+        item.span,
+        star
+          ? `\`${star.table}.*\` already has it: leave one of them out.`
+          : `Each column of the result needs its own name here — QueryLens keys a row by column name, so a second \`${key}\` would overwrite the first. Give one an alias: \`… AS ${key.replace(/[^A-Za-z0-9_]/g, '_')}_2\`.`,
+      );
+    }
+    names.add(key);
+  }
 }
 
 /** `GROUP BY col [, col ...]`, if present. */
@@ -534,6 +547,7 @@ function parseOrderKey(
   having: Expr | undefined,
   joins: JoinClause[],
   from: TableRef,
+  names: Resolver,
 ): Omit<OrderKey, 'direction'> {
   const token = c.peek();
   // A name the SELECT list gives with AS comes first, before a stored column of that name (plan.md §30 E2).
@@ -550,7 +564,7 @@ function parseOrderKey(
     c.next();
     c.next(); // '('
     const upper = token.value.toUpperCase();
-    const { arg, close } = parseAggregateArgs(c, upper);
+    const { arg: read, close } = parseAggregateArgs(c, upper);
     const span = { from: token.from, to: close.to };
     if (!grouping) {
       throw new ParseError(
@@ -559,6 +573,7 @@ function parseOrderKey(
         'An aggregate is computed per group. Group the rows first — or sort by a plain column.',
       );
     }
+    const arg = read.kind === 'column' ? names.ref(read) : read;
     if (arg.kind === 'column') checkColumnQualifier(arg, joins, from);
     // The query's one table named, as `unqualifyOwn` drops it everywhere else (plan.md §27.5 S7).
     const own = joins.length === 0 && arg.kind === 'column' && arg.table === from.name ? withoutTable(arg) : arg;
@@ -567,9 +582,18 @@ function parseOrderKey(
   }
 
   const first = c.expectIdentifier('a column name to sort by');
-  const written = parseQualifiedColumnTail(c, first);
-  const span = { from: written.from, to: written.to };
-  checkColumnQualifier({ name: written.name, ...(written.table === undefined ? {} : { table: written.table }), span }, joins, from);
+  const tail = parseQualifiedColumnTail(c, first);
+  const span = { from: tail.from, to: tail.to };
+  // A plain name in a join is first a column the list selects — PostgreSQL's rule, so `SELECT posts.id … ORDER BY id` is
+  // clear though two tables have an `id` — and then whichever table has it (plan.md §30 E4).
+  const selected =
+    joins.length > 0 && tail.table === undefined && select.kind === 'columns'
+      ? select.items.filter((item) => item.kind === 'column' && item.name === tail.name)
+      : [];
+  const [only] = selected;
+  const table = tail.table ?? (selected.length === 1 && only?.kind === 'column' ? only.table : undefined);
+  const written = names.ref({ name: tail.name, ...(table === undefined ? {} : { table }), span });
+  checkColumnQualifier(written, joins, from);
   // The query's one table named, as `unqualifyOwn` drops it everywhere else (plan.md §27.5 S7).
   const ref: { name: string; table?: string } = joins.length === 0 && written.table === from.name ? withoutTable(written) : written;
   const column = ref.table === undefined ? ref.name : `${ref.table}.${ref.name}`;
@@ -693,8 +717,11 @@ function parseDerivedTable(c: Cursor): TableRef {
   };
 }
 
-/** `[INNER | LEFT [OUTER]] JOIN identifier ON qualifiedColumn '=' qualifiedColumn`, if present (plan.md §25.4 C3). */
-function parseJoin(c: Cursor): JoinClause | undefined {
+/**
+ * `[INNER | LEFT [OUTER] | …] JOIN table ON condition`, if present (plan.md §25.4 C3), after the tables `before` it. The
+ * condition is an equality to match on, and may ask for more with AND (§30 E4).
+ */
+function parseJoin(c: Cursor, before: readonly TableRef[]): JoinClause | undefined {
   const first = c.peek();
   // `FROM a, b` (plan.md §27.5 S4): a cross join, written as a textbook writes one — a WHERE then says how they match.
   if (first.type === 'comma') {
@@ -727,12 +754,69 @@ function parseJoin(c: Cursor): JoinClause | undefined {
     return { table, joinType, span: { from: first.from, to: table.span.to } };
   }
   c.expectKeyword('ON', 'after the joined table name');
-  const on = parseComparison(c);
-  checkJoinOn(on);
-  return { table, on, ...(joinType ? { joinType } : {}), span: { from: first.from, to: on.span.to } };
+  checkNewTable(table, before);
+  const condition = resolverFor([...before, table], c.names).expr(parseExpr(c));
+  const { on, residual } = splitJoinCondition(condition, table, before);
+  return { table, on, ...(residual ? { residual } : {}), ...(joinType ? { joinType } : {}), span: { from: first.from, to: condition.span.to } };
 }
 
-/** `ON` is always a single equality between one qualified column from each side — an equi-join. */
+type Comparison = Extract<Expr, { kind: 'compare' }>;
+
+/**
+ * An `ON` condition as the join runs it (plan.md §30 E4): the equality it matches rows on — the first between a column of
+ * the new table and a column of a table before it — and whatever else AND joins to it, checked on each pair that matches.
+ */
+function splitJoinCondition(condition: Expr, table: TableRef, before: readonly TableRef[]): { on: Comparison; residual?: Expr } {
+  walkExpr(condition, (e) => {
+    if (e.kind === 'scalar' || e.kind === 'exists' || (e.kind === 'in' && e.subquery)) {
+      throw new ParseError('A subquery in ON is not supported.', e.span, 'ON compares the columns of the tables being joined. Join its table instead — or, for an inner join, put the subquery in WHERE, which means the same.');
+    }
+  });
+  const known = before.map((t) => t.name);
+  const parts = conjunctsOf(condition);
+  const isKey = (e: Expr): e is Comparison => {
+    if (e.kind !== 'compare' || e.op !== '=' || e.left.kind !== 'column' || e.right.kind !== 'column') return false;
+    const [a, b] = [e.left.table, e.right.table];
+    return (a === table.name && b !== undefined && known.includes(b)) || (b === table.name && a !== undefined && known.includes(a));
+  };
+  const at = parts.findIndex(isKey);
+  if (at < 0) {
+    const [first] = parts;
+    // One comparison: say what is wrong with it.
+    if (parts.length === 1 && first?.kind === 'compare') {
+      checkJoinOn(first);
+      checkJoinKey(first, table, before);
+    }
+    throw new ParseError(
+      `This ON has no equality between a column of \`${table.name}\` and a column of a table before it.`,
+      condition.span,
+      `A join matches rows on one: \`${table.name}.column = ${known.at(-1)!}.column\`. More conditions may follow it with AND.`,
+    );
+  }
+  const rest = parts.filter((_, i) => i !== at);
+  for (const part of rest) {
+    walkExpr(part, (e) => {
+      if (e.kind !== 'column' || e.table === table.name || (e.table !== undefined && known.includes(e.table))) return;
+      if (e.table === undefined) {
+        const names = [...known, table.name];
+        throw new ParseError(`\`${e.name}\` needs a table name in ON.`, e.span, `Write ${names.map((t) => `\`${t}.${e.name}\``).join(' or ')}, whichever table it is actually on.`);
+      }
+      throw notYetNamed(e.table, e.span, known);
+    });
+  }
+  const [head, ...others] = rest;
+  const residual = head && others.reduce<Expr>((left, right) => ({ kind: 'and', left, right, span: { from: left.span.from, to: right.span.to } }), head);
+  return { on: parts[at] as Comparison, ...(residual ? { residual } : {}) };
+}
+
+const notYetNamed = (table: string, at: Span, known: readonly string[]): ParseError =>
+  new ParseError(
+    `There is no table called \`${table}\` yet in this query.`,
+    at,
+    `\`${table}\` has to be named in FROM or an earlier JOIN before this ON clause can reference it. Known so far: ${known.join(', ')}.`,
+  );
+
+/** Says what stops an `ON` of one comparison from being a join's equality between two qualified columns. */
 function checkJoinOn(on: Extract<Expr, { kind: 'compare' }>): void {
   if (on.op !== '=') {
     throw new ParseError(
@@ -757,48 +841,41 @@ function checkJoinOn(on: Extract<Expr, { kind: 'compare' }>): void {
   }
 }
 
+/** A JOIN's table goes by a name no table before it has: two of one name could never be told apart. */
+function checkNewTable(table: TableRef, before: readonly TableRef[]): void {
+  if (!before.some((t) => t.name === table.name)) return;
+  const stored = baseTableOf(table);
+  throw new ParseError(
+    `\`${table.name}\` is already in this query.`,
+    table.span,
+    `To join a table to itself, give one of the two its own name — \`JOIN ${stored} AS ${stored.slice(0, 1)}2 ON …\` — and qualify its columns with that name (plan.md §27.5 S7).`,
+  );
+}
+
 /**
- * Where a `JOIN` sits in the chain (plan.md §25.4 C3 slice b): `checkJoinOn` already guarantees `on`'s two operands
- * are qualified columns, but not *which* tables they name. This checks the one thing that actually depends on the
- * chain built so far — one side must be the table this `JOIN` introduces, and the other must already be in scope
- * (`FROM`, or an earlier `JOIN`) — closing a gap the single-join grammar never had to close itself (a single join's
- * `ON` was never actually checked against `FROM`'s and its own table name; `buildJoinPlan` just assumed it).
+ * Says what stops an equality between two qualified columns from being a JOIN's key (plan.md §25.4 C3 slice b): one side
+ * must be the table this JOIN introduces, and the other a table already in the query — `FROM`'s, or an earlier JOIN's.
  */
-function checkJoinChain(join: JoinClause, known: ReadonlySet<string>): void {
-  const newTable = join.table.name;
-  if (known.has(newTable)) {
-    throw new ParseError(
-      `\`${newTable}\` is already in this query.`,
-      join.table.span,
-      `To join a table to itself, give one of the two its own name — \`JOIN ${baseTableOf(join.table)} AS ${baseTableOf(join.table).slice(0, 1)}2 ON …\` — and qualify its columns with that name (plan.md §27.5 S7).`,
-    );
-  }
-  if (!join.on) return; // a cross join has no ON to check (plan.md §27.5 S4)
-  const { left, right } = join.on;
+function checkJoinKey(on: Comparison, table: TableRef, before: readonly TableRef[]): void {
+  const { left, right } = on;
   if (left.kind !== 'column' || right.kind !== 'column') return; // unreachable: checkJoinOn already guarantees this
-  const leftIsNew = left.table === newTable;
-  const rightIsNew = right.table === newTable;
+  const known = before.map((t) => t.name);
+  const leftIsNew = left.table === table.name;
+  const rightIsNew = right.table === table.name;
   if (!leftIsNew && !rightIsNew) {
     throw new ParseError(
-      `Neither side of ON names \`${newTable}\` — the table this JOIN introduces.`,
-      join.on.span,
-      `One side of ON must be a column on \`${newTable}\`; the other, on a table already in the query (${[...known].join(', ')}).`,
+      `Neither side of ON names \`${table.name}\` — the table this JOIN introduces.`,
+      on.span,
+      `One side of ON must be a column on \`${table.name}\`; the other, on a table already in the query (${known.join(', ')}).`,
     );
   }
   if (leftIsNew && rightIsNew) {
     throw new ParseError(
-      `Both sides of ON name \`${newTable}\` — a JOIN needs one column from the table it introduces and one from a table already in the query.`,
-      join.on.span,
+      `Both sides of ON name \`${table.name}\` — a JOIN needs one column from the table it introduces and one from a table already in the query.`,
+      on.span,
     );
   }
-  const otherTable = (leftIsNew ? right.table : left.table)!;
-  if (!known.has(otherTable)) {
-    throw new ParseError(
-      `There is no table called \`${otherTable}\` yet in this query.`,
-      join.on.span,
-      `\`${otherTable}\` has to be named in FROM or an earlier JOIN before this ON clause can reference it. Known so far: ${[...known].join(', ')}.`,
-    );
-  }
+  throw notYetNamed((leftIsNew ? right.table : left.table)!, on.span, known);
 }
 
 /** Every column reference anywhere in the SELECT list or WHERE, in source order. */
@@ -1078,11 +1155,6 @@ function finishComparison(c: Cursor, left: Expr): Extract<Expr, { kind: 'compare
     right,
     span: { from: left.span.from, to: right.span.to },
   };
-}
-
-/** Used only by `JOIN ... ON`, which needs exactly one equality — no BETWEEN there. */
-function parseComparison(c: Cursor): Extract<Expr, { kind: 'compare' }> {
-  return finishComparison(c, parseOperand(c));
 }
 
 /** True for a node that is a truth value on its own, so `WHERE (a = 1 OR b = 2)` needs no operator after it. */
@@ -1813,19 +1885,27 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   c.correlating = false;
   const selectToken = c.expectKeyword('SELECT', mode === 'member' ? 'after the set operator' : 'to begin the query');
   const distinct = isKeyword(c.peek(), 'DISTINCT') ? (c.next(), true) : false;
-  let select = parseSelectList(c);
+  const written = parseSelectList(c);
   c.expectKeyword('FROM', 'after the column list');
   const from = parseTableRef(c, true, true);
   const joins: JoinClause[] = [];
-  const known = new Set([from.name]);
+  const tables = [from];
   for (;;) {
-    const join = parseJoin(c);
+    const join = parseJoin(c, tables);
     if (!join) break;
-    checkJoinChain(join, known);
-    known.add(join.table.name);
+    checkNewTable(join.table, tables);
+    tables.push(join.table);
     joins.push(join);
   }
+  const known = new Set(tables.map((t) => t.name));
   const hasJoin = joins.length > 0;
+  // From here a join's plain names are written out in full, and `t.*` as its columns (plan.md §30 E4).
+  const names = resolverFor(tables, c.names);
+  let select = expandStars(written, tables, c.names);
+  if (select.kind === 'columns') {
+    select = { ...select, items: select.items.map(names.item) };
+    if (written.kind === 'columns') checkSelectedOnce(select.items, written.items);
+  }
   // EXISTS is legal in this WHERE and nowhere else (plan.md §27.5 S1): a semi-join filters this query's own rows.
   c.allowExists = true;
   let where: Expr | undefined;
@@ -1834,10 +1914,12 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   } finally {
     c.allowExists = false;
   }
+  if (where) where = names.expr(where);
   if (where) checkExistsSubqueries(where, [...known]);
   if (where) checkCorrelatedIns(where, [...known]);
   for (const e of selectExprs(select)) refuseCorrelatedIns(e, 'a SELECT’s column list');
   let groupBy = parseGroupBy(c);
+  if (groupBy) groupBy = names.groupBy(groupBy);
   // Qualifiers first, so `GROUP BY name` in a join is told it needs a table name rather than that `authors.name`
   // is not grouped. A correlated subquery's WHERE may name the query around it (plan.md §28.5 Q4), which checks them.
   checkJoinValidity(select, joins, correlating && !hasJoin ? where && withoutOuterRefs(where, from) : where, from);
@@ -1857,12 +1939,13 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
     const havingToken = c.next();
     c.allowAggregates = true;
     try {
-      having = parseExpr(c);
+      // A name the SELECT list gives is refused below, with what to write instead.
+      having = names.expr(parseExpr(c), (name) => itemNamed(select, name) !== undefined);
     } finally {
       c.allowAggregates = false;
     }
     walkExpr(having, (e) => {
-      if (e.kind === 'column') checkColumnQualifier(e, joins, from);
+      if (e.kind === 'column' && !(e.table === undefined && itemNamed(select, e.name))) checkColumnQualifier(e, joins, from);
       else if (e.kind === 'aggregate' && e.arg.kind === 'column') checkColumnQualifier(e.arg, joins, from);
     });
     refuseCorrelatedScalars(having, 'HAVING');
@@ -1902,7 +1985,7 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
     const orderToken = c.next();
     c.expectKeyword('BY', 'after ORDER');
     orderBy = parseOrderKeys(c, orderToken, () => {
-      const key = parseOrderKey(c, select, groupBy, having, joins, from);
+      const key = parseOrderKey(c, select, groupBy, having, joins, from, names);
       // SELECT DISTINCT returns each row once, so a row has no single value of a column that is not in the list
       // to sort it by — PostgreSQL's rule, and the only one that keeps DISTINCT's answer well defined.
       if (distinct && select.kind === 'columns' && !key.output && !select.items.some((item) => sourceKeyOf(item) === key.column)) {
@@ -2072,6 +2155,7 @@ function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
     const orderToken = c.next();
     c.expectKeyword('BY', 'after ORDER');
     const keys = first.select.kind === 'columns' ? first.select.items.map(selectItemKey) : null;
+    const joinedKeys = first.select.kind === 'columns' ? first.select.items.flatMap((item) => (item.kind === 'column' && item.table !== undefined ? [{ name: item.name, key: selectItemKey(item) }] : [])) : [];
     const operator = ops[0]!.op.toUpperCase();
     orderBy = parseOrderKeys(c, orderToken, () => {
       const token = c.peek();
@@ -2085,7 +2169,10 @@ function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
       }
       c.next();
       const tail = parseQualifiedColumnTail(c, token);
-      const column = tail.table === undefined ? tail.name : `${tail.table}.${tail.name}`;
+      const written = tail.table === undefined ? tail.name : `${tail.table}.${tail.name}`;
+      // A joined SELECT's columns are headed `authors.name`; `name` means it when no other column ends so (plan.md §30 E4).
+      const ending = tail.table === undefined && keys && !keys.includes(written) ? joinedKeys.filter((k) => k.name === tail.name) : [];
+      const column = ending.length === 1 ? ending[0]!.key : written;
       if (keys && !keys.includes(column)) {
         throw new ParseError(
           `\`${column}\` is not a column of the combined result.`,
@@ -2154,6 +2241,7 @@ function parseWith(c: Cursor): { ctes: CommonTableExpression[]; from: number } {
     c.next();
     const select = inOwnScope(c, () => parseSelectBody(c, 'scalar'));
     const close = expectSubqueryClose(c, 'a WITH query');
+    c.names.ctes.set(name.value, columnNames ?? outputColumns(select, c.names));
     ctes.push({
       name: name.value,
       select,
@@ -2174,8 +2262,8 @@ function parseWith(c: Cursor): { ctes: CommonTableExpression[]; from: number } {
 export type ParseOutcome = { ok: true; ast: SelectStatement } | { ok: false; error: QueryError };
 
 /** The SELECT-only entry point — every existing caller's contract, unchanged. A compound query is refused here. */
-export function parse(sql: string): ParseOutcome {
-  return runParse(sql, (c) => {
+export function parse(sql: string, catalog?: Catalog): ParseOutcome {
+  return runParse(sql, catalog, (c) => {
     if (c.atEnd()) throw new ParseError('Nothing to run — the query is empty.', c.peek());
     const ast = parseQuery(c);
     if (ast.kind === 'compound') {
@@ -2192,8 +2280,8 @@ export function parse(sql: string): ParseOutcome {
 export type QueryOutcome = { ok: true; ast: SelectStatement | CompoundStatement } | { ok: false; error: QueryError };
 
 /** A SELECT or a compound of several (plan.md §27.5 S3) — for a caller that can show either, such as the parse tree. */
-export function parseQueryStatement(sql: string): QueryOutcome {
-  return runParse(sql, (c) => {
+export function parseQueryStatement(sql: string, catalog?: Catalog): QueryOutcome {
+  return runParse(sql, catalog, (c) => {
     if (c.atEnd()) throw new ParseError('Nothing to run — the query is empty.', c.peek());
     return parseQuery(c);
   });
@@ -2473,10 +2561,10 @@ export type StatementOutcome = { ok: true; ast: Statement } | { ok: false; error
 /**
  * The broader entry point: SELECT, DELETE, INSERT or UPDATE, dispatched on
  * the first keyword. `runQuery.ts` uses this one; every SELECT-only caller
- * keeps using `parse`.
+ * keeps using `parse`. Each takes the caller's tables as `catalog`, to look a join's plain column names up in.
  */
-export function parseStatement(sql: string): StatementOutcome {
-  return runParse(sql, (c) => {
+export function parseStatement(sql: string, catalog?: Catalog): StatementOutcome {
+  return runParse(sql, catalog, (c) => {
     if (c.atEnd()) throw new ParseError('Nothing to run — the query is empty.', c.peek());
     const first = c.peek();
     if (first.type === 'keyword' && first.upper === 'EXPLAIN') return parseExplainBody(c);
@@ -2494,11 +2582,11 @@ export function parseStatement(sql: string): StatementOutcome {
 
 /* -------------------------------------------------------------------------- */
 
-function runParse<T>(sql: string, body: (c: Cursor) => T): { ok: true; ast: T } | { ok: false; error: QueryError } {
+function runParse<T>(sql: string, catalog: Catalog | undefined, body: (c: Cursor) => T): { ok: true; ast: T } | { ok: false; error: QueryError } {
   let tokens: Token[] = [];
   try {
     tokens = tokenize(sql);
-    return { ok: true, ast: body(makeCursor(tokens, sql)) };
+    return { ok: true, ast: body(makeCursor(tokens, sql, catalog)) };
   } catch (err) {
     if (err instanceof ParseError || err instanceof TokenizeError) {
       const hint = err.hint ?? syntaxHint(tokens, err.from, err.message);

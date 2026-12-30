@@ -156,8 +156,14 @@ export function emitPlanEvents(
             : join.joinType === 'cross' && join.comma
               ? ' The comma in FROM is a cross join, written the way a textbook writes one; a WHERE equality between the two is what will turn it into a join.'
               : '';
+    // The rest of ON (plan.md §30 E4): part of the match, so an outer join pads a row whose every pair fails it.
+    const rest = join.residual
+      ? ` The rest of ON, \`${exprToSql(join.residual)}\`, is checked on each pair whose keys match, before the pair counts as a match${
+          join.joinType && join.joinType !== 'cross' ? ` — so a row it leaves without one is still kept, where the same condition in WHERE would drop it` : ''
+        }.`
+      : '';
     emit(
-      `${fallback}${join.joinType === 'cross' ? 'CROSS JOIN' : 'JOIN'} adds ${algorithm === 'index-nested-loop' ? 'an index probe on' : 'a second scan of'} \`${tableRefSql(join.table)}\` and a Join above ${i === 0 ? 'that' : 'the chain so far'}: ${mechanism}.${outer}`,
+      `${fallback}${join.joinType === 'cross' ? 'CROSS JOIN' : 'JOIN'} adds ${algorithm === 'index-nested-loop' ? 'an index probe on' : 'a second scan of'} \`${tableRefSql(join.table)}\` and a Join above ${i === 0 ? 'that' : 'the chain so far'}: ${mechanism}.${rest}${outer}`,
       { stage: 'plan', planTree: display(current) },
     );
   }

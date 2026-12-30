@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Easier joins** (plan.md §30 E4). `SELECT name, title FROM authors JOIN posts ON authors.id = authorId` now runs: a
+  plain column name is found in the one table that has it, and a name two tables share is refused with both choices.
+  `t.*` selects every column of one table, beside other items too. `ON` takes more conditions after its equality, joined by
+  `AND`, in every kind of join and under all four join algorithms; in an outer join they decide what counts as a match,
+  so a row they leave without one is kept.
+
 ### Changed
 
 - **Crash reports** (plan.md §14.4). QueryLens now tells Sentry (EU) when it crashes, and sends page timings from about

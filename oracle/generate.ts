@@ -840,7 +840,7 @@ const crossShape = fc.tuple(fc.boolean(), fc.integer({ min: 0, max: 3 }).map((x)
  * back (a NULL-padded row would be filtered before it exists), so the WHERE ranges over every table in the query.
  */
 /** The chain a join query reads: `t [LEFT] JOIN u ON …`, and sometimes `[LEFT] JOIN w ON …` after it — with every column it brings into scope. */
-function chainArb(t: TableSpec, u: TableSpec, w: TableSpec): fc.Arbitrary<{ joins: JoinStep[]; all: Ref[] }> {
+function chainArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool): fc.Arbitrary<{ joins: JoinStep[]; all: Ref[] }> {
   const tRefs = refsOf(t, true);
   const uRefs = refsOf(u, true);
   const wRefs = refsOf(w, true);
@@ -848,11 +848,15 @@ function chainArb(t: TableSpec, u: TableSpec, w: TableSpec): fc.Arbitrary<{ join
     left.flatMap((l) => right.filter((r) => comparable(l, r)).map((r) => ({ l, r })));
   const onArb = (candidates: { l: Ref; r: Ref }[]) =>
     fc.tuple(fc.constantFrom(...candidates), fc.boolean()).map(([{ l, r }, flip]) => (flip ? { l: r, r: l } : { l, r }));
-  const toU = fc.tuple(joinTypeArb, onArb(pairs(tRefs, uRefs)), crossShape).map(([type, on, [comma, key]]) => stepOf(u.name, type, on, comma, key));
+  // Some steps ask for more in their ON (plan.md §30 E4), of either side or both. Few, because most such conditions leave
+  // few rows, and the coverage floors below a join need rows; `joinNames.test.ts` runs them under every algorithm.
+  const moreArb = (refs: readonly Ref[]) => fc.oneof({ weight: 5, arbitrary: fc.constant<Pred[]>([]) }, { weight: 1, arbitrary: fc.array(predArb(refs, pool, 1, []), { minLength: 1, maxLength: 2 }) });
+  const withMore = (step: JoinStep, more: Pred[]): JoinStep => (step.type === 'cross' || more.length === 0 ? step : { ...step, more });
+  const toU = fc.tuple(joinTypeArb, onArb(pairs(tRefs, uRefs)), crossShape, moreArb([...tRefs, ...uRefs])).map(([type, on, [comma, key], more]) => withMore(stepOf(u.name, type, on, comma, key), more));
   const fk = { l: uRefs.find((r) => r.name === 'id')!, r: wRefs.find((r) => r.name === 'u_id')! };
   const toW = fc
-    .tuple(joinTypeArb, fc.oneof({ weight: 3, arbitrary: onArb([fk]) }, { weight: 2, arbitrary: onArb(pairs([...tRefs, ...uRefs], wRefs)) }), crossShape)
-    .map(([type, on, [comma, key]]) => stepOf(w.name, type, on, comma, key));
+    .tuple(joinTypeArb, fc.oneof({ weight: 3, arbitrary: onArb([fk]) }, { weight: 2, arbitrary: onArb(pairs([...tRefs, ...uRefs], wRefs)) }), crossShape, moreArb([...tRefs, ...uRefs, ...wRefs]))
+    .map(([type, on, [comma, key], more]) => withMore(stepOf(w.name, type, on, comma, key), more));
   const chain = fc.oneof(
     { weight: 3, arbitrary: toU.map((a) => [a]) },
     { weight: 2, arbitrary: fc.tuple(toU, toW).map(([a, b]) => [a, b]) },
@@ -873,16 +877,16 @@ const outsideChain = (exists: readonly SubSource[], left: string, joins: readonl
  * `chainArb`, and one time in five a self-join (plan.md §27.5 S7): `t` joined to itself under another name, `ts`, in the
  * place of `u` — on any comparable pair of its columns, a step `w` may then join to as it would to `u`.
  */
-function chainOrSelfArb(t: TableSpec, u: TableSpec, w: TableSpec): fc.Arbitrary<{ joins: JoinStep[]; all: Ref[] }> {
-  const self = chainArb(t, { ...t, name: SELF_JOIN }, w).map(({ joins, all }) => ({
+function chainOrSelfArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool): fc.Arbitrary<{ joins: JoinStep[]; all: Ref[] }> {
+  const self = chainArb(t, { ...t, name: SELF_JOIN }, w, pool).map(({ joins, all }) => ({
     joins: joins.map((j): JoinStep => (j.table === SELF_JOIN ? { ...j, source: t.name } : j)),
     all,
   }));
-  return fc.oneof({ weight: 4, arbitrary: chainArb(t, u, w) }, { weight: 1, arbitrary: self });
+  return fc.oneof({ weight: 4, arbitrary: chainArb(t, u, w, pool) }, { weight: 1, arbitrary: self });
 }
 
 export function joinArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool, subs: readonly SubSource[] = [], exists: readonly SubSource[] = []): fc.Arbitrary<Query> {
-  return chainOrSelfArb(t, u, w).chain(({ joins, all }) => {
+  return chainOrSelfArb(t, u, w, pool).chain(({ joins, all }) => {
     return fc
       .record({
         proj: uniqueRefs(all, 1, 5),
@@ -915,7 +919,7 @@ export function joinArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool, su
 
 /** `GROUP BY` / aggregates / `HAVING` / `ORDER BY` over a join chain (plan.md §26 Feature 1, slice c). */
 export function joinAggregateArb(t: TableSpec, u: TableSpec, w: TableSpec, pool: Pool, subs: readonly SubSource[] = [], exists: readonly SubSource[] = []): fc.Arbitrary<Query> {
-  return chainOrSelfArb(t, u, w).chain(({ joins, all }) =>
+  return chainOrSelfArb(t, u, w, pool).chain(({ joins, all }) =>
     aggregateOver(all, pool, subs, { table: t.name, joins }, existsArb(all, outsideChain(exists, t.name, joins)).map((e) => [...crossKeysOf(joins), ...e])),
   );
 }

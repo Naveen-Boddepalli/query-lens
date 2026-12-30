@@ -196,6 +196,7 @@ export function buildJoinPlan(
       rightTable: newTable,
       leftColumn,
       rightColumn,
+      ...(join.residual ? { residual: join.residual } : {}),
     };
     previous = newTable;
   }

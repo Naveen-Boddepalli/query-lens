@@ -15,6 +15,7 @@ import {
   emitInsertParseEvents,
   emitParseEvents,
   emitUpdateParseEvents,
+  knownTablesHint,
   parseStatement,
   sortKeysOf,
   toDisplayTree,
@@ -148,10 +149,9 @@ function applyCostOrder(
 
 /** "There is no table called X", pointing at the reference that named it — the stored table, not an alias for it. */
 function noSuchTable(ref: TableRef, db: Database): QueryError {
-  const known = Object.keys(db.tables).filter((name) => db.tables[name]!.source === undefined);
   return {
     message: `There is no table called \`${baseTableOf(ref)}\`.`,
-    hint: known.length === 1 ? `The only table is \`${known[0]}\`.` : `Tables: ${known.join(', ')}.`,
+    hint: knownTablesHint(db),
     from: ref.span.from,
     to: ref.span.to,
   };
@@ -351,7 +351,7 @@ export function runQuery(
     };
   }
 
-  const parsed = parseStatement(sql);
+  const parsed = parseStatement(sql, db);
   if (!parsed.ok) {
     return { events: drain(), rows: [], error: parsed.error };
   }

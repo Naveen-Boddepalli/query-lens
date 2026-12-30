@@ -700,7 +700,7 @@ const bushyJoin: Rule = (input, table, rowsPerPage, otherTables) => {
     const algorithm = joins[0]!.algorithm;
     if (algorithm !== 'nested-loop' && algorithm !== 'hash') return null;
     const memPages = joins[0]!.hashMemory;
-    if (!joins.every((j) => j.joinType === undefined && j.algorithm === algorithm && j.hashMemory === memPages && j.right.op === 'SeqScan')) return null;
+    if (!joins.every((j) => j.joinType === undefined && !j.residual && j.algorithm === algorithm && j.hashMemory === memPages && j.right.op === 'SeqScan')) return null;
     const hash = algorithm === 'hash';
     let first: Plan = chain;
     while (first.op === 'Join') first = first.left;

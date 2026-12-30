@@ -93,7 +93,7 @@ const START = 'start';
 
 /** What a statement reads, from its text: its table and `WHERE`, or every table it can see when that is not enough. */
 function predicatesOf(sql: string, saw: Database): Read['predicates'] {
-  const parsed = parseStatement(sql);
+  const parsed = parseStatement(sql, saw);
   const everything = () => Object.keys(saw.tables).map((table) => ({ table, where: undefined }));
   if (!parsed.ok) return [];
   const ast = parsed.ast;

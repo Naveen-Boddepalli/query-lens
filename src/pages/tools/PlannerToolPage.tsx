@@ -154,7 +154,7 @@ export function PlannerToolPage() {
 
   const plans = useMemo(() => {
     if (validation.error) return null;
-    const parsed = parse(sql);
+    const parsed = parse(sql, db);
     if (!parsed.ok) return null;
     // Every subquery runs first, as in the Playground's pipeline, so the two never draw a different plan for one
     // query: an `IN (subquery)` becomes its list, a scalar one its value (plan.md §27.5 S6), and an EXISTS a semi- or

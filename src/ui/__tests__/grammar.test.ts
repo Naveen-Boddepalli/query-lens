@@ -73,6 +73,8 @@ describe('grammar data — every rule is demonstrated by a query the real parser
     ['select — DISTINCT', 'SELECT DISTINCT age, name FROM users ORDER BY age'],
     ['select — LIMIT with OFFSET', 'SELECT * FROM users ORDER BY id LIMIT 5 OFFSET 10'],
     ['select — with a join', 'SELECT * FROM authors JOIN posts ON authors.id = posts.authorId'],
+    ['join — ON with more than an equality', "SELECT * FROM authors LEFT JOIN posts ON authors.id = posts.authorId AND (posts.id > 3 OR posts.title LIKE 'a%')"],
+    ['selectItem — every column of one table', 'SELECT users.* FROM users'],
     ['join — INNER', 'SELECT * FROM authors INNER JOIN posts ON authors.id = posts.authorId'],
     ['join — LEFT', 'SELECT * FROM authors LEFT JOIN posts ON authors.id = posts.authorId'],
     ['join — LEFT OUTER', 'SELECT * FROM authors LEFT OUTER JOIN posts ON authors.id = posts.authorId'],

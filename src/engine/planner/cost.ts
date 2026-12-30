@@ -621,7 +621,8 @@ function estimateNode(
         ? `${semiKind === 'anti' ? `${String(left.estRows)} − ` : ''}${String(left.estRows)} × min(1, ${String(innerKeys)} distinct ${plan.rightTable}.${plan.rightColumn} / ${String(outerDistinct)} distinct ${plan.leftTable}.${plan.leftColumn})`
         : plan.joinType === 'left' && estRows === left.estRows && left.estRows > innerEstimate
           ? `${String(left.estRows)} (every ${plan.leftTable} row survives a LEFT JOIN; the equi-join estimate alone was only ${String(innerEstimate)})`
-          : `${String(left.estRows)} × ${String(rightRows)} / ndistinct(${plan.rightTable}.${plan.rightColumn})`;
+          : `${String(left.estRows)} × ${String(rightRows)} / ndistinct(${plan.rightTable}.${plan.rightColumn})`
+        + (plan.residual && !semiKind ? ', before the rest of ON, which is not estimated' : '');
       switch (plan.algorithm) {
         case 'index-nested-loop':
           estimate = {
