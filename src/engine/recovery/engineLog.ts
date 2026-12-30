@@ -33,6 +33,7 @@ import type { Database, IndexBuildOptions, Row, Table } from '../types.ts';
 import type { BPlusTree } from '../index/btree.ts';
 import type { Heap, Page } from '../storage/page.ts';
 import type { BufferPool, PoolAttachment } from '../storage/bufferPool.ts';
+import { copyBufferState } from '../storage/policy.ts';
 import type { BufferState } from '../storage/policy.ts';
 import type { Cell, LogRecord, PageId, TxnState } from './wal.ts';
 import { firstFree, freeSlots, takeSlot } from '../storage/freeSpaceMap.ts';
@@ -155,7 +156,7 @@ export function copyLog(log: EngineLog): EngineLog {
     resident: Object.fromEntries(
       Object.entries(log.resident).map(([page, r]) => [page, { ...r, cells: { ...r.cells }, holders: [...r.holders] }]),
     ),
-    pool: structuredClone(log.pool),
+    pool: copyBufferState(log.pool),
     logBuffer: [...log.logBuffer],
     log: [...log.log],
     txns: log.txns.map((t) => ({ ...t })),

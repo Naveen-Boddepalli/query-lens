@@ -3,6 +3,8 @@
  * can point CodeMirror at the exact text that went wrong.
  */
 
+import { characterHint } from './hints.ts';
+
 export type TokenType =
   | 'keyword'
   | 'identifier'
@@ -180,7 +182,7 @@ export function tokenize(sql: string): Token[] {
       continue;
     }
 
-    throw new TokenizeError(`Unexpected character ${JSON.stringify(c)}.`, start, start + 1);
+    throw new TokenizeError(`Unexpected character ${JSON.stringify(c)}.`, start, start + 1, characterHint(sql, start));
   }
 
   tokens.push({ type: 'eof', value: '', upper: '', from: sql.length, to: sql.length });

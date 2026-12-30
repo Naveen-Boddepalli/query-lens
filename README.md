@@ -40,10 +40,10 @@ for exactly what runs today. The one thing still outside this repo's control is
 against a text-explanation control. The study kit (`/study` and `pnpm study`, [STUDY.md §4](STUDY.md))
 now makes it runnable end to end without a server; it still needs real participants, not commits.
 
-**5.0.0 is the current release.** The Playground can run two sessions against one database, show what a
-snapshot sees and recover committed changes after a crash. See the [changelog](CHANGELOG.md) for earlier releases
-and [plan.md §29](plan.md#29-querylens-v5--two-sessions-one-disk) for the v5 roadmap. Work since 5.0.0 includes
-keeping indexes across logged writes and reusing free heap slots.
+**5.1.0 is the current release.** Logged writes keep their indexes and reuse freed slots, the optimizer can run bushy
+hash joins, a new tool compares a trie with a radix tree, and refused SQL now says what to write instead. See the
+[changelog](CHANGELOG.md) for earlier releases and [plan.md §29](plan.md#29-querylens-v5--two-sessions-one-disk) for
+the v5 roadmap.
 
 ## Commands
 

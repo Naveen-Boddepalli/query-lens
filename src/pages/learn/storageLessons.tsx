@@ -4,8 +4,8 @@ import type { StorageScenarioName } from './storageScenarios.ts';
 
 /**
  * The lessons for the standalone sandboxes: three on how a query's operators spend pages (the sort, the hash join and
- * the join order), and six on the storage structures that are alternatives to the heap-and-B+Tree the pipeline uses
- * (the slotted page, hash indexes, the LSM tree, columnar layouts, latch crabbing, vector indexes).
+ * the join order), and seven on the storage structures that are alternatives to the heap-and-B+Tree the pipeline uses
+ * (the slotted page, hash indexes, the LSM tree, columnar layouts, latch crabbing, tries, vector indexes).
  *
  * A step's link is a scenario in `storageScenarios.ts`, and `__tests__/storageLessons.test.ts` runs every scenario on
  * the tool's own driver against the numbers its lesson quotes. The prose is copy; those numbers are not.
@@ -55,6 +55,25 @@ export const EXECUTION_STEPS: Record<string, LessonStep[]> = {
         <>
           Lower the record count to 8. Four pages fit in six, so there is one run and no merge at all: 8 page I/Os, one
           read and one write for each page.
+        </>
+      ),
+    },
+    {
+      heading: 'Longer runs from the same memory',
+      body: (
+        <>
+          Go back to three buffer pages, six records of memory. Instead of sorting six at a time, write only the
+          smallest record in memory and read the next one into its place. If the newcomer is smaller than what was just
+          written, it waits for the next run. This is <em>replacement selection</em>. It makes runs of 10, 15 and 7
+          records where sorting made six short ones, so two merge passes replace three: <strong>100</strong> page I/Os,
+          not 128. On random records the runs average twice the memory.
+        </>
+      ),
+      link: to('sortReplacement', 'Open it with replacement selection'),
+      tryThis: (
+        <>
+          Change the arrival order. Records already sorted make one run, however little memory there is. Reversed ones
+          make six runs again: every newcomer has to wait, which is the worst case.
         </>
       ),
     },
@@ -622,6 +641,64 @@ export const STORAGE_STEPS: Record<string, LessonStep[]> = {
         <>
           Raise the threads to 4 and the inserts to 6 and read the optimistic column against the crabbing one again: the
           restarts grow, and the ticks it saves by not waiting grow faster.
+        </>
+      ),
+    },
+  ],
+  trie: [
+    {
+      heading: 'Follow the bytes',
+      body: (
+        <>
+          A trie uses the key itself as the path: each byte picks one of 256 pointers to the next node. Forty column
+          names make 297 nodes, and nearly all of their pointers are empty: <strong>15,206</strong> bytes for each key.
+          Finding {code('employee_date')} visits 14 nodes, one for every letter and one for the end of the name.
+        </>
+      ),
+      link: to('trieNames', 'Look it up in both trees'),
+    },
+    {
+      heading: 'Nodes that grow',
+      body: (
+        <>
+          An adaptive radix tree has nodes of four sizes, with room for 4, 16, 48 or 256 children. The numbers 0 to 15
+          fill a Node16 exactly. The seventeenth key does not fit, so the node is copied into a Node48. Most nodes in
+          a real index stay small, so most of the empty pointers are never paid for.
+        </>
+      ),
+      link: to('trieGrows', 'Open it on the 17th key'),
+      tryThis: (
+        <>
+          Insert more keys and read the narration. The next change of size is at the 49th, when a Node48 becomes a
+          Node256.
+        </>
+      ),
+    },
+    {
+      heading: 'Skip what every key shares',
+      body: (
+        <>
+          The numbers 0 to 255 all begin with three zero bytes, so the radix tree keeps those bytes in the node and
+          builds no chain for them. The number 256 is the first to differ in the third byte. It leaves that path
+          part-way, and a new Node4 goes in above: finding 5 now visits two nodes, where the plain trie visits four.
+        </>
+      ),
+      link: to('trieSplits', 'Open it on the 257th key'),
+    },
+    {
+      heading: 'Full nodes are the cheapest',
+      body: (
+        <>
+          One key fewer, and the whole tree is a single Node256 with every pointer in use: 2,064 bytes for 256 keys,
+          or <strong>8.1</strong> bytes each. The plain trie takes 32. Whatever the keys are, a radix tree needs at most
+          52 bytes for each.
+        </>
+      ),
+      link: to('trieFull', 'Open the full node'),
+      tryThis: (
+        <>
+          Switch the keys to <strong>Random</strong> and compare. They fill no node, but they soon differ, so most
+          pointers go straight to a key without another node.
         </>
       ),
     },

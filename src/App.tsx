@@ -112,6 +112,7 @@ const TOOL_PAGES: Record<string, ComponentType> = {
   'hash-index': page(() => import('./pages/tools/HashIndexToolPage.tsx'), 'HashIndexToolPage'),
   columnar: page(() => import('./pages/tools/ColumnarToolPage.tsx'), 'ColumnarToolPage'),
   'latch-crabbing': page(() => import('./pages/tools/LatchCrabbingToolPage.tsx'), 'LatchCrabbingToolPage'),
+  trie: page(() => import('./pages/tools/TrieToolPage.tsx'), 'TrieToolPage'),
   'vector-index': page(() => import('./pages/tools/VectorIndexToolPage.tsx'), 'VectorIndexToolPage'),
 };
 const LearnPage = page(() => import('./pages/LearnPage.tsx'), 'LearnPage');

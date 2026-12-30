@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Work toward **v5** (plan.md §29), on `version/v5`.
-
 ### Changed
 
 - **Crash reports** (plan.md §14.4). QueryLens now tells Sentry (EU) when it crashes, and sends page timings from about
@@ -16,7 +14,30 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   address's query string: each is rebuilt from a list of allowed fields, and anything an error message quotes is
   removed. There are still no analytics, accounts or cookies. The FAQ says what is sent.
 
+## [5.1.0] - 2026-12-30
+
+The next two releases of the **v5** plan (plan.md §29) in one version: 5.2, *One disk* (K1, K3), and 5.3, *Exact where
+it is half built* (V3–V7). The plan's own 5.1 shipped in 5.0.0, so the plan's numbers and the versions differ from here
+on. Logged index pages (K2) are not built, and the launch (W3) is still to come.
+
 ### Added
+
+- **Tries** (plan.md §29.5 V7). A new tool, `/tools/trie`, looks a key up byte by byte in a plain trie and in an
+  adaptive radix tree over the same keys. Insert keys to see a node grow from 4 to 16, 48 and 256 children or a
+  compressed path split, and compare the memory for each key. It has a lesson and the *Index a key in nine bytes*
+  challenge.
+
+- **Replacement selection** (plan.md §29.5 V6). `/tools/sort` can make its first runs by writing the smallest record
+  that still fits and reading the next into its place: on shuffled records the runs average twice the memory, so there
+  are fewer to merge. A table shows each step. Records can also arrive sorted (one run) or reversed (no gain). The
+  external-sort lesson and the *Save a merge pass without more memory* challenge use it.
+
+- **SQL errors say what to write instead.** Common slips and SQL that QueryLens doesn't support, such as `SELCT`,
+  `==`, double-quoted text, `SELECT TOP 5`, `CASE` and a multi-row `INSERT`, now come with a hint. What parses is
+  unchanged.
+
+- **Skip to content.** The first tab stop on every page now jumps past the header, and every page has one `main`
+  landmark for screen readers.
 
 - **Safe snapshots and early SSI aborts** (plan.md §29.5 V5). In Transaction schedules, a report can use
   `BEGIN READ ONLY DEFERRABLE` to wait for a safe snapshot and skip SIREAD marks. SSI now rolls back a pivot
@@ -47,6 +68,24 @@ Work toward **v5** (plan.md §29), on `version/v5`.
   checkpoints and crashes, each kept tree holds exactly the entries a tree built from the heap holds and passes the
   B+Tree invariants, though its shape is often not the one a build would pack. Without the log every statement still
   builds its trees from the rows, so no pinned page count moves.
+
+### Fixed
+
+- **Wrong rows from an `OR` of two subqueries.** When one subquery read the outer row and the other did not, the
+  second was never run: `… OR id IN (SELECT …)` matched nothing, and `… OR n > (SELECT …)` stopped with an internal
+  error.
+- **`SELECT *` returned an extra column** (`subquery#1`) when its `WHERE` compared with a correlated subquery.
+- The SQLite oracle has a new suite, `oracle/nesting.test.ts`, that nests conditions and subqueries at random. It found
+  both.
+- **The npm packages build again.** Two copies in the engine used `structuredClone`, which the engine package's
+  language-only settings do not include, so `pnpm build:packages` failed. CI now builds all three packages and runs
+  each one.
+- **The navigation bar stays in view** while a page scrolls on a desktop screen, and a tool's settings panel
+  stays in place beside it.
+
+### Security
+
+- Updated the dependencies that had known advisories. `pnpm audit` reports none.
 
 ## [5.0.0] - 2026-12-10
 
@@ -2231,7 +2270,8 @@ the plan for what comes next is §25. (The tag marks the deployed commit; this v
 - Tested CSP security headers
 - 326 unit tests, 14 end-to-end tests
 
-[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.0.0...HEAD
+[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.1.0...HEAD
+[5.1.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.1.0
 [5.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.0.0
 [4.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v4.0.0
 [3.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v3.0.0

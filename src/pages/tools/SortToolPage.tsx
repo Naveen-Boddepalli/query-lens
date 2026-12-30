@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { planExternalSort, shuffledRange, SORT_LIMITS } from '../../ui/externalSort.ts';
-import type { SortMerge, SortPass, SortPlan } from '../../ui/externalSort.ts';
+import { planExternalSort, SORT_LIMITS, SORT_ORDERS, sortInput } from '../../ui/externalSort.ts';
+import type { SortMerge, SortOrder, SortPass, SortPlan } from '../../ui/externalSort.ts';
+import type { RunMethod, SelectionStep } from '../../ui/runGeneration.ts';
 import { btnGhost } from '../../ui/primitives.ts';
 import { useAddressBarQuery } from '../../ui/addressBar.ts';
 import {
@@ -10,10 +11,12 @@ import {
   hintIdFor,
   Inspector,
   MetricStrip,
+  ResponsiveTable,
   Segmented,
   StagePanel,
   Stepper,
   ToolHeader,
+  ToolSection,
   ToolShell,
 } from '../../ui/tool/index.ts';
 
@@ -29,12 +32,14 @@ import {
  * numbers in the readout, and every pass on the stage, with the sentence that explains them as the narration.
  *
  * URL state: `n` (records), `page` (records per page), `mem` (buffer pages) and
- * `seed` (the shuffle). Parsed defensively — a pasted link is a stranger's
+ * `seed` (the shuffle); `order` and `runs` (plan.md §29.5 V6) only when they are not the default. Parsed defensively — a pasted link is a stranger's
  * input, the rule `src/ui/urlState.ts` follows.
  */
 
 const DEFAULTS = { n: 32, pageSize: 2, memPages: 3, seed: 1 };
 const MAX_SEED = 999_999;
+const ORDER_LABEL: Record<SortOrder, string> = { shuffled: 'Shuffled', sorted: 'Sorted', reversed: 'Reversed' };
+const RUN_METHODS = ['load-sort', 'replacement'] as const satisfies readonly RunMethod[];
 const PAGE_SIZES = [2, 3, 4] as const;
 const MEM_PAGES = [3, 4, 5, 6] as const;
 
@@ -60,6 +65,8 @@ function readInitial() {
     pageSize: clampInt(p.get('page'), SORT_LIMITS.minPageSize, SORT_LIMITS.maxPageSize, DEFAULTS.pageSize),
     memPages: clampInt(p.get('mem'), SORT_LIMITS.minMemPages, SORT_LIMITS.maxMemPages, DEFAULTS.memPages),
     seed: clampInt(p.get('seed'), 0, MAX_SEED, DEFAULTS.seed),
+    order: SORT_ORDERS.find((o) => o === p.get('order')) ?? 'shuffled',
+    runs: RUN_METHODS.find((r) => r === p.get('runs')) ?? 'load-sort',
   };
 }
 
@@ -72,11 +79,16 @@ export function SortToolPage() {
   const [pageSize, setPageSize] = useState(INITIAL.pageSize);
   const [memPages, setMemPages] = useState(INITIAL.memPages);
   const [seed, setSeed] = useState(INITIAL.seed);
+  const [order, setOrder] = useState<SortOrder>(INITIAL.order);
+  const [runs, setRuns] = useState<RunMethod>(INITIAL.runs);
   const [selected, setSelected] = useState<number | null>(null);
 
-  const plan = useMemo<SortPlan>(
-    () => planExternalSort(shuffledRange(n, seed), { pageSize, memPages }),
-    [n, seed, pageSize, memPages],
+  const input = useMemo(() => sortInput(n, seed, order), [n, seed, order]);
+  const plan = useMemo<SortPlan>(() => planExternalSort(input, { pageSize, memPages, runs }), [input, pageSize, memPages, runs]);
+  // The same records and memory, pass 0 done the other way: what the narration compares with.
+  const other = useMemo<SortPlan>(
+    () => planExternalSort(input, { pageSize, memPages, runs: runs === 'replacement' ? 'load-sort' : 'replacement' }),
+    [input, pageSize, memPages, runs],
   );
 
   const shareQuery = useMemo(() => {
@@ -85,8 +97,10 @@ export function SortToolPage() {
     p.set('page', String(pageSize));
     p.set('mem', String(memPages));
     p.set('seed', String(seed));
+    if (order !== 'shuffled') p.set('order', order);
+    if (runs !== 'load-sort') p.set('runs', runs);
     return p.toString();
-  }, [n, pageSize, memPages, seed]);
+  }, [n, pageSize, memPages, seed, order, runs]);
   useAddressBarQuery(shareQuery);
 
   // The merge that produced the selected run, if it is a merge output.
@@ -169,9 +183,18 @@ export function SortToolPage() {
                   options={PAGE_SIZES.map((v) => ({ value: String(v), label: String(v) }))}
                 />
               </ControlRow>
+              <ControlRow label="Arrival order" labelId="sort-order" stacked>
+                <Segmented
+                  labelledBy="sort-order"
+                  tone="stage"
+                  value={order}
+                  onChange={(v) => { setOrder(v); reset(); }}
+                  options={SORT_ORDERS.map((o) => ({ value: o, label: ORDER_LABEL[o] }))}
+                />
+              </ControlRow>
               <button
                 type="button"
-                onClick={() => { setSeed(Math.floor(Math.random() * MAX_SEED)); reset(); }}
+                onClick={() => { setOrder('shuffled'); setSeed(Math.floor(Math.random() * MAX_SEED)); reset(); }}
                 className={`${btnGhost} self-start`}
               >
                 Shuffle the keys
@@ -188,6 +211,26 @@ export function SortToolPage() {
                   options={MEM_PAGES.map((v) => ({ value: String(v), label: String(v) }))}
                 />
               </ControlRow>
+              <ControlRow
+                label="Run generation"
+                labelId="sort-runs"
+                stacked
+                hint={runs === 'replacement'
+                  ? 'Write the smallest record that still fits the run, and read the next into its place.'
+                  : 'Fill memory, sort it, write it out.'}
+              >
+                <Segmented
+                  labelledBy="sort-runs"
+                  describedBy={hintIdFor('sort-runs')}
+                  tone="stage"
+                  value={runs}
+                  onChange={(v) => { setRuns(v); reset(); }}
+                  options={[
+                    { value: 'load-sort', label: 'Load and sort' },
+                    { value: 'replacement', label: 'Replacement' },
+                  ]}
+                />
+              </ControlRow>
             </ControlGroup>
           </Inspector>
         }
@@ -195,13 +238,19 @@ export function SortToolPage() {
           <MetricStrip
             items={[
               { label: 'Data pages', value: plan.pageCount, sub: `${String(plan.recordCount)} records` },
-              { label: 'Initial runs', value: plan.initialRunCount, sub: `${String(plan.memPages)} pages per sort` },
+              {
+                label: 'Initial runs',
+                value: plan.initialRunCount,
+                sub: runs === 'replacement'
+                  ? `average ${(plan.recordCount / plan.initialRunCount).toFixed(1)} records; memory holds ${String(plan.memPages * plan.pageSize)}`
+                  : `${String(plan.memPages)} pages per sort`,
+              },
               {
                 label: 'Merge passes',
                 value: plan.mergePassCount,
                 sub: plan.mergePassCount === 0 ? 'sorted in memory' : `${String(plan.fanIn)}-way fan-in`,
               },
-              { label: 'Page I/Os', value: plan.totalIO, sub: `${String(plan.ioPerPass)} per pass × ${String(plan.passes.length)}` },
+              { label: 'Page I/Os', value: plan.totalIO, sub: plan.totalIO === plan.ioPerPass * plan.passes.length ? `${String(plan.ioPerPass)} per pass × ${String(plan.passes.length)}` : plan.passes.map((p) => String(p.io)).join(' + ') },
             ]}
           />
         }
@@ -224,12 +273,71 @@ export function SortToolPage() {
           </StagePanel>
         }
         narration={
-          plan.fitsInMemory
-            ? `All ${String(plan.recordCount)} records fit in ${String(plan.memPages)} buffer pages, so run generation sorts them in one pass and no merge is needed. Add records or drop a buffer page to force a real external sort.`
-            : `With ${String(plan.memPages)} buffer pages you merge ${String(plan.fanIn)} runs at a time. Run generation makes ${plural(plan.initialRunCount, 'run')}; ${plural(plan.mergePassCount, 'merge pass')} then folds them into one. Every pass reads and writes all ${String(plan.pageCount)} pages, so the sort costs ${String(plan.totalIO)} page I/Os. One more buffer page widens every merge and can drop a whole pass.`
+          runs === 'replacement' && !plan.fitsInMemory
+            ? replacementNarration(plan, other)
+            : plan.fitsInMemory
+              ? `All ${String(plan.recordCount)} records fit in ${String(plan.memPages)} buffer pages, so run generation sorts them in one pass and no merge is needed. Add records or drop a buffer page to force a real external sort.`
+              : `With ${String(plan.memPages)} buffer pages you merge ${String(plan.fanIn)} runs at a time. Run generation makes ${plural(plan.initialRunCount, 'run')}; ${plural(plan.mergePassCount, 'merge pass')} then folds them into one. Every pass reads and writes all ${String(plan.pageCount)} pages, so the sort costs ${String(plan.totalIO)} page I/Os. One more buffer page widens every merge and can drop a whole pass.`
         }
-      />
+      >
+        {plan.selection.length > 0 && <SelectionTable steps={plan.selection} capacity={plan.memPages * plan.pageSize} />}
+      </ToolShell>
     </div>
+  );
+}
+
+function replacementNarration(plan: SortPlan, load: SortPlan): string {
+  const lengths = plan.passes[0]!.runs.map((r) => r.values.length);
+  const memory = plan.memPages * plan.pageSize;
+  const saved = load.totalIO - plan.totalIO;
+  return [
+    `Memory holds ${String(memory)} records, and replacement selection makes ${plural(lengths.length, 'run')} of ${lengths.join(', ')}; loading and sorting makes ${String(load.initialRunCount)}.`,
+    `Merging them takes ${plural(plan.mergePassCount, 'merge pass')} instead of ${String(load.mergePassCount)}, and ${String(plan.totalIO)} page I/Os instead of ${String(load.totalIO)}.`,
+    saved < 0
+      ? 'The merge is no shorter here, and runs that end part-way through a page cost a few extra pages.'
+      : saved === 0
+        ? 'It saves nothing here: every record read is smaller than the one just written, or the passes come out the same.'
+        : 'On random records the runs average twice the memory; on records already in order there is only one.',
+  ].join(' ');
+}
+
+/** Pass 0 told a record at a time: what left memory, what came in, and what has to wait. */
+function SelectionTable({ steps, capacity }: { steps: readonly SelectionStep[]; capacity: number }) {
+  return (
+    <ToolSection
+      title="How the runs were made"
+      description="Each step writes the smallest record in memory that can still extend the run. A record read in that is smaller than the one just written has to wait; when everything in memory is waiting, the run ends."
+    >
+      <ResponsiveTable label="Replacement selection, step by step">
+        <table className="w-full text-label">
+          <caption className="sr-only">Replacement selection, one row per record written</caption>
+          <thead>
+            <tr className="text-left text-ink-dim">
+              <th scope="col" className="pb-2 pr-3 font-medium">Step</th>
+              <th scope="col" className="pb-2 pr-3 font-medium">Run</th>
+              <th scope="col" className="pb-2 pr-3 text-right font-medium">Written</th>
+              <th scope="col" className="pb-2 pr-3 text-right font-medium">Read in</th>
+              <th scope="col" className="pb-2 pr-3 font-medium">The record read</th>
+              <th scope="col" className="pb-2 text-right font-medium">Waiting</th>
+            </tr>
+          </thead>
+          <tbody>
+            {steps.map((s, i) => (
+              <tr key={i} className={`border-t ${i > 0 && steps[i - 1]!.run !== s.run ? 'border-t-2 border-accent' : 'border-edge/60'}`}>
+                <th scope="row" className="py-1 pr-3 text-left font-normal text-ink-dim tabular-nums">{i + 1}</th>
+                <td className="py-1 pr-3 text-ink tabular-nums">{s.run + 1}</td>
+                <td className="py-1 pr-3 text-right font-mono text-ink tabular-nums">{s.written}</td>
+                <td className="py-1 pr-3 text-right font-mono text-ink tabular-nums">{s.read ?? '—'}</td>
+                <td className="py-1 pr-3 whitespace-nowrap text-ink-dim">
+                  {s.read === null ? 'no records left' : s.waits ? `waits: ${String(s.read)} < ${String(s.written)}` : 'joins this run'}
+                </td>
+                <td className="py-1 text-right text-ink tabular-nums">{s.waiting} of {capacity}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </ResponsiveTable>
+    </ToolSection>
   );
 }
 

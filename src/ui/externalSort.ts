@@ -1,3 +1,6 @@
+import { loadSortStore, replacementSelection } from './runGeneration.ts';
+import type { RunMethod, SelectionStep } from './runGeneration.ts';
+
 /**
  * plan.md §22.3 `/tools/sort`: external merge sort, with its own driver (§4's
  * engine has no `Sort` operator yet). Pure and total — given a list of numbers
@@ -13,6 +16,10 @@
  *   - Each later pass merges `memPages - 1` runs at once (one page is the output
  *     buffer). Cost: 2·pageCount again.
  *   - Passes continue until one run remains.
+ *
+ * Pass 0 can use replacement selection instead (`runGeneration.ts`, plan.md §29.5 V6). Its runs differ in length and
+ * can end part-way through a page, so the I/O is counted from the pages each pass really reads and writes; with
+ * load-sort-store that is the textbook 2·pageCount every time.
  *
  * `memPages` is clamped to ≥ 3 so the fan-in is ≥ 2 and merging actually makes
  * progress — with two buffer pages you can only "merge" one run at a time.
@@ -41,6 +48,8 @@ export interface SortPass {
   runs: SortRun[];
   /** One per output run. Empty for the generate pass. */
   merges: SortMerge[];
+  /** Pages read plus pages written, a run's part-full last page counting as one. */
+  io: number;
 }
 
 export interface SortPlan {
@@ -59,9 +68,13 @@ export interface SortPlan {
   mergePassCount: number;
   /** `passes[0]` is always the generate pass. */
   passes: SortPass[];
-  /** Page reads + writes for one pass over the data: `2 * pageCount`. */
+  /** How pass 0 made its runs. */
+  runMethod: RunMethod;
+  /** Replacement selection, record by record; empty for load-sort-store. */
+  selection: SelectionStep[];
+  /** Page reads + writes for one pass over full pages: `2 * pageCount`. */
   ioPerPass: number;
-  /** `ioPerPass * (1 + mergePassCount)`. */
+  /** Every pass's `io`. `ioPerPass * (1 + mergePassCount)` when every run ends on a page boundary. */
   totalIO: number;
   /** True when `pageCount <= memPages` — no merge is needed. */
   fitsInMemory: boolean;
@@ -95,6 +108,15 @@ export function shuffledRange(n: number, seed: number): number[] {
   return arr;
 }
 
+export const SORT_ORDERS = ['shuffled', 'sorted', 'reversed'] as const;
+export type SortOrder = (typeof SORT_ORDERS)[number];
+
+/** The records as they arrive: shuffled, already in order, or in exactly the wrong order. */
+export function sortInput(n: number, seed: number, order: SortOrder): number[] {
+  if (order === 'shuffled') return shuffledRange(n, seed);
+  return Array.from({ length: n }, (_, i) => (order === 'sorted' ? i + 1 : n - i));
+}
+
 /** k-way merge of already-sorted runs, tracking which run each output came from. */
 function mergeRuns(sources: SortRun[], outputId: number): SortMerge & { values: number[] } {
   const heads = sources.map(() => 0);
@@ -120,7 +142,7 @@ function mergeRuns(sources: SortRun[], outputId: number): SortMerge & { values: 
 
 export function planExternalSort(
   input: readonly number[],
-  opts: { pageSize: number; memPages: number },
+  opts: { pageSize: number; memPages: number; runs?: RunMethod },
 ): SortPlan {
   const pageSize = clamp(opts.pageSize, SORT_LIMITS.minPageSize, SORT_LIMITS.maxPageSize);
   const memPages = clamp(opts.memPages, SORT_LIMITS.minMemPages, SORT_LIMITS.maxMemPages);
@@ -133,14 +155,15 @@ export function planExternalSort(
   let nextId = 0;
   const passes: SortPass[] = [];
 
-  // Pass 0 — run generation: sort `memPages` pages of records at a time.
-  const chunk = memPages * pageSize;
-  const gen: SortRun[] = [];
-  for (let i = 0; i < recordCount; i += chunk) {
-    gen.push({ id: nextId++, values: records.slice(i, i + chunk).sort((a, b) => a - b) });
-  }
+  const pagesOf = (runs: SortRun[]) => runs.reduce((sum, r) => sum + Math.max(1, Math.ceil(r.values.length / pageSize)), 0);
+
+  // Pass 0 — run generation, in `memPages` pages of memory.
+  const capacity = memPages * pageSize;
+  const runMethod = opts.runs ?? 'load-sort';
+  const selected = runMethod === 'replacement' ? replacementSelection(records, capacity) : null;
+  const gen: SortRun[] = (selected?.runs ?? loadSortStore(records, capacity)).map((values) => ({ id: nextId++, values }));
   if (gen.length === 0) gen.push({ id: nextId++, values: [] });
-  passes.push({ index: 0, kind: 'generate', runs: gen, merges: [] });
+  passes.push({ index: 0, kind: 'generate', runs: gen, merges: [], io: pageCount + pagesOf(gen) });
 
   // Merge passes — `fanIn` runs at a time until one remains.
   let current = gen;
@@ -161,7 +184,7 @@ export function planExternalSort(
       runs.push({ id: outputId, values: merged.values });
       merges.push({ outputId, sourceIds: merged.sourceIds, origin: merged.origin });
     }
-    passes.push({ index: passes.length, kind: 'merge', runs, merges });
+    passes.push({ index: passes.length, kind: 'merge', runs, merges, io: pagesOf(current) + pagesOf(runs) });
     current = runs;
   }
 
@@ -175,8 +198,10 @@ export function planExternalSort(
     initialRunCount: gen.length,
     mergePassCount: passes.length - 1,
     passes,
+    runMethod,
+    selection: selected?.steps ?? [],
     ioPerPass,
-    totalIO: ioPerPass * passes.length,
+    totalIO: passes.reduce((sum, p) => sum + p.io, 0),
     fitsInMemory: pageCount <= memPages,
   };
 }

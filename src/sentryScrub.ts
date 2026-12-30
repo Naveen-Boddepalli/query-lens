@@ -18,9 +18,16 @@ export function stripUrls(text: string): string {
 }
 
 /**
+ * From where SQL starts to the end of a message that did not quote it. A lone lower-case `update` or `delete` is left
+ * alone: it is ordinary English in a browser's own errors.
+ */
+const SQL_KEYWORD = /\b(?:SELECT|INSERT|UPDATE|DELETE|WITH|EXPLAIN|ANALYZE|CREATE)\b[\s\S]*$/;
+const SQL_OPENING = /\b(?:select\s[\s\S]*?\sfrom|insert\s+into|delete\s+from|update\s+\S+\s+set|with\s+\S+\s+as)\b[\s\S]*$/i;
+
+/**
  * An error message with everything it quotes removed. The engine quotes user input in backticks and the browser in
  * quotation marks; the error's type and stack still say where it came from. A quote that never closes takes the
- * rest of the message with it.
+ * rest of the message with it, and so does SQL that nobody quoted.
  */
 export function redactMessage(text: string): string {
   return stripUrls(
@@ -28,7 +35,9 @@ export function redactMessage(text: string): string {
       .replace(/`[^`]*`/g, '[redacted]')
       .replace(/"[^"]*"/g, '[redacted]')
       .replace(/(?<!\w)'[^']*'/g, '[redacted]')
-      .replace(/(?:[`"]|(?<!\w)')[\s\S]*$/, '[redacted]'),
+      .replace(/(?:[`"]|(?<!\w)')[\s\S]*$/, '[redacted]')
+      .replace(SQL_KEYWORD, '[redacted]')
+      .replace(SQL_OPENING, '[redacted]'),
   );
 }
 

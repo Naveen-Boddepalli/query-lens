@@ -37,6 +37,7 @@ const LOADERS: Record<SettingsTool, () => Promise<{ CHECKERS: Checkers }>> = {
   lsm: () => import('./settings/lsm.ts'),
   columnar: () => import('./settings/columnar.ts'),
   'latch-crabbing': () => import('./settings/latch-crabbing.ts'),
+  trie: () => import('./settings/trie.ts'),
   'vector-index': () => import('./settings/vector-index.ts'),
   'buffer-pool': () => import('./settings/buffer-pool.ts'),
   planner: () => import('./settings/planner.ts'),

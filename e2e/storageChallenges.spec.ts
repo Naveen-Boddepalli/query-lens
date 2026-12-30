@@ -9,6 +9,7 @@ import type { Page } from '@playwright/test';
 
 const IDS = [
   'one-merge-pass',
+  'longer-runs-fewer-passes',
   'more-memory-more-io',
   'cheapest-order',
   'enough-buckets',
@@ -24,6 +25,7 @@ const IDS = [
   'column-store-saving',
   'crabbing-saves-a-fifth',
   'win-despite-restarts',
+  'nine-bytes-a-key',
   'recall-for-a-quarter',
 ] as const;
 
@@ -33,7 +35,7 @@ test('the challenge index has a storage and execution group, counted with the re
   await page.goto('/challenges');
   const group = page.getByRole('region', { name: 'Storage and execution' });
   await expect(group).toBeVisible();
-  // These ten, and the five for the buffer pool, the planner and the B+Tree (`sandboxLearning.spec.ts`).
+  // These, and the five for the buffer pool, the planner and the B+Tree (`sandboxLearning.spec.ts`).
   await expect(group.getByRole('listitem')).toHaveCount(IDS.length + 5);
   await expect(page.getByText(/^0 of \d+ solved$/)).toBeVisible();
   await group.getByRole('link', { name: /Sort in a single merge pass/ }).click();

@@ -53,6 +53,21 @@ describe('what a report may contain', () => {
     expect(redactMessage(message)).toContain('[redacted]');
   });
 
+  it.each([
+    `failed on SELECT * FROM users WHERE name = ${SECRET}`, `failed on select ${SECRET} from users`,
+    `failed on insert into users values (${SECRET})`, `failed on update users set name = ${SECRET}`,
+    `failed on delete from ${SECRET}`, `failed on with ${SECRET} as (x)`, `failed on\nSELECT\n${SECRET}`,
+  ])('removes SQL that a message did not quote: %s', (message) => {
+    expect(redactMessage(message)).toMatch(/^failed on\s\[redacted\]$/);
+  });
+
+  it.each([
+    'Cannot update a component while rendering a different component',
+    'The object can not be found here; delete it and select another',
+  ])('keeps ordinary English that shares a word with SQL: %s', (message) => {
+    expect(redactMessage(message)).toBe(message);
+  });
+
   it('keeps a message that quotes nothing', () => {
     expect(redactMessage("The page doesn't fit in 8 frames")).toBe("The page doesn't fit in 8 frames");
   });
