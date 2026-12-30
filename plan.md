@@ -1,6 +1,6 @@
 # Project Plan: QueryLens — Interactive Database Internals Visualizer
 
-**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28 · v5 in progress — §29; its 5.0 and 5.1 released as **5.0.0** (2026-12-10), its 5.2 (without K2) and 5.3 as **5.1.0** (2026-12-30)
+**Document Status**: v1 shipped and live (first deploy 2026-09-23) · v2 built — retrospective §24, plan §25, after the merge §26 · v3 built and released as **3.0.0** (2026-11-26) — §27 · v4 built and released as **4.0.0** (2026-12-04) — §28 · v5 in progress — §29; its 5.0 and 5.1 released as **5.0.0** (2026-12-10), its 5.2 (without K2) and 5.3 as **5.1.0** (2026-12-30) · everyday SQL built and released as **5.2.0** (2026-12-30) — §30
 **Last Updated**: 2026-12-30
 
 ## Executive Summary
@@ -3572,6 +3572,7 @@ Costs are against the modules that exist today (paths checked 2026-12-07).
 | **The v5 plan (§29)** | **Decided, 2026-12-07 (owner)** — "Start 5.0"; on `version/v5`, cut from `main` at `a557b79`; one item per commit, as v3 and v4 were. N1, K2 and V1 stay the owner's calls | now | — |
 | **Release `5.0.0`** | **Cut, 2026-12-10 (owner: "release the new versions")** — 5.0 and 5.1 in one version, both built before either was cut; cut on `release/5.0.0` from `a9e62d9`, the last 5.1 commit, while K1 (5.2) was under way on `version/v5`; 5.2–5.4 follow as minor versions | now | — |
 | **Release `5.1.0`** | **Prepared, 2026-12-29 (owner: "Prepare the release")** — 5.2 without K2, and 5.3, in one version, with the skip link, the SQL hints and the fixes made beside them; cut on `release/5.1.0` from `487e3f1`. The plan's own 5.1 is in 5.0.0, so the plan's numbers and the versions differ from here | now | — |
+| **Release `5.2.0`** | **Prepared, 2026-12-30 (owner: "prepare the 5.2.0 release PR")** — §30 (E1–E3) and its fixes, cut on `release/5.2.0` from `05c6c83`. Not this plan's 5.2, which is in 5.1.0. Sentry (#57) is not in it | now | — |
 | A second Playground session (N1–N4) | **Decided, 2026-12-07 (owner)** — "Start 5.1"; reverses §28.10's "no second Playground session", whose trigger was circular. N3 is cut by N0 (next row) | 5.1 | — |
 | Generators or statement-level waits (N0) | **Decided, 2026-12-07 — statement-level waits (b)**, by N0's measurements (below). N3 is cut with generators; N1 builds on the engine's lock table at row granularity | 5.1 | A lesson that needs a pin or latch contended mid-statement in the Playground, not `/tools/latch-crabbing` |
 | Kept indexes (K1) | **Done, 2026-12-10** — opt-in with the log, so no pinned number moves | 5.2 | — |
