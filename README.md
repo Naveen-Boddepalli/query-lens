@@ -40,10 +40,9 @@ for exactly what runs today. The one thing still outside this repo's control is
 against a text-explanation control. The study kit (`/study` and `pnpm study`, [STUDY.md §4](STUDY.md))
 now makes it runnable end to end without a server; it still needs real participants, not commits.
 
-**5.1.0 is the current release.** Logged writes keep their indexes and reuse freed slots, the optimizer can run bushy
-hash joins, a new tool compares a trie with a radix tree, and refused SQL now says what to write instead. See the
-[changelog](CHANGELOG.md) for earlier releases and [plan.md §29](plan.md#29-querylens-v5--two-sessions-one-disk) for
-the v5 roadmap.
+**5.2.0 is the current release.** `ORDER BY` takes several keys, `AS` names an aggregate, and one `INSERT` can add several
+rows. It also fixes an `ORDER BY` that could return the wrong rows. See the [changelog](CHANGELOG.md) for earlier releases
+and [plan.md §29](plan.md#29-querylens-v5--two-sessions-one-disk) for the v5 roadmap.
 
 ## Commands
 

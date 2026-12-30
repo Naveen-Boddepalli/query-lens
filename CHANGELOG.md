@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Crash reports** (plan.md §14.4). QueryLens now tells Sentry (EU) when it crashes, and sends page timings from about
+  one visit in ten. This replaces the "no telemetry" promise. Reports never include your SQL, rows, tables or the
+  address's query string: each is rebuilt from a list of allowed fields, and anything an error message quotes is
+  removed. There are still no analytics, accounts or cookies. The FAQ says what is sent.
+
+## [5.2.0] - 2026-12-30
+
+*The SQL people type first* (plan.md §30): several `ORDER BY` keys, names for aggregates, and `INSERT` of several rows. It
+also fixes an `ORDER BY` that could return the wrong rows. This is not the v5 plan's own 5.2, which shipped in 5.1.0.
+
 ### Added
 
 - **`INSERT` several rows** (plan.md §30 E3). `INSERT INTO t VALUES (1, 'a'), (2, 'b')` adds every row or none. Each row
@@ -19,13 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ORDER BY` several keys** (plan.md §30 E1). `ORDER BY age DESC, name` sorts by age and breaks ties by name, each key
   in its own direction. It works on joins, groups (`ORDER BY COUNT(*) DESC, city`), `DISTINCT` and `UNION`. The plan,
   the relational algebra and each step name every key. The parallel sort still takes one.
-
-### Changed
-
-- **Crash reports** (plan.md §14.4). QueryLens now tells Sentry (EU) when it crashes, and sends page timings from about
-  one visit in ten. This replaces the "no telemetry" promise. Reports never include your SQL, rows, tables or the
-  address's query string: each is rebuilt from a list of allowed fields, and anything an error message quotes is
-  removed. There are still no analytics, accounts or cookies. The FAQ says what is sent.
 
 ### Fixed
 
@@ -2292,7 +2297,8 @@ the plan for what comes next is §25. (The tag marks the deployed commit; this v
 - Tested CSP security headers
 - 326 unit tests, 14 end-to-end tests
 
-[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.1.0...HEAD
+[Unreleased]: https://github.com/Naveen-Boddepalli/query-lens/compare/v5.2.0...HEAD
+[5.2.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.2.0
 [5.1.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.1.0
 [5.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v5.0.0
 [4.0.0]: https://github.com/Naveen-Boddepalli/query-lens/releases/tag/v4.0.0
