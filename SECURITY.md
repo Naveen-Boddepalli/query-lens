@@ -7,11 +7,16 @@ QueryLens is a **client-side-only** educational tool. It has:
 - No server or backend
 - No authentication or user accounts
 - No database connections
-- No user data collection or storage
-- No cookies or telemetry
-- No secrets or API keys
+- No collection of the SQL, rows or schema you enter
+- No cookies or analytics
+- No secrets or API keys (the Sentry DSN in the bundle is a public address that can only receive reports)
 
-All processing happens in-memory in the browser. Nothing leaves the user's machine.
+All processing happens in-memory in the browser. One thing is sent out: crash reports, and page timings from about
+one visit in ten, go to [Sentry](https://sentry.io) in the EU. A report holds the error's type, its message with
+anything quoted removed, its stack, the page's path (no query string or fragment), the browser and the build. Like any
+request, it reaches Sentry from the visitor's IP address. `src/sentryScrub.ts` decides what a report may contain, and
+the Content-Security-Policy allows connections to no other outside host. A report that carries a visitor's SQL or data
+is a security bug: please report it as below.
 
 ## Supported Versions
 

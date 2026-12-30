@@ -4,8 +4,8 @@ import type { ReplacementPolicyName, Stage } from '../engine/index.ts';
 /**
  * plan.md §25.4 A3 — "Report a confusing step".
  *
- * QueryLens has no telemetry, by decision (§14.4), so the only signal about
- * *which moments confuse people* is the one a person chooses to send. This
+ * QueryLens has no analytics, and its crash reports leave out the query (§14.4),
+ * so the only signal about *which moments confuse people* is the one a person chooses to send. This
  * builds that message: a prefilled GitHub issue form carrying the exact
  * moment — build, step, stage, what the narration said, the query, and a link
  * that reopens it. It is a link, not a request: nothing leaves the browser

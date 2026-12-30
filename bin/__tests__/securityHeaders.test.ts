@@ -26,8 +26,9 @@ describe('Security headers and static distribution assets (plan.md §14.1, §14.
     expect(csp).toContain("img-src 'self' data:");
     // Local fonts only, no Google Fonts CDN leaks
     expect(csp).toContain("font-src 'self'");
-    // Same-origin only, no third-party telemetry / beacons (§14.4)
+    // Same-origin plus Sentry ingest origin for error/trace telemetry
     expect(csp).toContain("connect-src 'self'");
+    expect(csp).toContain('https://o4512682625990656.ingest.de.sentry.io');
     // Defend against base-tag hijacking and form action hijacking
     expect(csp).toContain("base-uri 'none'");
     expect(csp).toContain("form-action 'none'");

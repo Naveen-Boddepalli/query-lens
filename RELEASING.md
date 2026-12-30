@@ -101,8 +101,11 @@ Against the live (or preview) origin:
 
 ## After launch: field performance
 
-There is no telemetry (plan.md §14.4), so real-user performance comes from two places, neither of which the site
-sends anything for:
+Sentry gets page-load timings from about one visit in ten, and every crash (plan.md §14.4). Readable stack traces need
+`SENTRY_AUTH_TOKEN` set as a secret in Cloudflare's build settings: without it the build still passes, with a warning,
+and uploads no source maps. After a deploy, look for new issues under the release named by the build's commit.
+
+Interaction timings are not sent, so those come from two other places:
 
 - **CrUX** — Chrome's public field data — once the origin has enough traffic to appear: PageSpeed Insights or
   the CrUX API for the origin. INP, LCP and CLS on real visitors' devices, at no cost to anyone's privacy.

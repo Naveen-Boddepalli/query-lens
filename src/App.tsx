@@ -1,8 +1,11 @@
 import { lazy, Suspense } from 'react';
 import type { ComponentType } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import * as Sentry from '@sentry/react';
 import { ThemeProvider } from './ui/ThemeContext.tsx';
 import { Layout } from './ui/Layout.tsx';
+
+const SentryRoutes = Sentry.wrapReactRouterRouting(Routes);
 
 /**
  * Root component: theme, routing, and the persistent layout shell.
@@ -152,7 +155,7 @@ export default function App() {
   return (
     <ThemeProvider>
       <BrowserRouter>
-        <Routes>
+        <SentryRoutes>
           <Route element={<Layout />}>
             <Route index element={<IndexRoute />} />
             <Route path="playground" element={suspended(PlaygroundPage)} />
@@ -191,7 +194,7 @@ export default function App() {
 
             <Route path="*" element={suspended(NotFoundPage)} />
           </Route>
-        </Routes>
+        </SentryRoutes>
       </BrowserRouter>
     </ThemeProvider>
   );
