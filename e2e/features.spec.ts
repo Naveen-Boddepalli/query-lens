@@ -2230,7 +2230,7 @@ test('assignments bundle into a set worksheet', async ({ page, context }) => {
 });
 
 /**
- * plan.md §25.4 A3. QueryLens has no telemetry (§14.4), so "which step confused
+ * plan.md §25.4 A3. QueryLens has no analytics (§14.4), so "which step confused
  * you" is only ever a message a reader chooses to send. The link is a prefilled
  * GitHub issue *form* — never a request the page makes itself.
  */

@@ -10,6 +10,7 @@ import remarkFrontmatter from 'remark-frontmatter';
 import remarkMdxFrontmatter from 'remark-mdx-frontmatter';
 import remarkGfm from 'remark-gfm';
 import rehypeSlug from 'rehype-slug';
+import { sentryVitePlugin } from '@sentry/bundler-plugins/vite';
 
 // plan.md §14.1 item 9. Without this, no bug report can be tied to a build.
 // Cloudflare Pages sets CF_PAGES_COMMIT_SHA; GitHub Actions sets GITHUB_SHA;
@@ -90,7 +91,7 @@ const serviceWorkerPlugin = {
     // cached redirect cannot answer a navigation (see `cloudflareHtmlHandlingPlugin`). Any other page (`404.html`, the
     // platform's own last resort) is the platform's business, not the worker's.
     const precache = listFiles(swOutDir)
-      .filter((f) => !SW_NOT_PRECACHED.has(f) && !f.split('/').some((seg) => seg.startsWith('.')))
+      .filter((f) => !SW_NOT_PRECACHED.has(f) && !f.endsWith('.map') && !f.split('/').some((seg) => seg.startsWith('.')))
       .filter((f) => f === 'index.html' || !f.endsWith('.html'))
       .map((f) => (f === 'index.html' ? '/' : `/${f}`));
     writeFileSync(
@@ -193,6 +194,26 @@ export default defineConfig({
       },
     },
     serviceWorkerPlugin,
+    // Must come last so source maps are generated and debug IDs stamped across all chunks.
+    sentryVitePlugin({
+      org: 'naveen-boddepalli',
+      project: 'query-lens',
+      ...(process.env.SENTRY_AUTH_TOKEN ? { authToken: process.env.SENTRY_AUTH_TOKEN } : {}),
+      release: {
+        ...(BUILD_SHA !== 'unknown' ? { name: BUILD_SHA } : {}),
+        inject: false,
+      },
+      telemetry: false,
+      bundleSizeOptimizations: {
+        excludeDebugStatements: true,
+        excludeReplayShadowDom: true,
+        excludeReplayIframe: true,
+        excludeReplayWorker: true,
+      },
+      errorHandler: (err) => {
+        console.warn('[QueryLens] Sentry build plugin warning:', err.message);
+      },
+    }),
   ],
   build: {
     // `dist/.vite/manifest.json`: which chunks each lazy route pulls in. `scripts/bundle-budget.ts` walks it to
@@ -225,6 +246,7 @@ export default defineConfig({
             // dependencies, so every component in the app imported React from `flow` and every route loaded
             // flowinger and d3 with it, tree or no tree. The priority lets React claim its own modules first.
             { name: 'react', test: /node_modules\/(react|react-dom|scheduler)\//, priority: 1 },
+            { name: 'sentry', test: /node_modules\/(@sentry|@sentry-internal)\// },
             // Panel PNG export (§20.3). `import()`ed on first use only, so this
             // gives it a stable chunk name rather than rolldown's generic `es-`.
             { name: 'html-to-image', test: /node_modules\/html-to-image\// },

@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AND`, in every kind of join and under all four join algorithms; in an outer join they decide what counts as a match,
   so a row they leave without one is kept.
 
+### Changed
+
+- **Crash reports** (plan.md §14.4). QueryLens now tells Sentry (EU) when it crashes, and sends page timings from about
+  one visit in ten. This replaces the "no telemetry" promise. Reports never include your SQL, rows, tables or the
+  address's query string: each is rebuilt from a list of allowed fields, and anything an error message quotes is
+  removed. There are still no analytics, accounts or cookies. The FAQ says what is sent.
+
 ## [5.2.0] - 2026-12-30
 
 *The SQL people type first* (plan.md §30): several `ORDER BY` keys, names for aggregates, and `INSERT` of several rows. It

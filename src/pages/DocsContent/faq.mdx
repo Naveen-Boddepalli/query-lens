@@ -39,16 +39,21 @@ and why.
 Nowhere but your browser. There is no server, no account, no database behind QueryLens — the entire
 engine runs as JavaScript in the tab you have open. The seed data and any edits you make to it live
 in memory for that page load; a shareable link encodes your query, settings and any customised rows
-directly in the URL, not on a server. There is no telemetry, no analytics, and no cookies — nothing
-you do here is sent anywhere.
+directly in the URL, not on a server. There are no analytics and no cookies.
 
-A custom database you build in the Playground autosaves in this browser. **Workspaces** (the button beside *Manage tables*) keep named copies in the browser's IndexedDB, which has far more room than the autosave, and each one downloads as a `.querylens.json` file you can open in another browser. None of it is sent anywhere.
+**Crash reports** are the one thing sent by itself. When QueryLens hits a bug, it tells Sentry, an error-tracking
+service that stores the reports in the EU: the kind of error, its message with anything quoted removed, where in the
+code it happened, the page's path, your browser and the build. About one visit in ten also sends how long pages took
+to load. Neither includes your SQL, your rows, your tables or the rest of the page's address. As with any request,
+Sentry's server sees the IP address it came from. A content blocker that blocks Sentry changes nothing else here.
 
-The one thing that can leave your browser is something *you* send. **Report a confusing step**, under the
+A custom database you build in the Playground autosaves in this browser. **Workspaces** (the button beside *Manage tables*) keep named copies in the browser's IndexedDB, which has far more room than the autosave, and each one downloads as a `.querylens.json` file you can open in another browser. None of it is sent anywhere, crash reports included.
+
+Your query leaves your browser only when *you* send it. **Report a confusing step**, under the
 Playground's narration, is a link that opens a prefilled GitHub issue in a new tab — the build, the step, what
 the narration said, your query and a link that reopens the moment. It is a plain link: nothing is sent until
-you press Submit on GitHub, where you can edit or delete any of it first. That is how a tool with no
-telemetry hears which step confused someone.
+you press Submit on GitHub, where you can edit or delete any of it first. No crash report can say which step
+confused someone, so this is how we hear.
 
 ## Does it work offline?
 
