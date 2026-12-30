@@ -26,12 +26,12 @@ import type { Expr } from '../src/engine/parser/index.ts';
 import { runQuery } from '../src/engine/runQuery.ts';
 import { DEFAULT_ENGINE_OPTIONS } from '../src/engine/types.ts';
 import type { EngineOptions, Row, SqlValue } from '../src/engine/types.ts';
-import { multisetDiff, sequenceDiff } from './compare.ts';
+import { multisetDiff } from './compare.ts';
 import type { Tuple } from './compare.ts';
 import { ORACLE_TIMEOUT, oracleParams } from './config.ts';
 import { optionsArb, sessionArb } from './generate.ts';
-import { applyWrite, qlTuples, toDatabase } from './harness.ts';
-import { isWrite, orderKeyOf, outputKeys, renderQuery } from './model.ts';
+import { applyWrite, orderDiff, qlTuples, toDatabase } from './harness.ts';
+import { isWrite, orderKeysOf, outputKeys, renderQuery } from './model.ts';
 import type { ReadQuery, TableSpec, WriteQuery } from './model.ts';
 import { tupleOf } from './sqlite.ts';
 
@@ -127,25 +127,15 @@ function existsForRow(expr: Expr | undefined, row: Row, outer: string, tables: r
   return expr && walk(expr);
 }
 
-/** The order-defining column's position in the output, when there is an ORDER BY and it is projected. */
-function keyAt(q: ReadQuery, tables: readonly TableSpec[]): number {
-  const key = orderKeyOf(q);
-  return key === null ? -1 : outputKeys(q, tables).indexOf(key);
-}
-
 function same(q: ReadQuery, tables: readonly TableSpec[], a: Tuple[], b: Tuple[]): string | null {
   // A LIMIT without ORDER BY picks *some* rows, and which depends on scan order — only the count is defined.
-  if (q.limit !== undefined && orderKeyOf(q) === null) return a.length === b.length ? null : `LIMIT count ${a.length} vs ${b.length}`;
+  if (q.limit !== undefined && orderKeysOf(q).length === 0) return a.length === b.length ? null : `LIMIT count ${a.length} vs ${b.length}`;
   if (q.limit !== undefined) {
     // ORDER BY + LIMIT: ties make the *rows* undefined; the keys of the first n rows are not.
-    const at = keyAt(q, tables);
     if (a.length !== b.length) return `LIMIT count ${a.length} vs ${b.length}`;
-    return at < 0 ? null : sequenceDiff(a.map((t) => t[at]!), b.map((t) => t[at]!));
+    return orderDiff(q, tables, a, b);
   }
-  const bag = multisetDiff(a, b);
-  if (bag) return bag;
-  const at = keyAt(q, tables);
-  return at < 0 ? null : sequenceDiff(a.map((t) => t[at]!), b.map((t) => t[at]!));
+  return multisetDiff(a, b) ?? orderDiff(q, tables, a, b);
 }
 
 describe('metamorphic — physical choices never change the rows', () => {

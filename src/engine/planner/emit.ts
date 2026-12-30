@@ -1,8 +1,8 @@
 import type { Emit } from '../trace.ts';
 import type { JoinAlgorithm, SubqueryStrategy, Table } from '../types.ts';
-import { columnKey, selectItemKey, tableRefSql } from '../parser/index.ts';
-import type { ApplyClause, SelectStatement, SemiJoinClause } from '../parser/index.ts';
-import { buildAggregatePlan, buildJoinPlan, buildPlan, buildSemiJoin, buildSubqueryJoin, distinctNodeFor, isAggregateQuery, projectListFor } from './buildPlan.ts';
+import { columnKey, outputSortSpecOf, sortKeysOf, sortKeysText, sortSpecOf, sourceKeyOf, tableRefSql } from '../parser/index.ts';
+import type { ApplyClause, OrderKey, SelectStatement, SemiJoinClause, SortKey } from '../parser/index.ts';
+import { buildAggregatePlan, buildJoinPlan, buildPlan, buildSemiJoin, buildSubqueryJoin, distinctNodeFor, isAggregateQuery, onlyRenames, projectListFor } from './buildPlan.ts';
 import { estimatePlan, rootEstimate } from './cost.ts';
 import { costOfOrder, joinGraphFromAst, runJoinOrderDP, writtenOrderFromAst } from './joinOrder.ts';
 import { OPTIMIZER_RULES, leftmostPrefixNote, optimize } from './optimize.ts';
@@ -288,18 +288,22 @@ export function emitPlanEvents(
   if (ast.orderBy) {
     current = {
       op: 'Sort',
-      column: ast.orderBy.column,
-      direction: ast.orderBy.direction,
+      ...sortSpecOf(ast.orderBy, ast.select),
       child: current,
     };
     const grouped = isAggregateQuery(ast);
+    const selected = ast.select.kind === 'columns' ? ast.select.items.map(sourceKeyOf) : [];
+    const named = sortKeysOf<OrderKey>(ast.orderBy).filter((k) => k.output).map((k) => `\`${sortSpecOf(k, ast.select).column}\`, which the SELECT list calls \`${k.column}\``);
+    const unselected = sortKeysOf<OrderKey>(ast.orderBy).filter((k) => k.aggregate && !selected.includes(k.column));
     emit(
-      `ORDER BY becomes a Sort above that: every ${grouped ? 'group' : 'row'}, ordered by \`${ast.orderBy.column}\` ${
-        ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'
-      }.${
+      `ORDER BY becomes a Sort above that: every ${grouped ? 'group' : 'row'}, ordered by ${sortKeysText(ast.orderBy)}.${
+        named.length > 0 ? ` The Sort runs before the Project gives out names, so it reads ${named.join(', and ')}.` : ''
+      }${
+        ast.orderBy.thenBy ? ` A later key is read only where two ${grouped ? 'groups' : 'rows'} are equal on every key before it.` : ''
+      }${
         grouped
-          ? ast.orderBy.aggregate && !(ast.select.kind === 'columns' && ast.select.items.some((i) => selectItemKey(i) === ast.orderBy!.column))
-            ? ` The aggregate computes \`${ast.orderBy.column}\` for each group even though nothing selects it, so there is something to sort by; the Project above drops it.`
+          ? unselected.length > 0
+            ? ` The aggregate computes ${unselected.map((k) => `\`${k.column}\``).join(' and ')} for each group even though nothing selects it, so there is something to sort by; the Project above drops it.`
             : ' It sorts what the aggregate produced, so it only has as many rows to order as there are groups.'
           : ''
       } Unlike everything below it, Sort cannot produce a row until it has seen all of them.`,
@@ -317,7 +321,9 @@ export function emitPlanEvents(
         : 'The SELECT list becomes a Project on top. `*` keeps every column, so it passes rows through unchanged.'
       : columns.kind === 'columns'
         ? `The SELECT list becomes a Project on top, keeping ${columns.names.join(', ')}.`
-        : `The SELECT list becomes a Project on top that *computes* each item for every row: ${columns.items
+        : onlyRenames(columns.items)
+          ? `The SELECT list becomes a Project on top, keeping ${columns.items.map((i) => `\`${i.sql}\``).join(', ')}. It is the last step to touch the row, which is why WHERE and HAVING cannot use a name given here.`
+          : `The SELECT list becomes a Project on top that *computes* each item for every row: ${columns.items
             .map((i) => `\`${i.sql}\``)
             .join(', ')}. Arithmetic on a NULL is NULL, and dividing by zero gives NULL.${subqueryNotesText(columns.items.map((i) => i.expr))}`,
     { stage: 'plan', planTree: display(current) },
@@ -327,7 +333,7 @@ export function emitPlanEvents(
     current = distinctNodeFor(ast, current, aggregateStrategy);
     emit(
       aggregateStrategy === 'sort'
-        ? `DISTINCT becomes a SortDistinct above the Project: it sorts every projected row${ast.orderBy ? ` (by \`${ast.orderBy.column}\` first, so your ORDER BY survives)` : ''} — spilling through the buffer pool exactly as ORDER BY's Sort does — so equal rows sit next to each other, then keeps one of each run. Like Sort it cannot produce a row until it has seen all of them.`
+        ? `DISTINCT becomes a SortDistinct above the Project: it sorts every projected row${ast.orderBy ? ` (by ${sortKeysOf<SortKey>(outputSortSpecOf(ast.orderBy, ast.select)).map((k) => `\`${k.column}\``).join(', ')} first, so your ORDER BY survives)` : ''} — spilling through the buffer pool exactly as ORDER BY's Sort does — so equal rows sit next to each other, then keeps one of each run. Like Sort it cannot produce a row until it has seen all of them.`
         : 'DISTINCT becomes a HashDistinct above the Project: it remembers every row it has passed in an in-memory hash set and drops a repeat the moment it sees one. It streams — the first new row comes out immediately, and a LIMIT above it can stop the scan early.',
       { stage: 'plan', planTree: display(current) },
     );

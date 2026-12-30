@@ -195,9 +195,23 @@ describe('parse — ORDER BY', () => {
     expect(err('SELECT * FROM users ORDER BY').message).toMatch(/expected a column name/i);
   });
 
-  it('rejects ordering by more than one column — v0 sorts on one', () => {
-    const e = err('SELECT * FROM users ORDER BY age, name');
-    expect(e.message).toMatch(/unexpected/i);
+  it('takes several keys, each with its own direction and span', () => {
+    const sql = 'SELECT * FROM users ORDER BY age DESC, name, id ASC LIMIT 3';
+    const orderBy = ok(sql).orderBy!;
+    expect(orderBy).toMatchObject({ column: 'age', direction: 'desc' });
+    expect(orderBy.thenBy).toMatchObject([
+      { column: 'name', direction: 'asc' },
+      { column: 'id', direction: 'asc' },
+    ]);
+    expect(sql.slice(orderBy.span.from, orderBy.span.to)).toBe('ORDER BY age DESC, name, id ASC');
+    expect(orderBy.thenBy!.map((k) => sql.slice(k.span.from, k.span.to))).toEqual(['name', 'id ASC']);
+  });
+
+  it('holds every key to the rules the first one has', () => {
+    expect(err('SELECT * FROM users ORDER BY age,').message).toMatch(/expected a column name/i);
+    expect(err('SELECT DISTINCT age FROM users ORDER BY age, name').message).toMatch(/`name` must appear in the select list/);
+    expect(err('SELECT age, COUNT(*) FROM users GROUP BY age ORDER BY age, name').message).toMatch(/`name` is not aggregated/);
+    expect(err('SELECT age FROM users UNION SELECT id FROM users ORDER BY age, name').message).toMatch(/`name` is not a column of the combined result/);
   });
 });
 

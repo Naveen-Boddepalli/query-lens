@@ -4,8 +4,8 @@
  */
 
 import { existsNodesIn } from './exists.ts';
-import { walkExpr } from './parser/index.ts';
-import type { Statement } from './parser/index.ts';
+import { sortKeysOf, walkExpr } from './parser/index.ts';
+import type { OrderKey, Statement } from './parser/index.ts';
 
 export interface ColumnRef {
   name: string;
@@ -60,11 +60,12 @@ export function referencedColumns(ast: Exclude<Statement, { kind: 'explain' | 'c
     });
   }
   // An aggregate key (`SUM(amount)`) is not a column; the column it reads is.
-  if (ast.kind === 'select' && ast.orderBy?.aggregate) {
-    if (ast.orderBy.aggregate.arg.kind === 'column') push(ast.orderBy.aggregate.arg);
-  } else if (ast.kind === 'select' && ast.orderBy) {
-    const { column, table, span } = ast.orderBy;
-    refs.push(table === undefined ? { name: column, span } : { name: column.slice(table.length + 1), table, span });
+  for (const { aggregate, output, column, table, span } of ast.kind === 'select' && ast.orderBy ? sortKeysOf<OrderKey>(ast.orderBy) : []) {
+    // A name the SELECT list gives is that item's, whose columns are already here.
+    if (output) continue;
+    if (aggregate) {
+      if (aggregate.arg.kind === 'column') push(aggregate.arg);
+    } else refs.push(table === undefined ? { name: column, span } : { name: column.slice(table.length + 1), table, span });
   }
   if (ast.kind === 'insert' && ast.columns) refs.push(...ast.columns.names);
   if (ast.kind === 'update') {

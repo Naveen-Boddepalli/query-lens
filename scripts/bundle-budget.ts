@@ -574,10 +574,21 @@ const T = (name: string): string => `src/pages/tools/${name}.tsx`;
  *  - 2026-12-29, all of the above with the trie and replacement-selection lessons and challenges: measured + 3, rounded
  *    up, for the three routes left over or too close: /learn/:id 251 → 255, /challenges 237 → 241, /challenges/:id
  *    358 → 361.
+ *  - 2026-12-30, ORDER BY several keys and names for aggregates (plan.md §30 E1, E2): the parser, the plan and the
+ *    narration grew about 0.7 kB in every route that runs the engine. The 12 that were left under the 0.5 kB CI's
+ *    bigger build needs go to measured + 3, rounded up: / 210 → 213, /playground 387 → 390, /stages 210 → 213,
+ *    /gallery 210 → 213, /compare 225 → 228, /tools/buffer-pool 222 → 225, /tools/btree 242 → 245, /tools/planner 242
+ *    → 246, /tools/join-order 216 → 219, /tools/histograms 222 → 225, /docs/concepts/btree 238 → 241,
+ *    /docs/concepts/buffer-pool 217 → 220.
+ *  - 2026-12-30, INSERT of several rows (plan.md §30 E3): under 0.5 kB in every route that runs the engine. The 3
+ *    that were left under the 0.5 kB CI's bigger build needs go to measured + 3, rounded up: /stages/:id 248 → 251,
+ *    /tools/parser 241 → 244, /tools/latch-crabbing 220 → 223.
  *  - 2026-12-29, Sentry crash reports (`@sentry/react` 11.29.0, `src/instrument.ts`): the SDK sits in its own `sentry`
  *    chunk (~58 kB gzip, with Replay and debug statements shaken out), which every route loads through the entry
  *    closure. Every route ceiling is measured + 3, rounded up, and measured again on 2026-12-30 after merging 5.1.0.
  *    The Durability and Two sessions dialogs were left 0.3 and 0.1 kB: 29 → 32 and 32 → 35.
+ *  - 2026-12-30, the everyday SQL (plan.md §30) and Sentry together: every route still fits. The parallel challenges'
+ *    checks were left 0.4 kB: 9 → 12.
  */
 export const ROUTES: readonly RouteBudget[] = [
   { route: '/', roots: [P('LandingPage')], kb: 271, note: 'the landing page' },
@@ -647,7 +658,7 @@ const SETTINGS_TOOL_CHECKS: readonly (readonly [string, number, string])[] = [
   ['replication', 11, 'the replication model (plan.md §28.5 R1)'],
   ['two-phase-commit', 7, 'the two-phase commit model (plan.md §27.5 X2)'],
   ['partitioning', 6, 'the partitioning and distributed-join models, the transactions preset and the join tables (plan.md §27.5 X1, X4)'],
-  ['parallel', 9, 'the morsel and exchange models and the transactions preset (plan.md §27.5 P1)'],
+  ['parallel', 12, 'the morsel and exchange models and the transactions preset (plan.md §27.5 P1)'],
   ['histograms', 5, 'the histogram columns, ANALYZE and the range estimate (plan.md §27.5 T5)'],
   ['page', 5, 'the slotted-page layout'],
   ['hash-index', 7, 'the extendible and linear hashing driver'],

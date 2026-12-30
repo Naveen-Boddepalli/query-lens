@@ -84,14 +84,17 @@ export const GRAMMAR: GrammarRule[] = [
       // Columns are qualified (`posts.authorId`) in a query with a JOIN, here as everywhere (plan.md §26 Feature 1).
       opt(lit('GROUP'), lit('BY'), rule('qualifiedColumn'), repeat(lit(','), rule('qualifiedColumn'))),
       opt(lit('HAVING'), rule('expr')),
-      // An aggregate call sorts the groups (plan.md §26 Feature 1, slice a); the engine then checks the query groups.
-      opt(lit('ORDER'), lit('BY'), choice([rule('qualifiedColumn')], [rule('aggregateCall')]), opt(choice([lit('ASC')], [lit('DESC')]))),
+      opt(lit('ORDER'), lit('BY'), rule('orderKey'), repeat(lit(','), rule('orderKey'))),
       opt(lit('LIMIT'), rule('number'), opt(lit('OFFSET'), rule('number'))),
       opt(lit(';')),
     ],
   },
+  // One key of an ORDER BY; each later one only orders the rows that tie on those before it (plan.md §30 E1). An
+  // aggregate call sorts the groups (§26 Feature 1, slice a); the engine then checks the query groups. A plain name may be
+  // one the SELECT list gives with AS (§30 E2).
+  { name: 'orderKey', parts: [choice([rule('qualifiedColumn')], [rule('aggregateCall')]), opt(choice([lit('ASC')], [lit('DESC')]))] },
   // SELECTs joined left to right (plan.md §27.5 S3). ORDER BY and LIMIT belong to the whole result, and ORDER BY names
-  // one of its columns — the first SELECT's. INTERSECT never shares a query with UNION or EXCEPT.
+  // some of its columns — the first SELECT's. INTERSECT never shares a query with UNION or EXCEPT.
   {
     name: 'compound',
     parts: [
@@ -99,11 +102,12 @@ export const GRAMMAR: GrammarRule[] = [
       rule('setOp'),
       // More of them, back to back — no separator token, like a chain of JOINs.
       repeat(opt(), rule('setOp')),
-      opt(lit('ORDER'), lit('BY'), rule('qualifiedColumn'), opt(choice([lit('ASC')], [lit('DESC')]))),
+      opt(lit('ORDER'), lit('BY'), rule('resultKey'), repeat(lit(','), rule('resultKey'))),
       opt(lit('LIMIT'), rule('number'), opt(lit('OFFSET'), rule('number'))),
       opt(lit(';')),
     ],
   },
+  { name: 'resultKey', parts: [rule('qualifiedColumn'), opt(choice([lit('ASC')], [lit('DESC')]))] },
   // An operator and the SELECT it adds. ALL only on UNION: SQLite, which checks the answers, has no INTERSECT ALL or
   // EXCEPT ALL.
   { name: 'setOp', parts: [choice([lit('UNION'), opt(lit('ALL'))], [lit('INTERSECT')], [lit('EXCEPT')]), rule('selectCore')] },
@@ -171,7 +175,7 @@ export const GRAMMAR: GrammarRule[] = [
     name: 'subquery',
     parts: [
       rule('selectCore'),
-      opt(lit('ORDER'), lit('BY'), choice([rule('qualifiedColumn')], [rule('aggregateCall')]), opt(choice([lit('ASC')], [lit('DESC')]))),
+      opt(lit('ORDER'), lit('BY'), rule('orderKey'), repeat(lit(','), rule('orderKey'))),
       opt(lit('LIMIT'), rule('number'), opt(lit('OFFSET'), rule('number'))),
     ],
   },
@@ -188,6 +192,7 @@ export const GRAMMAR: GrammarRule[] = [
       opt(rule('columnList')),
       lit('VALUES'),
       rule('valueList'),
+      repeat(lit(','), rule('valueList')),
       opt(lit(';')),
     ],
   },
@@ -218,7 +223,7 @@ export const GRAMMAR: GrammarRule[] = [
   },
   {
     name: 'selectItem',
-    parts: [choice([rule('aggregateCall')], [rule('expr'), opt(lit('AS'), rule('identifier'))])],
+    parts: [choice([rule('aggregateCall')], [rule('expr')]), opt(lit('AS'), rule('identifier'))],
   },
   // DISTINCT inside the call since plan.md §27.5 S5: each distinct non-NULL value of the column once.
   {
@@ -315,7 +320,7 @@ export const GRAMMAR: GrammarRule[] = [
     name: 'scalarSubquery',
     parts: [
       rule('selectCore'),
-      opt(lit('ORDER'), lit('BY'), choice([rule('qualifiedColumn')], [rule('aggregateCall')]), opt(choice([lit('ASC')], [lit('DESC')]))),
+      opt(lit('ORDER'), lit('BY'), rule('orderKey'), repeat(lit(','), rule('orderKey'))),
       opt(lit('LIMIT'), rule('number'), opt(lit('OFFSET'), rule('number'))),
     ],
   },

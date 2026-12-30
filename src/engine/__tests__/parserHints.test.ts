@@ -22,7 +22,7 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   // The SELECT list
   ['SELECT TOP 5 * FROM orders', '`LIMIT 5`', 'SELECT * FROM orders LIMIT 5'],
   ['SELECT qty amount FROM orders', '`AS amount`', 'SELECT qty AS amount FROM orders'],
-  ['SELECT COUNT(*) n FROM orders', 'Remove the name', 'SELECT COUNT(*) FROM orders'],
+  ['SELECT COUNT(*) n FROM orders', '`AS n`', 'SELECT COUNT(*) AS n FROM orders'],
   ['SELECT *, qty FROM orders', 'stands alone', 'SELECT id, qty FROM orders'],
   ['SELECT orders.* FROM orders', 'Write `*`', 'SELECT * FROM orders'],
   ['SELECT id, FROM orders', 'Remove the comma', 'SELECT id FROM orders'],
@@ -54,13 +54,12 @@ const SLIPS: [sql: string, hint: string, instead?: string][] = [
   ["SELECT * FROM products WHERE name IS 'lamp'", 'only tests for NULL', "SELECT * FROM products WHERE name = 'lamp'"],
   ["SELECT * FROM products WHERE name ILIKE 'l%'", 'Only `LIKE`', "SELECT * FROM products WHERE name LIKE 'l%'"],
   // Sorting and limits
-  ['SELECT * FROM orders ORDER BY qty, id', 'one column', 'SELECT * FROM orders ORDER BY qty'],
+  ['SELECT * FROM orders ORDER BY qty,', 'Remove the comma', 'SELECT * FROM orders ORDER BY qty'],
   ['SELECT * FROM orders ORDER BY 1', 'Name the column', 'SELECT * FROM orders ORDER BY id'],
   ['SELECT * FROM orders LIMIT 2, 5', '`LIMIT n OFFSET m`', 'SELECT * FROM orders LIMIT 5 OFFSET 2'],
   ['SELECT * FROM orders LIMIT -1', 'Leave LIMIT out', 'SELECT * FROM orders'],
   ['SELECT * FROM orders FETCH FIRST 5 ROWS ONLY', '`LIMIT n`', 'SELECT * FROM orders LIMIT 5'],
   // Other statements
-  ["INSERT INTO products VALUES (90, 'a', 1), (91, 'b', 2)", 'one row', "INSERT INTO products VALUES (90, 'a', 1)"],
   ['INSERT INTO products SELECT * FROM products', 'not a query', "INSERT INTO products VALUES (90, 'a', 1)"],
   ['UPDATE orders SET qty = 1, WHERE id = 1', 'Remove the comma', 'UPDATE orders SET qty = 1 WHERE id = 1'],
   ['DELETE orders', '`DELETE FROM t`', 'DELETE FROM orders'],

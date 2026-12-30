@@ -141,14 +141,13 @@ describe('parsing', () => {
     });
   });
 
-  it('rejects arithmetic on an aggregate, AS on an aggregate, and a computed column beside GROUP BY — each with a reason', () => {
+  it('rejects arithmetic on an aggregate, and a computed column beside GROUP BY — each with a reason', () => {
     const err = (sql: string) => {
       const out = parse(sql);
       if (out.ok) throw new Error('expected an error');
       return out.error;
     };
     expect(err('SELECT COUNT(*) + 1 FROM t').message).toMatch(/aggregate is not supported yet/i);
-    expect(err('SELECT COUNT(*) AS n FROM t').message).toMatch(/AS/);
     expect(err('SELECT a + 1, COUNT(*) FROM t GROUP BY a').message).toMatch(/computed column/i);
     expect(err('SELECT a + 1 FROM t GROUP BY a').message).toMatch(/computed column/i);
   });

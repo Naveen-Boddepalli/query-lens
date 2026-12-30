@@ -148,8 +148,9 @@ function mergeRuns(
  *
  * `keyOf` returns a *tuple* — compared lexicographically, left column first —
  * rather than a single `SqlValue`, so this same driver serves `Sort`'s
- * one-column `ORDER BY` (a one-element tuple) and `SortAggregate`'s
- * potentially multi-column `GROUP BY` key without duplicating the algorithm.
+ * `ORDER BY` and `SortAggregate`'s `GROUP BY` key without duplicating the
+ * algorithm. `direction` is one for the whole tuple, or one per position (a
+ * position past the end of the list takes the first).
  * `subject` and `op` name the caller in the narration and in the emitted
  * `execute` events (`'Sort'` by default; `SortAggregate` passes its own name
  * so its internal sort phase is not mistaken for a top-level `Sort` node).
@@ -161,18 +162,19 @@ function mergeRuns(
 export function externalMergeSort(
   rows: readonly Row[],
   keyOf: (row: Row) => SqlValue[],
-  direction: 'asc' | 'desc',
+  direction: 'asc' | 'desc' | readonly ('asc' | 'desc')[],
   io: SortIO,
   subject = 'Sort',
   op = 'Sort',
   table?: string,
 ): Row[] {
+  const descending = (i: number): boolean => (typeof direction === 'string' ? direction : (direction[i] ?? direction[0])) === 'desc';
   const cmp = (a: Row, b: Row): number => {
     const ka = keyOf(a);
     const kb = keyOf(b);
     for (let i = 0; i < ka.length; i++) {
       const c = compareAsc(ka[i] ?? null, kb[i] ?? null);
-      if (c !== 0) return direction === 'desc' ? -c : c;
+      if (c !== 0) return descending(i) ? -c : c;
     }
     return 0;
   };

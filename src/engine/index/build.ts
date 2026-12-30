@@ -3,7 +3,7 @@ import type { IndexBuildOptions, IndexSpec, Row, SqlValue } from '../types.ts';
 import { createTree, entryKey, insert } from './btree.ts';
 import { bulkLoad, DEFAULT_FILL_FACTOR } from './bulk.ts';
 import type { BulkEntry } from './bulk.ts';
-import type { BPlusTree, EntryKey, RowPointer } from './btree.ts';
+import type { BPlusTree, EntryKey, IndexKey, RowPointer } from './btree.ts';
 import { DEFAULT_MAX_KEYS } from './btree.ts';
 import { indexNameOf, isClusteringIndex } from './spec.ts';
 
@@ -119,4 +119,13 @@ export function buildIndexes(
 export function pageCountFor(heap: Heap, trees: Record<string, BPlusTree>): number {
   const nextPageIds = Object.values(trees).map((t) => t.nextPageId);
   return nextPageIds.length > 0 ? Math.max(...nextPageIds) : heap.pages.length;
+}
+
+/**
+ * Inserts into `tree`, one of a statement's `trees`. Each was numbered to start where the one before it ended, so a
+ * page this one splits off takes the first number past **all** of them, not the next tree's root.
+ */
+export function insertAmong(trees: Record<string, BPlusTree>, tree: BPlusTree, key: IndexKey, pointer: RowPointer): void {
+  tree.nextPageId = Math.max(tree.nextPageId, ...Object.values(trees).map((t) => t.nextPageId));
+  insert(tree, key, pointer);
 }

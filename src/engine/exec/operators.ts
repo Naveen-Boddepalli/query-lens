@@ -12,7 +12,8 @@ import type { StatementLog } from '../recovery/engineLog.ts';
 import type { VersionWriter } from './versions.ts';
 import type { Emit } from '../trace.ts';
 import type { EngineOptions, Row, SqlValue, Table } from '../types.ts';
-import type { Expr } from '../parser/index.ts';
+import { sortKeysOf } from '../parser/index.ts';
+import type { Expr, SortKey } from '../parser/index.ts';
 import { distinctSortColumn, joinIdentity, joinTablesOf, lookupKeysOf } from '../planner/index.ts';
 import type { AggregateSpec, Plan, ProjectList, RangeBound } from '../planner/index.ts';
 import type { BufferPool, Heap, ScanRing } from '../storage/index.ts';
@@ -833,6 +834,8 @@ function sortAggregate(
 function sort(plan: Extract<Plan, { op: 'Sort' }>, child: Operator, ctx: ExecContext): Operator {
   let rows: Row[] | null = null;
   let index = 0;
+  const keys = sortKeysOf<SortKey>(plan);
+  const order = keys.map((k) => `${k.direction === 'asc' ? 'ascending' : 'descending'} ${k.column}`).join(', then ');
   const produced = counter(ctx, 'Sort');
 
   return {
@@ -851,7 +854,7 @@ function sort(plan: Extract<Plan, { op: 'Sort' }>, child: Operator, ctx: ExecCon
           materialised.push(row);
         }
         child.close();
-        rows = externalMergeSort(materialised, (r) => [r[plan.column] ?? null], plan.direction, {
+        rows = externalMergeSort(materialised, (r) => keys.map((k) => (k.expr ? evaluateValue(k.expr, r) : (r[k.column] ?? null))), keys.map((k) => k.direction), {
           pool: ctx.pool,
           emit: ctx.emit,
           base: ctx.sortBase ?? pageCountFor(ctx.heap, ctx.trees),
@@ -864,7 +867,7 @@ function sort(plan: Extract<Plan, { op: 'Sort' }>, child: Operator, ctx: ExecCon
       if (!row) return null;
       index += 1;
       produced(
-        `Sort returns row ${index} of ${rows.length}, in ${plan.direction === 'asc' ? 'ascending' : 'descending'} ${plan.column} order.`,
+        `Sort returns row ${index} of ${rows.length}, in ${order} order.`,
       );
       return row;
     },
@@ -998,7 +1001,7 @@ function hashDistinct(child: Operator, ctx: ExecContext): Operator {
  * sort contrast `GROUP BY` already has. It cannot stream: it pulls *every* row,
  * runs them through `externalMergeSort` (real spill I/O through the buffer pool,
  * in its own reserved block of pages), and only then keeps one row of each run
- * of equals. The sort key is the `ORDER BY` column first (so the caller's order
+ * of equals. The sort key is the `ORDER BY`'s first (so the caller's order
  * survives) and then every column, which is what makes equal rows adjacent.
  */
 function sortDistinct(plan: Extract<Plan, { op: 'SortDistinct' }>, child: Operator, ctx: ExecContext): Operator {
@@ -1023,15 +1026,15 @@ function sortDistinct(plan: Extract<Plan, { op: 'SortDistinct' }>, child: Operat
         }
         child.close();
 
+        const keys = plan.sortKey ? sortKeysOf<SortKey>(plan.sortKey) : [];
         const keyOf = (r: Row): SqlValue[] => {
           const columns = Object.keys(r).sort();
-          const first = plan.sortKey ? [plan.sortKey.column] : [];
-          return [...first, ...columns].map((c) => r[c] ?? null);
+          return [...keys.map((k) => k.column), ...columns].map((c) => r[c] ?? null);
         };
         const sorted = externalMergeSort(
           materialised,
           keyOf,
-          plan.sortKey?.direction ?? 'asc',
+          keys.length > 0 ? keys.map((k) => k.direction) : 'asc',
           {
             pool: ctx.pool,
             emit: ctx.emit,

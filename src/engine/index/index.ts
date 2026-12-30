@@ -35,7 +35,7 @@ export type {
 } from './btree.ts';
 export { bulkLoad, DEFAULT_FILL_FACTOR, MIN_FILL_FACTOR } from './bulk.ts';
 export type { BulkEntry } from './bulk.ts';
-export { buildIndex, buildIndexes, entryFor, keyValuesOf, pageCountFor } from './build.ts';
+export { buildIndex, buildIndexes, entryFor, insertAmong, keyValuesOf, pageCountFor } from './build.ts';
 export { columnsOfIndex, findIndexSpec, indexNameOf, indexSpecsOf, isClusteringIndex, joinIndexFor } from './spec.ts';
 export { keyList, keyText, toIndexDisplay } from './display.ts';
 export { describeKeys, emitIndexLookup, resolveClustered } from './lookup.ts';
