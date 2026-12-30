@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * `INSERT … VALUES (…), (…)` (plan.md §30 E3) beside SQLite: the same rows, or the same refusal with nothing changed —
  * without the log, on the log, and inside a transaction that is then rolled back.
