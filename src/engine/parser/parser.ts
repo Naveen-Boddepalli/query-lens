@@ -5,16 +5,17 @@
  *   explain       := EXPLAIN [ANALYZE] select
  *   analyze       := ANALYZE identifier [WITH number BUCKETS] [';'] EOF
  *   query         := select | compound
- *   select        := selectCore [ORDER BY identifier [ASC|DESC]] [LIMIT number [OFFSET number]] [';'] EOF
+ *   select        := selectCore [ORDER BY orderKey (',' orderKey)*] [LIMIT number [OFFSET number]] [';'] EOF
+ *   orderKey      := (qualifiedColumn | aggregateCall) [ASC|DESC]   -- a name the SELECT list gives with AS comes first
  *   selectCore    := SELECT [DISTINCT] selectList FROM identifier [join]* [WHERE expr]
  *                     [GROUP BY identifier (',' identifier)*] [HAVING expr]
- *   compound      := selectCore setOp+ [ORDER BY qualifiedColumn [ASC|DESC]]
+ *   compound      := selectCore setOp+ [ORDER BY qualifiedColumn [ASC|DESC] (',' …)*]
  *                     [LIMIT number [OFFSET number]] [';'] EOF
  *   setOp         := (UNION [ALL] | INTERSECT | EXCEPT) selectCore
  *   join          := [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER]] JOIN identifier ON qualifiedColumn '=' qualifiedColumn
  *                  | CROSS JOIN identifier | ',' identifier
  *   delete        := DELETE FROM identifier [WHERE expr] [';'] EOF
- *   insert        := INSERT INTO identifier [columnList] VALUES valueList [';'] EOF
+ *   insert        := INSERT INTO identifier [columnList] VALUES valueList (',' valueList)* [';'] EOF
  *   update        := UPDATE identifier SET assignment (',' assignment)* [WHERE expr] [';'] EOF
  *   assignment    := identifier '=' expr
  *   columnList    := '(' identifier (',' identifier)* ')'
@@ -22,7 +23,7 @@
  *   value         := an expr built from literals only — number | string | NULL | TRUE | FALSE,
  *                    negated or combined with arithmetic, folded to one value at parse time
  *   selectList    := '*' | selectItem (',' selectItem)*
- *   selectItem    := aggregateCall | expr [AS identifier]
+ *   selectItem    := (aggregateCall | expr) [AS identifier]
  *   aggregateCall := ('COUNT'|'SUM'|'AVG'|'MIN'|'MAX') '(' ('*' | qualifiedColumn) ')'
  *   expr          := orExpr
  *   orExpr        := andExpr (OR andExpr)*
@@ -45,9 +46,8 @@
  *   existsSubquery := SELECT ('*' | value | qualifiedColumn) FROM identifier [WHERE expr]
  *   qualifiedColumn := identifier ['.' identifier]
  *
- * `GROUP BY` and `ORDER BY` are mutually exclusive — the parser rejects a
- * query with both, so despite both appearing under `select` above, no query
- * this grammar accepts ever has both clauses at once (see `checkGroupingValidity`).
+ * With `GROUP BY`, each `ORDER BY` key is a grouped column or an aggregate (`parseOrderKey`): it is the groups that are
+ * sorted (plan.md §26 Feature 1).
  *
  * `[join]` is a bare or `INNER JOIN` (an implicit inner join), or `LEFT [OUTER] JOIN` (plan.md §25.4 C3) —
  * `RIGHT`/`FULL`/`CROSS` stay out of scope. Zero or more may chain (plan.md §25.4 C3 slice b), left-deep: each
@@ -100,9 +100,12 @@ import type {
   GroupByClause,
   InSubquery,
   InsertStatement,
+  InsertValues,
   JoinClause,
   LimitClause,
   LockingClause,
+  OrderByClause,
+  OrderKey,
   SelectItem,
   SelectList,
   SelectStatement,
@@ -113,7 +116,7 @@ import type {
   UpdateAssignment,
   UpdateStatement,
 } from './ast.ts';
-import { aggregateKeyOf, baseTableOf, columnKey, mapChildren, outerReferencesOf, selectItemKey, walkExpr } from './ast.ts';
+import { aggregateKeyOf, baseTableOf, columnKey, itemNamed, mapChildren, outerReferencesOf, selectItemKey, sourceKeyOf, walkExpr } from './ast.ts';
 import { exprToSql, sqlString } from './print.ts';
 import { arithmetic, negate } from '../value.ts';
 import { syntaxHint } from './hints.ts';
@@ -255,14 +258,8 @@ function parseSelectItem(c: Cursor): SelectItem {
   }
 
   const expr = parseExpr(c, true);
-  let alias: string | undefined;
-  let end = expr.span.to;
-  if (isKeyword(c.peek(), 'AS')) {
-    c.next();
-    const name = c.expectIdentifier('a name for the column after AS');
-    alias = name.value;
-    end = name.to;
-  }
+  const name = parseItemName(c);
+  const alias = name?.value;
 
   if (expr.kind === 'column' && alias === undefined) {
     return {
@@ -272,7 +269,14 @@ function parseSelectItem(c: Cursor): SelectItem {
       span: expr.span,
     };
   }
-  return { kind: 'expression', expr, ...(alias === undefined ? {} : { alias }), span: { from: expr.span.from, to: end } };
+  return { kind: 'expression', expr, ...(alias === undefined ? {} : { alias }), span: { from: expr.span.from, to: name?.to ?? expr.span.to } };
+}
+
+/** `AS name` after a SELECT item, if present. */
+function parseItemName(c: Cursor): Token | undefined {
+  if (!isKeyword(c.peek(), 'AS')) return undefined;
+  c.next();
+  return c.expectIdentifier('a name for the column after AS');
 }
 
 /** The argument and closing parenthesis of an aggregate call, after `FN(` has been consumed. */
@@ -331,15 +335,14 @@ function parseAggregateCall(c: Cursor, token: Token, upper: string): SelectItem 
       `Compute \`${upper}(...)\` on its own; do the arithmetic on plain columns.`,
     );
   }
-  if (isKeyword(after, 'AS')) {
-    throw new ParseError(
-      '`AS` is not supported on an aggregate yet.',
-      after,
-      'An aggregate is named by its own text, like `COUNT(*)`. `AS` works on plain columns and computed ones.',
-    );
-  }
-
-  return { kind: 'aggregate', fn: upper as AggregateFn, arg, span: { from: token.from, to: close.to } };
+  const name = parseItemName(c);
+  return {
+    kind: 'aggregate',
+    fn: upper as AggregateFn,
+    arg,
+    ...(name ? { alias: name.value } : {}),
+    span: { from: token.from, to: name?.to ?? close.to },
+  };
 }
 
 function parseSelectList(c: Cursor): SelectList {
@@ -413,7 +416,8 @@ function checkGroupingValidity(select: SelectList, groupBy: GroupByClause | unde
   const hasAggregate = select.items.some((item) => item.kind === 'aggregate');
   if (!hasAggregate && !groupBy) return;
 
-  const computed = select.items.find((item) => item.kind === 'expression');
+  // A grouped column may be renamed; that computes nothing.
+  const computed = select.items.find((item) => item.kind === 'expression' && item.expr.kind !== 'column');
   if (computed) {
     throw new ParseError(
       `\`${selectItemKey(computed)}\` is a computed column, which cannot be combined with GROUP BY or an aggregate yet.`,
@@ -423,10 +427,10 @@ function checkGroupingValidity(select: SelectList, groupBy: GroupByClause | unde
   }
 
   const groupNames = new Set(groupBy?.columns.map(columnKey) ?? []);
-  const ungrouped = select.items.find((item) => item.kind === 'column' && !groupNames.has(columnKey(item)));
+  const ungrouped = select.items.find((item) => item.kind !== 'aggregate' && !groupNames.has(sourceKeyOf(item)!));
   if (ungrouped) {
     throw new ParseError(
-      `\`${columnKey(ungrouped as Extract<SelectItem, { kind: 'column' }>)}\` is not aggregated${
+      `\`${sourceKeyOf(ungrouped)!}\` is not aggregated${
         groupBy ? ' and is not in the GROUP BY list' : ''
       }.`,
       ungrouped.span,
@@ -482,6 +486,14 @@ function checkHavingValidity(
   const groupNames = new Set(groupBy?.columns.map(columnKey) ?? []);
   const ungrouped = columns.find((col) => !groupNames.has(columnKey(col)));
   if (ungrouped) {
+    const named = ungrouped.table === undefined ? itemNamed(select, ungrouped.name) : undefined;
+    if (named) {
+      throw new ParseError(
+        `HAVING cannot read \`${ungrouped.name}\`, a name the SELECT list gives.`,
+        ungrouped.span,
+        `HAVING runs before the SELECT list names anything. Write \`${sourceKeyOf(named) ?? ungrouped.name}\` again there.`,
+      );
+    }
     throw new ParseError(
       `\`${columnKey(ungrouped)}\` is not aggregated and is not in the GROUP BY list.`,
       ungrouped.span,
@@ -490,6 +502,22 @@ function checkHavingValidity(
         : 'Without a GROUP BY the whole table is one group, so HAVING can only test aggregates.',
     );
   }
+}
+
+/**
+ * The keys after `ORDER BY`, separated by commas, each with its own `ASC` or `DESC`. `parseKey` reads one key and checks
+ * it against the query. The clause's span takes in its keyword, as LIMIT's does; each later key's is its own.
+ */
+function parseOrderKeys(c: Cursor, orderToken: Token, parseKey: () => Omit<OrderKey, 'direction'>): OrderByClause {
+  const keys: OrderKey[] = [];
+  do {
+    if (keys.length > 0) c.next(); // ','
+    const key = parseKey();
+    const dir = isKeyword(c.peek(), 'ASC', 'DESC') ? c.next() : undefined;
+    keys.push({ ...key, direction: dir?.upper === 'DESC' ? 'desc' : 'asc', span: { from: key.span.from, to: dir?.to ?? key.span.to } });
+  } while (c.peek().type === 'comma');
+  const [first, ...thenBy] = keys as [OrderKey, ...OrderKey[]];
+  return { ...first, span: { from: orderToken.from, to: keys.at(-1)!.span.to }, ...(thenBy.length > 0 ? { thenBy } : {}) };
 }
 
 /**
@@ -506,8 +534,13 @@ function parseOrderKey(
   having: Expr | undefined,
   joins: JoinClause[],
   from: TableRef,
-): { column: string; table?: string; aggregate?: Extract<Expr, { kind: 'aggregate' }>; span: Span } {
+): Omit<OrderKey, 'direction'> {
   const token = c.peek();
+  // A name the SELECT list gives with AS comes first, before a stored column of that name (plan.md §30 E2).
+  if (token.type === 'identifier' && !['dot', 'lparen'].includes(c.peekAt(1).type) && itemNamed(select, token.value)) {
+    c.next();
+    return { column: token.value, output: true, span: { from: token.from, to: token.to } };
+  }
   const grouping =
     groupBy !== undefined ||
     having !== undefined ||
@@ -1868,32 +1901,19 @@ function parseSelectBody(c: Cursor, mode: 'whole' | 'first' | 'member' | 'scalar
   if (c.peek().type === 'keyword' && c.peek().upper === 'ORDER') {
     const orderToken = c.next();
     c.expectKeyword('BY', 'after ORDER');
-    const key = parseOrderKey(c, select, groupBy, having, joins, from);
-    // SELECT DISTINCT returns each row once, so a row has no single value of a column that is not in the list
-    // to sort it by — PostgreSQL's rule, and the only one that keeps DISTINCT's answer well defined.
-    if (distinct && select.kind === 'columns' && !select.items.some((item) => selectItemKey(item) === key.column)) {
-      throw new ParseError(
-        `For SELECT DISTINCT, ORDER BY \`${key.column}\` must appear in the select list.`,
-        key.span,
-        'Add it to the list, or drop DISTINCT: each distinct row stands for many source rows, so a column that is not selected has no one value to sort it by.',
-      );
-    }
-    let direction: 'asc' | 'desc' = 'asc';
-    let end = key.span.to;
-    if (c.peek().type === 'keyword' && (c.peek().upper === 'ASC' || c.peek().upper === 'DESC')) {
-      const dir = c.next();
-      direction = dir.upper === 'ASC' ? 'asc' : 'desc';
-      end = dir.to;
-    }
-    // Spans the whole clause including the keyword, like LIMIT — unlike
-    // WHERE, whose span is its Expr's own and never includes "WHERE" itself.
-    orderBy = {
-      column: key.column,
-      direction,
-      ...(key.table === undefined ? {} : { table: key.table }),
-      ...(key.aggregate ? { aggregate: key.aggregate } : {}),
-      span: { from: orderToken.from, to: end },
-    };
+    orderBy = parseOrderKeys(c, orderToken, () => {
+      const key = parseOrderKey(c, select, groupBy, having, joins, from);
+      // SELECT DISTINCT returns each row once, so a row has no single value of a column that is not in the list
+      // to sort it by — PostgreSQL's rule, and the only one that keeps DISTINCT's answer well defined.
+      if (distinct && select.kind === 'columns' && !key.output && !select.items.some((item) => sourceKeyOf(item) === key.column)) {
+        throw new ParseError(
+          `For SELECT DISTINCT, ORDER BY \`${key.column}\` must appear in the select list.`,
+          key.span,
+          'Add it to the list, or drop DISTINCT: each distinct row stands for many source rows, so a column that is not selected has no one value to sort it by.',
+        );
+      }
+      return key;
+    });
   }
 
   const limit = parseLimit(c);
@@ -2053,33 +2073,28 @@ function parseQuery(c: Cursor): SelectStatement | CompoundStatement {
     c.expectKeyword('BY', 'after ORDER');
     const keys = first.select.kind === 'columns' ? first.select.items.map(selectItemKey) : null;
     const operator = ops[0]!.op.toUpperCase();
-    const token = c.peek();
-    if (token.type !== 'identifier' || (AGGREGATE_FNS.has(token.value.toUpperCase()) && c.peekAt(1).type === 'lparen')) {
-      c.guardScope(token);
-      throw new ParseError(
-        `After ${operator}, ORDER BY names a column of the combined result, found ${describe(token)}.`,
-        token,
-        `Name one of the first SELECT's columns${keys ? ` — ${keys.map((k) => `\`${k}\``).join(', ')}` : ''}; give a computed one a name with AS.`,
-      );
-    }
-    c.next();
-    const tail = parseQualifiedColumnTail(c, token);
-    const column = tail.table === undefined ? tail.name : `${tail.table}.${tail.name}`;
-    if (keys && !keys.includes(column)) {
-      throw new ParseError(
-        `\`${column}\` is not a column of the combined result.`,
-        { from: tail.from, to: tail.to },
-        `After ${operator}, ORDER BY sorts the rows of every SELECT together, so it names one of the result's columns — named by the first SELECT: ${keys.map((k) => `\`${k}\``).join(', ')}.`,
-      );
-    }
-    let direction: 'asc' | 'desc' = 'asc';
-    let end = tail.to;
-    if (isKeyword(c.peek(), 'ASC', 'DESC')) {
-      const dir = c.next();
-      direction = dir.upper === 'ASC' ? 'asc' : 'desc';
-      end = dir.to;
-    }
-    orderBy = { column, direction, span: { from: orderToken.from, to: end } };
+    orderBy = parseOrderKeys(c, orderToken, () => {
+      const token = c.peek();
+      if (token.type !== 'identifier' || (AGGREGATE_FNS.has(token.value.toUpperCase()) && c.peekAt(1).type === 'lparen')) {
+        c.guardScope(token);
+        throw new ParseError(
+          `After ${operator}, ORDER BY names a column of the combined result, found ${describe(token)}.`,
+          token,
+          `Name one of the first SELECT's columns${keys ? ` — ${keys.map((k) => `\`${k}\``).join(', ')}` : ''}; give a computed one a name with AS.`,
+        );
+      }
+      c.next();
+      const tail = parseQualifiedColumnTail(c, token);
+      const column = tail.table === undefined ? tail.name : `${tail.table}.${tail.name}`;
+      if (keys && !keys.includes(column)) {
+        throw new ParseError(
+          `\`${column}\` is not a column of the combined result.`,
+          { from: tail.from, to: tail.to },
+          `After ${operator}, ORDER BY sorts the rows of every SELECT together, so it names one of the result's columns — named by the first SELECT: ${keys.map((k) => `\`${k}\``).join(', ')}.`,
+        );
+      }
+      return { column, span: { from: tail.from, to: tail.to } };
+    });
   }
   const limit = parseLimit(c);
   refuseMidCompound(c);
@@ -2225,16 +2240,24 @@ function parseInsertBody(c: Cursor): InsertStatement {
   }
 
   c.expectKeyword('VALUES', columns ? 'after the column list' : 'after the table name');
-  const parsedValues = parseParenList(c, 'value list', parseLiteralValue);
-  const values = { items: parsedValues.items, span: { from: parsedValues.from, to: parsedValues.to } };
-
-  if (columns && columns.names.length !== values.items.length) {
-    throw new ParseError(
-      `${columns.names.length} column${columns.names.length === 1 ? '' : 's'} but ${
-        values.items.length
-      } value${values.items.length === 1 ? '' : 's'} — INSERT needs exactly one value per column.`,
-      values.span,
-    );
+  const row = (): InsertValues => {
+    const parsed = parseParenList(c, 'value list', parseLiteralValue);
+    const span = { from: parsed.from, to: parsed.to };
+    if (columns && columns.names.length !== parsed.items.length) {
+      throw new ParseError(
+        `${columns.names.length} column${columns.names.length === 1 ? '' : 's'} but ${
+          parsed.items.length
+        } value${parsed.items.length === 1 ? '' : 's'} — INSERT needs exactly one value per column.`,
+        span,
+      );
+    }
+    return { items: parsed.items, span };
+  };
+  const values = row();
+  const more: InsertValues[] = [];
+  while (c.peek().type === 'comma') {
+    c.next();
+    more.push(row());
   }
 
   expectStatementEnd(c);
@@ -2244,7 +2267,8 @@ function parseInsertBody(c: Cursor): InsertStatement {
     into,
     ...(columns === undefined ? {} : { columns }),
     values,
-    span: { from: insertToken.from, to: values.span.to },
+    ...(more.length === 0 ? {} : { more }),
+    span: { from: insertToken.from, to: (more.at(-1) ?? values).span.to },
   };
 }
 

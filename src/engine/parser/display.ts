@@ -22,6 +22,7 @@ import type {
   LimitClause,
   LockingClause,
   OrderByClause,
+  OrderKey,
   SelectItem,
   SelectList,
   SelectStatement,
@@ -29,7 +30,7 @@ import type {
   UpdateAssignment,
   UpdateStatement,
 } from './ast.ts';
-import { columnKey, selectItemKey, tableRefSql } from './ast.ts';
+import { columnKey, insertRowsOf, selectItemKey, sortKeysOf, sortKeysText, tableRefSql } from './ast.ts';
 import { aggregateKeyOf, exprToSql } from './print.ts';
 
 function selectItemNode(item: SelectItem, id: string): ASTNode {
@@ -44,7 +45,13 @@ function selectItemNode(item: SelectItem, id: string): ASTNode {
       children: [exprNode(item.expr, `${id}.e`)],
     };
   }
-  return { id, kind: 'Aggregate', label: selectItemKey(item), span: item.span };
+  return {
+    id,
+    kind: 'Aggregate',
+    label: selectItemKey(item),
+    ...(item.alias === undefined ? {} : { detail: aggregateKeyOf(item.fn, item.arg) }),
+    span: item.span,
+  };
 }
 
 function selectListNode(select: SelectList, distinct = false): ASTNode {
@@ -274,13 +281,12 @@ function orderByNode(orderBy: OrderByClause): ASTNode {
     id: 'orderBy',
     kind: 'OrderBy',
     label: 'ORDER BY',
-    detail: `${orderBy.column} ${orderBy.direction === 'asc' ? 'ASC' : 'DESC'}`,
+    detail: sortKeysOf<OrderKey>(orderBy).map((k) => `${k.column} ${k.direction === 'asc' ? 'ASC' : 'DESC'}`).join(', '),
     span: orderBy.span,
-    children: [
-      orderBy.aggregate
-        ? exprNode(orderBy.aggregate, 'orderBy.expr')
-        : { id: 'orderBy.col', kind: 'Column', label: orderBy.column, span: orderBy.span },
-    ],
+    children: sortKeysOf<OrderKey>(orderBy).map((k, i) => {
+      const at = i === 0 ? 'orderBy' : `orderBy.${String(i)}`;
+      return k.aggregate ? exprNode(k.aggregate, `${at}.expr`) : { id: `${at}.col`, kind: 'Column', label: k.column, span: k.span };
+    }),
   };
 }
 
@@ -325,14 +331,26 @@ function insertColumnsNode(columns: InsertColumnList): ASTNode {
   };
 }
 
-function valuesNode(values: InsertValues): ASTNode {
+const countOf = (n: number, noun: string): string => `${String(n)} ${noun}${n === 1 ? '' : 's'}`;
+
+function valuesNode(ast: InsertStatement): ASTNode {
+  const rows = insertRowsOf(ast);
+  const row = (values: InsertValues, id: string, label: string): ASTNode => ({
+    id,
+    kind: 'Values',
+    label,
+    detail: countOf(values.items.length, 'value'),
+    span: values.span,
+    children: values.items.map((v, i) => exprNode(v, `${id}.v${i}`)),
+  });
+  if (rows.length === 1) return row(ast.values, 'values', 'VALUES');
   return {
     id: 'values',
     kind: 'Values',
     label: 'VALUES',
-    detail: `${values.items.length} value${values.items.length === 1 ? '' : 's'}`,
-    span: values.span,
-    children: values.items.map((v, i) => exprNode(v, `values.v${i}`)),
+    detail: countOf(rows.length, 'row'),
+    span: { from: ast.values.span.from, to: rows.at(-1)!.span.to },
+    children: rows.map((values, i) => row(values, `values.r${i}`, `row ${i + 1}`)),
   };
 }
 
@@ -437,7 +455,7 @@ export function emitCompoundParseEvents(emit: Emit, ast: CompoundStatement): voi
   });
   if (ast.orderBy) {
     children.push(orderByNode({ ...ast.orderBy }));
-    emit(`Read the ORDER BY clause: it sorts the combined result by \`${ast.orderBy.column}\`, ${ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'} — once, after the SELECTs are combined.`, {
+    emit(`Read the ORDER BY clause: it sorts the combined result by ${ast.orderBy.thenBy ? sortKeysText(ast.orderBy) : `\`${ast.orderBy.column}\`, ${ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'}`} — once, after the SELECTs are combined.`, {
       stage: 'parse',
       ast: compoundRoot(ast, [...children]),
       span: ast.orderBy.span,
@@ -516,8 +534,10 @@ export function emitParseEvents(emit: Emit, ast: SelectStatement): void {
   if (ast.orderBy) {
     children.push(orderByNode(ast.orderBy));
     emit(
-      `Read the ORDER BY clause: sort by \`${ast.orderBy.column}\`, ${
-        ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'
+      `Read the ORDER BY clause: sort by ${
+        ast.orderBy.thenBy
+          ? `${sortKeysText(ast.orderBy)}. Each later key only breaks the ties the keys before it leave`
+          : `\`${ast.orderBy.column}\`, ${ast.orderBy.direction === 'asc' ? 'ascending' : 'descending'}`
       }.`,
       { stage: 'parse', ast: root([...children], ast.span), span: ast.orderBy.span },
     );
@@ -583,14 +603,15 @@ export function emitDeleteParseEvents(emit: Emit, ast: DeleteStatement): void {
 export function insertDisplayTree(ast: InsertStatement): ASTNode {
   const children = [intoNode(ast.into)];
   if (ast.columns) children.push(insertColumnsNode(ast.columns));
-  children.push(valuesNode(ast.values));
+  children.push(valuesNode(ast));
   return root(children, ast.span, 'INSERT');
 }
 
 /** Emit the parse stage for an `INSERT`, one clause at a time — mirrors `emitParseEvents`. */
 export function emitInsertParseEvents(emit: Emit, ast: InsertStatement): void {
+  const rows = insertRowsOf(ast);
   const children: ASTNode[] = [intoNode(ast.into)];
-  emit(`Read the INTO clause: INSERT adds a row to the \`${ast.into.name}\` table.`, {
+  emit(`Read the INTO clause: INSERT adds ${rows.length === 1 ? 'a row' : `${String(rows.length)} rows`} to the \`${ast.into.name}\` table.`, {
     stage: 'parse',
     ast: root([...children], ast.span, 'INSERT'),
     span: ast.into.span,
@@ -604,12 +625,11 @@ export function emitInsertParseEvents(emit: Emit, ast: InsertStatement): void {
     );
   }
 
-  children.push(valuesNode(ast.values));
+  const values = valuesNode(ast);
+  children.push(values);
   emit(
-    `Read the VALUES list: ${ast.values.items.length} value${
-      ast.values.items.length === 1 ? '' : 's'
-    }. Nothing has been written yet — this is still only structure.`,
-    { stage: 'parse', ast: root([...children], ast.span, 'INSERT'), span: ast.values.span },
+    `Read the VALUES list: ${rows.length === 1 ? '' : `${String(rows.length)} rows of `}${countOf(ast.values.items.length, 'value')}. Nothing has been written yet — this is still only structure.`,
+    { stage: 'parse', ast: root([...children], ast.span, 'INSERT'), span: values.span! },
   );
 
   const tree = root([...children], ast.span, 'INSERT');

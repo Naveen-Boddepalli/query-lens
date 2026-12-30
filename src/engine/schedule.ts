@@ -48,7 +48,7 @@ import { finalPlan } from './explain.ts';
 import { keyValuesOf } from './index/build.ts';
 import { combine, downgrade, emptyTable, forget, heldBy, holds, modePhrase, release, releaseAll, request } from './locks/lockTable.ts';
 import type { LockMode, LockTableState } from './locks/lockTable.ts';
-import { baseTableOf, parseStatement, walkExpr } from './parser/index.ts';
+import { baseTableOf, insertRowsOf, parseStatement, walkExpr } from './parser/index.ts';
 import type { Expr } from './parser/index.ts';
 import { conjuncts, equalityOn, exprToSql, indexLabel, lookupText, rangeOn } from './planner/index.ts';
 import { runQuery } from './runQuery.ts';
@@ -418,7 +418,7 @@ export function entriesOf(
 /** The table a statement reads or changes and what it filters on — enough to decide what it must lock. */
 function targetOf(
   sql: string,
-): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined; lock?: 'update' | 'share' } | null {
+): { table: string; kind: 'select' | 'insert' | 'update' | 'delete'; where: Expr | undefined; lock?: 'update' | 'share'; rows?: number } | null {
   const parsed = parseStatement(sql);
   if (!parsed.ok) return null;
   const ast = parsed.ast;
@@ -426,7 +426,7 @@ function targetOf(
   if (ast.kind === 'select') {
     return { table: baseTableOf(ast.from), kind: 'select', where: ast.where, ...(ast.lock ? { lock: ast.lock.mode } : {}) };
   }
-  if (ast.kind === 'insert') return { table: baseTableOf(ast.into), kind: 'insert', where: undefined };
+  if (ast.kind === 'insert') return { table: baseTableOf(ast.into), kind: 'insert', where: undefined, rows: insertRowsOf(ast).length };
   if (ast.kind === 'update') return { table: baseTableOf(ast.table), kind: 'update', where: ast.where };
   if (ast.kind === 'delete') return { table: baseTableOf(ast.from), kind: 'delete', where: ast.where };
   return null;
@@ -799,9 +799,9 @@ export function runSchedule(
       if (pages.get(event.pageId) !== 'exclusive') pages.set(event.pageId, event.mode);
     }
     if (target.kind === 'insert') {
-      // The page the new row lands on: the last one, or a fresh one when that is full.
+      // The pages the new rows land on: the last one while it has room, then fresh ones.
       pages.clear();
-      pages.set(Math.floor(table.rows.length / rowsPerPage), 'exclusive');
+      for (let i = 0; i < (target.rows ?? 1); i += 1) pages.set(Math.floor((table.rows.length + i) / rowsPerPage), 'exclusive');
     }
 
     // What other open transactions have deleted or re-keyed is gone from the table but not yet from the world: its old
@@ -1374,8 +1374,8 @@ export function runSchedule(
       );
       if (phantom) {
         return `T${String(ts)} came too late to write: a younger transaction, T${String(phantom.ts)}, has already read rows like ${
-          target.kind === 'insert' ? 'this one' : 'these'
-        } and would have seen ${target.kind === 'insert' ? 'it' : 'them'}`;
+          target.kind === 'insert' && target.rows === 1 ? 'this one' : 'these'
+        } and would have seen ${target.kind === 'insert' && target.rows === 1 ? 'it' : 'them'}`;
       }
       if (target.kind !== 'insert') predicateReads.push({ table: target.table, where: target.where, ts });
     }

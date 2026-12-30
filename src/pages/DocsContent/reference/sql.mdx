@@ -25,14 +25,15 @@ SELECT authors.name, posts.title, comments.body FROM authors
   JOIN comments ON posts.id = comments.postId;
 SELECT status, COUNT(*), AVG(attempts) FROM logins GROUP BY status;
 SELECT DISTINCT status FROM logins ORDER BY status;
-SELECT * FROM users ORDER BY age DESC LIMIT 5;
+SELECT * FROM users ORDER BY age DESC, name LIMIT 5;
 SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
 ```
 
 - **Column list**: `*` on its own; or a comma-separated list of columns, [computed columns](#expressions),
   and aggregate calls (below). `*` cannot be listed alongside anything else (`SELECT *, age * 2` is not
   accepted). A plain column and an aggregate can only sit together when every plain column is also named
-  in `GROUP BY`, and a computed column cannot be combined with `GROUP BY` or an aggregate yet.
+  in `GROUP BY`, and a computed column cannot be combined with `GROUP BY` or an aggregate yet. `AS` names any item, an
+  aggregate included: `COUNT(*) AS n`. Without it an aggregate is named by its own text, `COUNT(*)`.
 - **`FROM`**: exactly one table, plus zero or more `JOIN`s, chained left-deep (plan.md §25.4 C3 slice b):
   `FROM a JOIN b ON … JOIN c ON …` joins `c` to whatever `a ⋈ b` already produced, not to `a` and `b`
   independently.
@@ -82,10 +83,14 @@ SELECT * FROM users ORDER BY id LIMIT 10 OFFSET 20;
   wrapped in an aggregate — and with `HAVING` but no `GROUP BY` the whole table is one group, so the list can
   only hold aggregates.
 - **`HAVING`**: a predicate over the *groups*, after `GROUP BY` — see [HAVING](#having) below.
-- **`ORDER BY`**: exactly one key, `ASC` (default) or `DESC` — qualified (`posts.title`) in a query with a `JOIN`,
+- **`ORDER BY`**: one key or several, each `ASC` (default) or `DESC`: `ORDER BY age DESC, name` sorts by age, and by
+  name among people of the same age. A key is qualified (`posts.title`) in a query with a `JOIN`,
   like every other column there; descending puts a `LEFT JOIN`'s NULL padding first. In a query that groups it sorts the *groups*, so
-  the key is a grouped column or an aggregate — selected or not: `SELECT account FROM transactions GROUP BY
+  each key is a grouped column or an aggregate — selected or not: `SELECT account FROM transactions GROUP BY
   account ORDER BY SUM(amount) DESC LIMIT 5` is the five biggest accounts. The Sort runs after `HAVING`.
+  A key may also be a name the SELECT list gives, `SELECT price * qty AS total … ORDER BY total`. That name wins over a
+  stored column of the same name, as in PostgreSQL and SQLite; qualify it (`t.total`) to mean the stored one. `WHERE`
+  and `HAVING` run before the list names anything, so they cannot use it.
 - **`LIMIT`**: a non-negative integer, always the outermost clause, optionally followed by
   **`OFFSET m`** to skip the first `m` rows of the (ordered) result: `LIMIT 10 OFFSET 20` is page three.
   An `OFFSET` needs its `LIMIT`. It is *not* free — the skipped rows are still produced by everything
@@ -333,7 +338,7 @@ SELECT name FROM customers UNION ALL SELECT name FROM products ORDER BY name LIM
   `EXCEPT` is not thrown by a NULL the way `NOT IN` is. `INTERSECT ALL` and `EXCEPT ALL` are refused — SQLite, which
   checks these answers, has neither.
 - **`ORDER BY` and `LIMIT` belong to the whole result**, written once after the last SELECT; no SELECT inside may have
-  its own. `ORDER BY` names a column of the result — one the first SELECT returns.
+  its own. `ORDER BY` names columns of the result — ones the first SELECT returns.
 - **Left to right.** `a UNION b EXCEPT c` is `(a ∪ b) − c`. `INTERSECT` is never mixed with `UNION` or `EXCEPT`:
   standard SQL does it first, SQLite reads left to right, and QueryLens refuses rather than pick.
 - **How it runs.** Each SELECT is planned and optimized exactly as it would be on its own; the set operation sits
@@ -436,7 +441,7 @@ The statement returns the current statistics and changes no rows. The planner re
 ```sql
 DELETE FROM users WHERE id = 5;
 INSERT INTO users (id, name, email, age) VALUES (49, 'Ada', 'ada@example.com', 30);
-INSERT INTO users VALUES (50, 'Alan', 'alan@example.com', 41);
+INSERT INTO users VALUES (50, 'Alan', 'alan@example.com', 41), (51, 'Grace', 'grace@example.com', 45);
 UPDATE users SET name = 'Renamed', age = age + 1 WHERE id = 5;
 ```
 
@@ -445,7 +450,8 @@ UPDATE users SET name = 'Renamed', age = age + 1 WHERE id = 5;
   estimated cost beats the scan; everything else a full scan. A `UNIQUE` index also refuses an `INSERT` or
   `UPDATE` that would repeat a key (see [Engine limits](/docs/reference/limits)).
 - **`INSERT`** takes an explicit column list (any order) or none at all, meaning every column in
-  table order; either way there is exactly one row per statement. Each value is a literal, or
+  table order. It adds one row or several, separated by commas: all of them go in, or, when a `UNIQUE`
+  index refuses one, none do. Each value is a literal, or
   arithmetic on literals (`-5`, `2 * 3`), which is worked out before the row is written — no column
   references and no `SELECT` as a source.
 - **`UPDATE`**'s `SET` values are [expressions](#expressions): they may read the row's own columns

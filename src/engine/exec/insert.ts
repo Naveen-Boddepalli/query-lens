@@ -6,18 +6,23 @@
  * path's second statement).
  *
  * There is no scan and nothing to find, so unlike `DELETE` this needs no
- * find-then-mutate pass: one row, one page, at most one tree insert.
+ * find-then-mutate pass: one row, one page, at most one tree insert. An
+ * `INSERT` of several rows (plan.md §30 E3) is this once per row, in the order
+ * written: each is on its page and in every tree before the next is checked,
+ * so a UNIQUE index also refuses a key the statement itself gives twice.
  */
 
 import type { Row } from '../types.ts';
 import { enforceUniqueOnInsert } from './unique.ts';
 import type { ExecContext } from './operators.ts';
-import { entryFor, height, indexNameOf, indexSpecsOf, insert, keyText, keyValuesOf, pageCountFor } from '../index/index.ts';
+import { entryFor, height, indexNameOf, indexSpecsOf, insertAmong, keyText, keyValuesOf } from '../index/index.ts';
 import type { RowPointer } from '../index/index.ts';
 import { writerName } from './versions.ts';
 
 export interface InsertOutcome {
   row: Row;
+  /** Where its index entries point. */
+  pointer: RowPointer;
 }
 
 /** Where the new row lands: the last heap page, if it has room, or a fresh one. */
@@ -28,7 +33,7 @@ function targetPage(ctx: ExecContext): { pageId: number; slot: number; isNewPage
   const hasRoom = lastPage.rows.length < ctx.options.rowsPerPage;
   return hasRoom
     ? { pageId: lastPage.pageId, slot: lastPage.rows.length, isNewPage: false }
-    : { pageId: pageCountFor(ctx.heap, ctx.trees), slot: 0, isNewPage: true };
+    : { pageId: ctx.heap.pages.length, slot: 0, isNewPage: true }; // `runQuery` left room for it before the index pages
 }
 
 /**
@@ -56,7 +61,7 @@ function insertIntoIndex(ctx: ExecContext, row: Row, pointer: RowPointer): void 
     const nodesBefore = Object.keys(tree.nodes).length;
     const heightBefore = height(tree);
     const { key, pointer: stored } = entryFor(spec.columns, row, pointer, ctx.table.clusteredKey);
-    insert(tree, key, stored);
+    insertAmong(ctx.trees, tree, key, stored);
     const nodesAfter = Object.keys(tree.nodes).length;
     const heightAfter = height(tree);
 
@@ -79,7 +84,7 @@ export function executeInsert(row: Row, ctx: ExecContext): InsertOutcome {
       { stage: 'execute', op: 'Insert', rowsProduced: 1 },
     );
     insertIntoIndex(ctx, row, placed.pointer);
-    return { row };
+    return { row, pointer: placed.pointer };
   }
 
   const { pageId, slot, isNewPage, rid, said } = targetPage(ctx);
@@ -111,7 +116,20 @@ export function executeInsert(row: Row, ctx: ExecContext): InsertOutcome {
   );
   ctx.locks.release(pageId, 'exclusive');
 
-  insertIntoIndex(ctx, row, { pageId, slot });
+  // The next row of the same statement goes after this one. (A logged heap keeps its own slots.)
+  if (!ctx.log) {
+    if (isNewPage) {
+      ctx.heap.firstRowIndex.push(ctx.heap.pages.reduce((n, page) => n + page.rows.length, 0));
+      ctx.heap.pages.push({ pageId, table: ctx.heap.table, rows: [row] });
+    } else {
+      const last = ctx.heap.pages[ctx.heap.pages.length - 1]!;
+      last.rows.push(row);
+      last.rids?.push((last.rids.at(-1) ?? -1) + 1);
+    }
+  }
 
-  return { row };
+  const pointer = { pageId, slot };
+  insertIntoIndex(ctx, row, pointer);
+
+  return { row, pointer };
 }

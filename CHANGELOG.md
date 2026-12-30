@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`INSERT` several rows** (plan.md §30 E3). `INSERT INTO t VALUES (1, 'a'), (2, 'b')` adds every row or none. Each row
+  is checked, written and indexed before the next, so a `UNIQUE` index also refuses a key the statement gives twice.
+  It works with the write-ahead log, in transactions, and in the schedule and Two sessions tools.
+
+- **Names for aggregates** (plan.md §30 E2). `SELECT city, COUNT(*) AS n … GROUP BY city ORDER BY n DESC` now runs, and a
+  grouped column can be renamed too. `ORDER BY` takes any name the SELECT list gives, computed columns included.
+
+- **`ORDER BY` several keys** (plan.md §30 E1). `ORDER BY age DESC, name` sorts by age and breaks ties by name, each key
+  in its own direction. It works on joins, groups (`ORDER BY COUNT(*) DESC, city`), `DISTINCT` and `UNION`. The plan,
+  the relational algebra and each step name every key. The parallel sort still takes one.
+
+### Fixed
+
+- **`ORDER BY` sorted by the wrong column** when the SELECT list gave a stored column's name to something else: `SELECT
+  n AS id FROM t ORDER BY id` sorted by the stored `id`, and with a `LIMIT` returned the wrong rows. The name in the
+  list now wins, as in PostgreSQL and SQLite. The SQLite oracle now generates such names; it had only used new ones.
+- **Two pages could share a number inside one write.** A new heap page took the number after the table's index pages,
+  and a page split off one index took the number of the next index's root. A new heap page now follows the heap's last,
+  as the next statement sees it, and a split page follows every index.
+
 ## [5.1.0] - 2026-12-30
 
 The next two releases of the **v5** plan (plan.md §29) in one version: 5.2, *One disk* (K1, K3), and 5.3, *Exact where

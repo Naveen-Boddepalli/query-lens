@@ -16,11 +16,12 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { OPTIMIZER_RULES } from '../src/engine/planner/index.ts';
 import { runQuery } from '../src/engine/runQuery.ts';
+import type { EngineOptions, Row } from '../src/engine/types.ts';
 import { optionsArb, sessionArb } from './generate.ts';
 import { toDatabase } from './harness.ts';
 import { applyWrite } from './harness.ts';
-import { isWrite, renderQuery, renderRef, walkPred } from './model.ts';
-import type { TableSpec } from './model.ts';
+import { isWrite, orderKeysOf, renderQuery, renderRef, walkPred } from './model.ts';
+import type { ReadQuery, TableSpec } from './model.ts';
 
 const N = 3000;
 /** Its own seed, not `ORACLE_SEED`: this test asks whether the *generators* still reach everything, which must not vary with the seed a long run happens to pick. */
@@ -94,6 +95,11 @@ describe('the generators reach what the oracle is meant to check', () => {
     newJoins: new Map<string, number>(),
     selfCompounds: 0,
     orderedCompounds: 0,
+    /** Reads whose second ORDER BY key decided something: without it, the rows come back in another order. */
+    laterKeys: new Map<string, number>(),
+    /** Reads sorted by a name the SELECT list gives: any, and ones where a stored column has that name too. */
+    namedKeys: new Map<string, number>(),
+    manyRows: 0,
     /**
      * Aggregate reads with a DISTINCT aggregate in the SELECT list or ORDER BY that returned rows (plan.md §27.5 S5), by
      * strategy and whether they group — and ones whose DISTINCT aggregates read two columns, which one sort cannot order.
@@ -106,6 +112,12 @@ describe('the generators reach what the oracle is meant to check', () => {
     scalars: new Map<string, number>(),
     /** Reads that name a table twice through an alias and returned rows (plan.md §27.5 S7): self-joins, and EXISTS. */
     aliases: new Map<string, number>(),
+  };
+  const countLaterKey = (q: ReadQuery, tables: readonly TableSpec[], options: EngineOptions, rows: readonly Row[]): void => {
+    if (!('order' in q) || !q.order?.then || q.limit !== undefined) return;
+    const { then: _then, ...first } = q.order;
+    const alone = runQuery(renderQuery({ ...q, order: first } as ReadQuery), toDatabase(tables), options);
+    if (JSON.stringify(alone.rows) !== JSON.stringify(rows)) stats.laterKeys.set(q.kind, (stats.laterKeys.get(q.kind) ?? 0) + 1);
   };
   // Compounds are rare in the mixed sessions on purpose; their coverage is sampled from their own generator.
   for (const [{ tables: initial, steps }, options] of fc.sample(fc.tuple(sessionArb('compound'), optionsArb), { seed: COVERAGE_SEED, numRuns: N / 3 })) {
@@ -123,6 +135,7 @@ describe('the generators reach what the oracle is meant to check', () => {
       }
       if (new Set(q.members.map((m) => m.table)).size < q.members.length) stats.selfCompounds += 1;
       if (q.order && result.rows.length > 1) stats.orderedCompounds += 1;
+      countLaterKey(q, tables, options, result.rows);
     }
   }
 
@@ -186,12 +199,20 @@ describe('the generators reach what the oracle is meant to check', () => {
       if (result.events.some((e) => e.label.includes('cannot help: the predicate constrains'))) stats.compositeRefused += 1;
       if (isWrite(q)) {
         stats.writes += 1;
+        if (q.kind === 'insert' && q.more && (result.write?.rows.length ?? 0) > 1) stats.manyRows += 1;
         if ((result.write?.kind === 'insert' && result.write.insertedCount > 0) ||
             (result.write?.kind === 'delete' && result.write.deletedCount > 0) ||
             (result.write?.kind === 'update' && result.write.updatedCount > 0)) stats.writesChangingRows += 1;
         tables = applyWrite(tables, q, result);
       } else {
         stats.reads += 1;
+        if (!result.error) countLaterKey(q, tables, options, result.rows);
+        const names = q.kind === 'aggregate' ? (q.aggNames ?? []) : q.kind === 'select' || q.kind === 'join' ? (q.computed ?? []).map((c) => c.alias) : [];
+        const byName = result.rows.length > 1 ? orderKeysOf(q).find((k) => names.includes(k.key)) : undefined;
+        if (byName) {
+          const stored = tables.some((t) => t.columns.some((c) => c.name === byName.key));
+          for (const key of [q.kind, ...(stored ? [`${q.kind}:stored`] : [])]) stats.namedKeys.set(key, (stats.namedKeys.get(key) ?? 0) + 1);
+        }
         if (result.rows.length > 0) stats.readsWithRows += 1;
         const exists = q.kind === 'compound' ? [] : q.where.flatMap((p) => (p.k === 'exists' ? [p] : []));
         if (exists.length > 0) {
@@ -268,6 +289,11 @@ describe('the generators reach what the oracle is meant to check', () => {
     for (const kind of ['select', 'aggregate', 'join', 'insert', 'update', 'delete']) {
       expect(stats.kinds.get(kind) ?? 0, kind).toBeGreaterThan(N / 40);
     }
+  });
+
+  it('gives several rows to one INSERT', () => {
+    // Measured with the fixed seed above: 705. `unique.test.ts` has the ones a UNIQUE index refuses.
+    expect(stats.manyRows).toBeGreaterThan(350);
   });
 
   it('fires every optimizer rule', () => {
@@ -351,6 +377,19 @@ describe('the generators reach what the oracle is meant to check', () => {
     }
   });
 
+  it('has a second ORDER BY key that decides, in every kind of read that sorts', () => {
+    // Measured 4 (select), 6 (aggregate), 11 (join) and 6 (compound) with the fixed seed above, unlimited reads only.
+    for (const kind of ['select', 'aggregate', 'join', 'compound']) {
+      expect(stats.laterKeys.get(kind) ?? 0, `reads of kind ${kind}`).toBeGreaterThan(2);
+    }
+  });
+
+  it('sorts by names the SELECT list gives, stored columns’ names among them (plan.md §30 E2)', () => {
+    // Measured with the fixed seed above: 9 selects (4 where a stored column has the name too), 5 joins (3), 19 aggregates (9).
+    const floors = { select: 4, 'select:stored': 1, join: 2, aggregate: 9, 'aggregate:stored': 4 };
+    for (const [key, floor] of Object.entries(floors)) expect(stats.namedKeys.get(key) ?? 0, `sorted by a given name, ${key}`).toBeGreaterThan(floor);
+  });
+
   it('sorts joined rows under every join algorithm, LEFT joins included (plan.md §26 F1b)', () => {
     // Measured 11–20 per algorithm with the fixed seed above (each is requested by a fifth of sessions, and joins are
     // one read in four since grouped joins arrived, F1c).
@@ -407,8 +446,9 @@ describe('the generators reach what the oracle is meant to check', () => {
   });
 
   it('runs scalar subqueries to rows — aggregates and sorted columns, empty ones, and in HAVING (plan.md §27.5 S6)', () => {
-    // Measured with the fixed seed above: 53 aggregates, 23 sorted columns, 11 empty, 14 in HAVING.
-    const floors = { agg: 25, top: 10, empty: 5, having: 6 };
+    // Measured with the fixed seed above: 53 aggregates, 23 sorted columns, 14 in HAVING; 5 empty since the generators
+    // draw names for the SELECT list too (§30 E2), which moved the sample.
+    const floors = { agg: 25, top: 10, empty: 2, having: 6 };
     for (const [key, floor] of Object.entries(floors)) expect(stats.scalars.get(key) ?? 0, `scalar subqueries, ${key}`).toBeGreaterThan(floor);
   });
 

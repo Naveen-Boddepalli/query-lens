@@ -96,12 +96,10 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
     }
     if (token.type === 'eof') return 'A SELECT here always reads a table: `SELECT … FROM t`.';
     if (token.type === 'identifier') {
-      return before.type === 'rparen'
-        ? 'Remove the name: an aggregate is named by its own text, like `COUNT(*)`.'
-        : `To name a column, write \`AS ${token.value}\`.`;
+      return `To name a column, write \`AS ${token.value}\`.`;
     }
   }
-  if (expected === 'VALUES' && isWord(token, 'SELECT')) return 'INSERT takes one row of literal values, not a query.';
+  if (expected === 'VALUES' && isWord(token, 'SELECT')) return 'INSERT takes rows of literal values, not a query.';
   if (expected === 'ON') {
     return tokens.some((t) => isWord(t, 'NATURAL'))
       ? 'NATURAL JOIN is not supported. Write the match out: `JOIN t ON a.x = t.y`.'
@@ -131,10 +129,7 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
 
   if (message.startsWith('Unexpected ')) {
     if (token.type === 'comma') {
-      const clause = tokens.slice(0, at).reverse().find((t) => ['VALUES', 'BY', 'LIMIT'].some((w) => isWord(t, w)));
-      if (clause?.upper === 'VALUES') return 'INSERT adds one row. Write one INSERT for each.';
-      if (clause?.upper === 'BY') return 'ORDER BY sorts by one column.';
-      if (clause?.upper === 'LIMIT') return 'Write `LIMIT n OFFSET m`: the number to return, then the number to skip.';
+      if (tokens.slice(0, at).some((t) => isWord(t, 'LIMIT'))) return 'Write `LIMIT n OFFSET m`: the number to return, then the number to skip.';
     }
     if (isWord(token, 'AND') && tokens.slice(0, at).reverse().find((t) => isWord(t, 'ON') || isWord(t, 'WHERE'))?.upper === 'ON') {
       return tokens.slice(0, at).some((t) => ['LEFT', 'RIGHT', 'FULL'].some((w) => isWord(t, w)))

@@ -20,7 +20,7 @@ import { applyLogOp, loggedRun, openEngineLog } from '../src/engine/recovery/eng
 import type { Database, EngineOptions } from '../src/engine/types.ts';
 import { multisetDiff } from './compare.ts';
 import { ORACLE_TIMEOUT, oracleParams } from './config.ts';
-import { aliasAwarePool, deleteArb, insertArb, optionsArb, poolOf, selectArb, subSources, tablesArb, updateArb } from './generate.ts';
+import { aliasAwarePool, deleteArb, insertArb, numberInsert, optionsArb, poolOf, selectArb, subSources, tablesArb, updateArb } from './generate.ts';
 import { Disagreement, checkRead, qlTuples, toDatabase } from './harness.ts';
 import { isWrite, renderQuery } from './model.ts';
 import type { Query, ReadQuery, TableSpec } from './model.ts';
@@ -69,8 +69,7 @@ const scriptArb = tablesArb.chain(([t, u, w]) => {
 function numbered(steps: Step[]): Step[] {
   return steps.map((s, i) => {
     if (s.kind !== 'statement' || s.q.kind !== 'insert') return s;
-    const names = s.q.columns ?? ['id', 'k', 'n', 's', 'r'];
-    return { ...s, q: { ...s.q, values: s.q.values.map((v, j) => (names[j] === 'id' ? 100 + i : names[j] === 'k' ? 200 + i : v)) } };
+    return { ...s, q: numberInsert(s.q, i) };
   });
 }
 

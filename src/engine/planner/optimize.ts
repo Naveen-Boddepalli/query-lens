@@ -18,7 +18,7 @@ import { describeKeys as describeKeysText } from '../index/lookup.ts';
 import { columnsOfIndex, indexNameOf, indexSpecsOf, isClusteringIndex, joinIndexFor } from '../index/spec.ts';
 import { mapChildren, walkExpr } from '../parser/index.ts';
 import { arithmetic, negate } from '../value.ts';
-import type { CompareOp, Expr } from '../parser/index.ts';
+import type { CompareOp, Expr, SortKey } from '../parser/index.ts';
 import { childOf, conjoin, conjuncts, equalityOn, exprToSql, formatRangeBounds, joinsIn, lookupText, rangeOn } from './plan.ts';
 import { isLeftDeep, searchJoinShapes, treeText } from './joinShapes.ts';
 import type { JoinTree } from './joinShapes.ts';
@@ -90,14 +90,14 @@ function rewrapLimit(top: TopSpec | null, plan: Plan): Plan {
  * is present. Neither rewrite touches row order, so both work underneath it
  * exactly as they do without it.
  */
-type SortSpec = { column: string; direction: 'asc' | 'desc' };
+type SortSpec = SortKey & { thenBy?: SortKey[] };
 function unwrapSort(plan: Plan): { sort: SortSpec | null; rest: Plan } {
-  return plan.op === 'Sort'
-    ? { sort: { column: plan.column, direction: plan.direction }, rest: plan.child }
-    : { sort: null, rest: plan };
+  if (plan.op !== 'Sort') return { sort: null, rest: plan };
+  const { op: _op, child, ...sort } = plan;
+  return { sort, rest: child };
 }
 function rewrapSort(sort: SortSpec | null, plan: Plan): Plan {
-  return sort === null ? plan : { op: 'Sort', column: sort.column, direction: sort.direction, child: plan };
+  return sort === null ? plan : { op: 'Sort', ...sort, child: plan };
 }
 
 /**

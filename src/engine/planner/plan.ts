@@ -7,8 +7,8 @@
 import type { JoinAlgorithm, PlanNode, RaInfo, SqlValue, Table } from '../types.ts';
 import { columnsOfIndex } from '../index/spec.ts';
 import { exprToSql } from '../parser/print.ts';
-import { tableRefSql, walkExpr } from '../parser/index.ts';
-import type { AggregateFn, CompareOp, Expr, SetOperator } from '../parser/index.ts';
+import { sortKeysOf, tableRefSql, walkExpr } from '../parser/index.ts';
+import type { AggregateFn, CompareOp, Expr, SetOperator, SortKey } from '../parser/index.ts';
 import type { PlanCost } from './cost.ts';
 
 /**
@@ -216,8 +216,8 @@ export type Plan =
    * difference `/compare`'s third mode shows is entirely in the I/O.
    */
   | { op: 'SortAggregate'; groupBy: string[]; aggregates: AggregateSpec[]; child: Plan }
-  /** `ORDER BY column [ASC|DESC]`, between Filter and Project: `Project → Sort → Filter → …`. */
-  | { op: 'Sort'; column: string; direction: 'asc' | 'desc'; child: Plan }
+  /** `ORDER BY column [ASC|DESC] [, …]`, between Filter and Project: `Project → Sort → Filter → …`. */
+  | { op: 'Sort'; column: string; direction: 'asc' | 'desc'; thenBy?: SortKey[]; child: Plan }
   | { op: 'Project'; columns: ProjectList; child: Plan }
   /**
    * `SELECT DISTINCT` (plan.md §25.4 B2), above the `Project`, below any `Limit`.
@@ -225,12 +225,12 @@ export type Plan =
    * drops a repeat — so a `LIMIT` above it can stop early. `SortDistinct` cannot: it
    * sorts every row (spilling through the buffer pool, exactly as `ORDER BY` does)
    * so equal rows are neighbours, then keeps one of each run. `sortKey` is the
-   * `ORDER BY` column it must sort *by first*, so the result comes out in that order.
+   * `ORDER BY` it must sort *by first*, so the result comes out in that order.
    * Which one runs follows `EngineOptions.aggregateStrategy` — the same seam
    * `GROUP BY` uses, which is what lets `/compare` set them side by side.
    */
   | { op: 'HashDistinct'; child: Plan }
-  | { op: 'SortDistinct'; sortKey?: { column: string; direction: 'asc' | 'desc' }; child: Plan }
+  | { op: 'SortDistinct'; sortKey?: SortKey & { thenBy?: SortKey[] }; child: Plan }
   /**
    * Two inputs combined by a set operator (plan.md §27.5 S3) — each a whole SELECT's plan (a member of a compound
    * query), or for a chain, `left` is the combination so far. `UNION ALL` (`all`) passes every row of `left` and then
@@ -548,6 +548,10 @@ export function lookupText(name: string, keys: readonly SqlValue[]): string {
 }
 
 /** Re-exported: the printer lives beside the AST (`parser/print.ts`) so `selectItemKey` can use it. */
+/** A sort's keys as `EXPLAIN` prints them: `age DESC, name ASC`. */
+const orderDetail = (first: SortKey & { thenBy?: readonly SortKey[] }): string =>
+  sortKeysOf<SortKey>(first).map((k) => `${k.column} ${k.direction === 'asc' ? 'ASC' : 'DESC'}`).join(', ');
+
 export { exprToSql } from '../parser/print.ts';
 
 /* -------------------------------------------------------------------------- */
@@ -652,7 +656,7 @@ function raOf(plan: Exclude<Plan, { op: 'Materialize' }>): RaInfo {
       return { symbol: 'γ', sub: plan.groupBy.length > 0 ? `${plan.groupBy.join(', ')}; ${keys}` : keys };
     }
     case 'Sort':
-      return { symbol: 'τ', sub: `${plan.column} ${plan.direction === 'asc' ? '↑' : '↓'}` };
+      return { symbol: 'τ', sub: sortKeysOf<SortKey>(plan).map((k) => `${k.column} ${k.direction === 'asc' ? '↑' : '↓'}`).join(', ') };
     case 'Project':
       return {
         symbol: 'π',
@@ -884,7 +888,7 @@ function convertBody(
         id,
         op: 'Sort',
         label: 'Sort',
-        detail: `${plan.column} ${plan.direction === 'asc' ? 'ASC' : 'DESC'}`,
+        detail: orderDetail(plan),
         ...(highlight ? { highlight } : {}),
         ...cost,
         children: kid(plan.child),
@@ -910,7 +914,7 @@ function convertBody(
         id,
         op: plan.op,
         label: plan.op,
-        detail: plan.op === 'SortDistinct' && plan.sortKey ? `DISTINCT, sorted by ${plan.sortKey.column} ${plan.sortKey.direction.toUpperCase()}` : 'DISTINCT',
+        detail: plan.op === 'SortDistinct' && plan.sortKey ? `DISTINCT, sorted by ${orderDetail(plan.sortKey)}` : 'DISTINCT',
         ...(highlight ? { highlight } : {}),
         ...cost,
         children: kid(plan.child),
