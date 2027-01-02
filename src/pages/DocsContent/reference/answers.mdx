@@ -109,6 +109,10 @@ deliberate; **gap** means a known limit the roadmap intends to close.
 | `column-selected-twice` | design | `SELECT n, n` is refused — a result row is keyed by column name, so alias one (`n AS n2`) | Both columns come back, named alike |
 | `scalar-subquery-many-rows` | design | A subquery used as a value that returns two rows is an error, as in PostgreSQL | The first row it happens to return, silently |
 | `derived-table-name` | design | A subquery in `FROM` with no name is an error, as in PostgreSQL | Runs, the subquery unnamed |
+| `upper-beyond-ascii` | design | `UPPER('été')` is `ÉTÉ`, as in PostgreSQL | Only A to Z change: `éTé` |
+| `round-decimal-half` | design | `ROUND(1.005, 2)` rounds the number as written: `1.01` | Rounds the nearest binary fraction, just below it: `1.0` |
+| `text-of-whole-reals` | gap | A `REAL` holding `3.0` joins to text as `3` | `3.0` |
+| `replace-nothing-with-null` | design | `REPLACE(s, '', NULL)` is `NULL`, like every function of a `NULL` | The text as it was |
 
 ## Run it yourself
 

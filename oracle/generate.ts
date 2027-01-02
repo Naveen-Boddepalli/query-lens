@@ -221,12 +221,56 @@ export function arithArb(refs: readonly Ref[], { divide }: { divide: boolean }, 
     { weight: 3, arbitrary: leaf },
     { weight: 4, arbitrary: fc.tuple(fc.constantFrom(...ops), sub, sub).map(([op, a, b]): Arith => ({ k: 'bin', op, a, b })) },
     { weight: 1, arbitrary: sub.map((a): Arith => ({ k: 'neg', a })) },
+    { weight: 1, arbitrary: caseArb(sub, sub) },
+    {
+      weight: 1,
+      arbitrary: fc.oneof(
+        sub.map((a): Arith => ({ k: 'call', fn: 'ABS', args: [a] })),
+        // ROUND makes a REAL in SQLite, which `/` then tells from a whole number (`division-of-whole-reals`).
+        ...(divide ? [] : [sub.map((a): Arith => ({ k: 'call', fn: 'ROUND', args: [a] }))]),
+        fc.tuple(fc.constantFrom('COALESCE', 'NULLIF'), sub, sub).map(([fn, a, b]): Arith => ({ k: 'call', fn, args: [a, b] })),
+        ...(refs.some((r) => r.type === 'text') ? [textArb(refs, 1).map((a): Arith => ({ k: 'call', fn: 'LENGTH', args: [a] }))] : []),
+      ),
+    },
+  );
+}
+
+/** A `CASE` (plan.md §30 E5), searched or simple, comparing two of `tested` and giving one of `given`. */
+const caseArb = (tested: fc.Arbitrary<Arith>, given: fc.Arbitrary<Arith>): fc.Arbitrary<Arith> =>
+  fc
+    .tuple(tested, fc.option(opArb, { nil: undefined, freq: 3 }), tested, given, fc.option(given, { nil: undefined, freq: 3 }))
+    .map(([a, op, b, then, otherwise]): Arith => ({ k: 'case', a, ...(op ? { op } : {}), b, then, ...(otherwise ? { otherwise } : {}) }));
+
+/** A text value over `refs` (plan.md §30 E5): the functions of text, `||` and CASE, over text columns and literals. */
+export function textArb(refs: readonly Ref[], depth = 2): fc.Arbitrary<Arith> {
+  const usable = refs.filter((r) => r.type === 'text');
+  const ints = refs.filter((r) => r.type === 'int');
+  const col = (from: readonly Ref[]) => fc.constantFrom(...from).map((ref): Arith => ({ k: 'col', ref }));
+  const leaf: fc.Arbitrary<Arith> = fc.oneof(
+    ...(usable.length > 0 ? [{ weight: 4, arbitrary: col(usable) }] : []),
+    { weight: 1, arbitrary: fc.constantFrom<SqlValue>(...TEXT_POOL, null).map((v): Arith => ({ k: 'lit', v })) },
+  );
+  if (depth <= 0) return leaf;
+  const sub = textArb(refs, depth - 1);
+  const place = fc.integer({ min: -3, max: 4 }).map((v): Arith => ({ k: 'lit', v }));
+  const call = (fn: string, ...args: fc.Arbitrary<Arith>[]) => fc.tuple(...args).map((given): Arith => ({ k: 'call', fn, args: given }));
+  return fc.oneof(
+    { weight: 2, arbitrary: leaf },
+    { weight: 2, arbitrary: call('||', sub, ints.length > 0 ? fc.oneof(sub, col(ints)) : sub) },
+    { weight: 1, arbitrary: call('UPPER', sub) },
+    { weight: 1, arbitrary: call('LOWER', sub) },
+    { weight: 1, arbitrary: call('TRIM', sub) },
+    { weight: 1, arbitrary: fc.oneof(call('SUBSTR', sub, place), call('SUBSTR', sub, place, place)) },
+    // Something to look for is always there: `REPLACE(x, '', NULL)` is a ledger entry.
+    { weight: 1, arbitrary: call('REPLACE', sub, fc.constantFrom('a', 'b', 'ab').map((v): Arith => ({ k: 'lit', v })), sub) },
+    { weight: 1, arbitrary: fc.oneof(call('COALESCE', sub, sub), call('NULLIF', sub, sub)) },
+    { weight: 2, arbitrary: caseArb(sub, sub) },
   );
 }
 
 const computedArb = (refs: readonly Ref[]): fc.Arbitrary<{ e: Arith; alias: string }[]> =>
   fc
-    .array(fc.boolean().chain((divide) => arithArb(refs, { divide })), { minLength: 0, maxLength: 2 })
+    .array(fc.oneof({ weight: 2, arbitrary: fc.boolean().chain((divide) => arithArb(refs, { divide })) }, { weight: 1, arbitrary: textArb(refs) }), { minLength: 0, maxLength: 2 })
     .map((es) => es.map((e, i) => ({ e, alias: `x${i}` })));
 
 /** A table an `IN (subquery)` may read: its columns unqualified, and literals drawn from its own rows. */
@@ -416,6 +460,7 @@ function leafArb(refs: readonly Ref[], pool: Pool, subs: readonly SubSource[] = 
   const acmp = fc
     .tuple(fc.boolean().chain((divide) => arithArb(refs, { divide }, 2)), opArb, literalArb('int'))
     .map(([e, op, lit]): Pred => ({ k: 'acmp', e, op, lit }));
+  const tcmp = fc.tuple(textArb(refs), opArb, literalArb('text')).map(([e, op, lit]): Pred => ({ k: 'acmp', e, op, lit }));
   const numericRefs = refs.filter((r) => numeric(r.type));
   const ccmp =
     numericRefs.length === 0
@@ -453,6 +498,7 @@ function leafArb(refs: readonly Ref[], pool: Pool, subs: readonly SubSource[] = 
     { weight: 1, arbitrary: litcmp },
     { weight: 2, arbitrary: isnull },
     { weight: 2, arbitrary: acmp },
+    { weight: 1, arbitrary: tcmp },
     ...ccmp,
     { weight: 2, arbitrary: inList },
     ...like,
@@ -674,7 +720,7 @@ export function selectArb(t: TableSpec, pool: Pool, subs: readonly SubSource[] =
       // An EXISTS (plan.md §27.5 S1) is a whole element of the list, beside whatever else WHERE holds.
       where: fc.tuple(whereArb(refs, pool, 3, subs), existsArb(refsOf(t, true), exists)).map(([w, e]) => [...w, ...e]),
       order: orderOver(refs),
-      computed: fc.oneof({ weight: 3, arbitrary: fc.constant<{ e: Arith; alias: string }[]>([]) }, { weight: 1, arbitrary: computedArb(refs) }),
+      computed: fc.oneof({ weight: 1, arbitrary: fc.constant<{ e: Arith; alias: string }[]>([]) }, { weight: 2, arbitrary: computedArb(refs) }),
       distinct: fc.integer({ min: 0, max: 3 }).map((x) => x === 0),
       // A projection with a unique column (`id`, `k`) can never repeat a row, so DISTINCT on it proves nothing:
       // most DISTINCT queries project only the columns that do repeat.
@@ -1244,7 +1290,7 @@ export function updateArb(t: TableSpec, pool: Pool, subs: readonly SubSource[] =
             fc.oneof(
               { weight: 2, arbitrary: literalArb(c.type).map((value) => ({ value, expr: undefined as Arith | undefined })) },
               ...(c.type === 'text'
-                ? []
+                ? [{ weight: 1, arbitrary: textArb(refs, 1).map((expr) => ({ value: null as SqlValue, expr: expr })) }]
                 : [{ weight: 3, arbitrary: arithArb(refs, { divide: c.type === 'int' }, 1).map((expr) => ({ value: null as SqlValue, expr: expr })) }]),
             ),
           ),

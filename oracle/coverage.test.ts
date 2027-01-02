@@ -20,10 +20,12 @@ import type { EngineOptions, Row } from '../src/engine/types.ts';
 import { optionsArb, sessionArb } from './generate.ts';
 import { toDatabase } from './harness.ts';
 import { applyWrite } from './harness.ts';
-import { isWrite, orderKeysOf, renderQuery, renderRef, walkPred } from './model.ts';
-import type { ReadQuery, TableSpec } from './model.ts';
+import { SCALAR_FUNCTIONS } from '../src/engine/functions.ts';
+import { isWrite, orderKeysOf, renderQuery, renderRef, walkArith, walkPred } from './model.ts';
+import type { Arith, ReadQuery, TableSpec } from './model.ts';
 
-const N = 3000;
+// 3,000 until the generators drew CASE and functions as well (plan.md §30 E5), which left less room for the rarest shapes.
+const N = 4000;
 /** Its own seed, not `ORACLE_SEED`: this test asks whether the *generators* still reach everything, which must not vary with the seed a long run happens to pick. */
 const COVERAGE_SEED = 20260925;
 
@@ -43,6 +45,8 @@ describe('the generators reach what the oracle is meant to check', () => {
     nullsSeen: 0,
     distincts: new Map<string, number>(),
     preds: new Map<string, number>(),
+    /** Statements that ran a function, `||` or a CASE (plan.md §30 E5), by which. */
+    values: new Map<string, number>(),
     /** An equality answered from an index that returned two or more rows — only a non-unique index can. */
     repeatedIndexReads: 0,
     repeatedIndexWrites: 0,
@@ -162,6 +166,12 @@ describe('the generators reach what the oracle is meant to check', () => {
       }
       const result = runQuery(renderQuery(q), toDatabase(tables), options);
       if (result.error) continue;
+      const used = new Set<string>();
+      const note = (a: Arith): void => walkArith(a, (x) => { if (x.k === 'call') used.add(x.fn); else if (x.k === 'case') used.add(x.op ? 'case' : 'simple case'); });
+      if ('where' in q) for (const w of q.where) walkPred(w, (p) => { if (p.k === 'acmp' || p.k === 'ccmp') note(p.e); });
+      if ('computed' in q) for (const item of q.computed ?? []) note(item.e);
+      if (q.kind === 'update') for (const a of q.set) if (a.expr) note(a.expr);
+      for (const name of used) stats.values.set(name, (stats.values.get(name) ?? 0) + 1);
       for (const e of result.events) {
         if (e.stage === 'optimize') stats.rules.set(e.rule, (stats.rules.get(e.rule) ?? 0) + 1);
       }
@@ -313,6 +323,12 @@ describe('the generators reach what the oracle is meant to check', () => {
     }
   });
 
+  it('generates CASE, ||, and every function (plan.md §30 E5)', () => {
+    for (const name of ['case', 'simple case', '||', ...Object.keys(SCALAR_FUNCTIONS).filter((fn) => fn !== 'SUBSTRING')]) {
+      expect(stats.values.get(name) ?? 0, name).toBeGreaterThan(20);
+    }
+  });
+
   it('generates DISTINCT for every kind of read, under both strategies', () => {
     for (const key of ['select:hash', 'select:sort', 'aggregate:hash', 'aggregate:sort', 'join:hash', 'join:sort']) {
       expect(stats.distincts.get(key) ?? 0, `DISTINCT ${key}`).toBeGreaterThan(5);
@@ -388,8 +404,8 @@ describe('the generators reach what the oracle is meant to check', () => {
   });
 
   it('sorts by names the SELECT list gives, stored columns’ names among them (plan.md §30 E2)', () => {
-    // Measured with the fixed seed above: 9 selects (4 where a stored column has the name too), 5 joins (3), 19 aggregates (9).
-    const floors = { select: 4, 'select:stored': 1, join: 2, aggregate: 9, 'aggregate:stored': 4 };
+    // Measured with the fixed seed above: 20 selects (8 where a stored column has the name too), 5 joins (3), 19 aggregates (9).
+    const floors = { select: 8, 'select:stored': 3, join: 2, aggregate: 9, 'aggregate:stored': 4 };
     for (const [key, floor] of Object.entries(floors)) expect(stats.namedKeys.get(key) ?? 0, `sorted by a given name, ${key}`).toBeGreaterThan(floor);
   });
 

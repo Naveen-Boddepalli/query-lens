@@ -18,6 +18,7 @@ SELECT * FROM users WHERE id BETWEEN 10 AND 20;
 SELECT * FROM users WHERE (age < 30 OR age > 60) AND name LIKE 'a%' AND email IS NOT NULL;
 SELECT * FROM users WHERE id IN (1, 5, 9) OR NOT age >= 18;
 SELECT id, age * 12 AS months, age + 1 FROM users WHERE age % 2 = 0;
+SELECT UPPER(name) AS name, CASE WHEN age < 30 THEN 'young' ELSE 'older' END AS band FROM users;
 SELECT authors.name, posts.title FROM authors JOIN posts ON authors.id = posts.authorId;
 SELECT authors.name, posts.title FROM authors LEFT JOIN posts ON authors.id = posts.authorId;
 SELECT authors.name, posts.title, comments.body FROM authors
@@ -302,7 +303,7 @@ UPDATE items SET qty = qty + 1, price = -price WHERE id = 5;
 - **A function of a column cannot use its index.** `WHERE id = 5` is an index lookup; `WHERE id + 1 = 6`
   reads the whole table, because the index is ordered by `id`, not by `id + 1`. Arithmetic on
   *constants* is different: the optimizer works `id = 2 + 3` out once (`constant-folding`), and the
-  index can then answer `id = 5`.
+  index can then answer `id = 5`. `WHERE UPPER(name) = 'ADA'` reads the whole table for the same reason.
 - **A subquery as a value** (plan.md §27.5 S6): `(SELECT …)` with exactly one column stands for that column's one
   value, anywhere an operand goes — `WHERE price > (SELECT AVG(price) FROM products)`, a computed column
   (`price - (SELECT AVG(price) FROM products) AS above`), `HAVING COUNT(*) > (SELECT COUNT(*) FROM orders) / 10`,
@@ -326,8 +327,42 @@ UPDATE items SET qty = qty + 1, price = -price WHERE id = 5;
   match — and two rows for one outer row are still an error, either way. Under an alias, the subquery's own table
   name is the outer query's: in `(SELECT COUNT(*) FROM orders AS o2 WHERE o2.customerId = orders.customerId)`,
   `orders` is the outer row.
-- **Not yet:** arithmetic on an aggregate (`COUNT(*) + 1`), a computed column beside `GROUP BY`, and
+- **Not yet:** arithmetic on an aggregate (`COUNT(*) + 1`) or a function of one in the `SELECT` list
+  (`ROUND(AVG(age), 2)`; `HAVING` takes both), an aggregate of an expression (`SUM(CASE …)`) — for these, work out the
+  inside in a [subquery in `FROM`](#subqueries-in-from-and-with) first — a computed column beside `GROUP BY`, and
   arithmetic in `ORDER BY` or `GROUP BY`.
+
+### CASE
+
+```sql
+SELECT name, CASE WHEN age < 30 THEN 'young' WHEN age < 60 THEN 'middle' ELSE 'older' END AS band FROM users;
+SELECT id, CASE status WHEN 'ok' THEN 1 WHEN 'failed' THEN 0 END AS passed FROM logins;
+```
+
+`CASE` gives the `THEN` of the first `WHEN` that holds, then `ELSE`, or `NULL` with no `ELSE`. It goes anywhere an operand
+does, except in `INSERT … VALUES`. With a value after `CASE`, each `WHEN` is compared with it by `=`, so `WHEN NULL`
+never holds: write `CASE WHEN x IS NULL THEN …`. `CASE`, `WHEN`, `THEN`, `ELSE` and `END` are not reserved, and a column
+may still be called `end`.
+
+### Functions
+
+Each works on one row's values, unlike an aggregate. A `NULL` argument gives `NULL`, except in `COALESCE` and `NULLIF`.
+
+| Function | Gives |
+|---|---|
+| `a \|\| b` | The two joined as text. Beside arithmetic it needs parentheses, `'n' \|\| (a + b)`: databases disagree on which goes first |
+| `UPPER(s)`, `LOWER(s)` | The text in capitals, or in small letters |
+| `LENGTH(s)` | How many characters it has |
+| `TRIM(s)` | The text without spaces at either end |
+| `SUBSTR(s, start, n)` | `n` characters from position `start`, counting from 1, or from the end when negative. Without `n`, all the rest. Also spelt `SUBSTRING` |
+| `REPLACE(s, from, to)` | The text with every `from` changed to `to` |
+| `COALESCE(a, b, …)` | The first that is not `NULL` |
+| `NULLIF(a, b)` | `NULL` when the two are equal, otherwise `a` |
+| `ABS(x)` | The number without its sign |
+| `ROUND(x, n)` | The number to `n` decimals, or to a whole number without `n`. A half rounds away from zero |
+
+`ABS` and `ROUND` of text that is not a number are `NULL`, as arithmetic on it is. Where a function differs from SQLite's,
+it is in [the answers ledger](/docs/reference/answers).
 
 ## UNION, INTERSECT, EXCEPT
 
@@ -461,7 +496,7 @@ UPDATE users SET name = 'Renamed', age = age + 1 WHERE id = 5;
 - **`INSERT`** takes an explicit column list (any order) or none at all, meaning every column in
   table order. It adds one row or several, separated by commas: all of them go in, or, when a `UNIQUE`
   index refuses one, none do. Each value is a literal, or
-  arithmetic on literals (`-5`, `2 * 3`), which is worked out before the row is written — no column
+  arithmetic and functions of literals (`-5`, `2 * 3`, `UPPER('a')`), which is worked out before the row is written — no column
   references and no `SELECT` as a source.
 - **`UPDATE`**'s `SET` values are [expressions](#expressions): they may read the row's own columns
   (`SET age = age + 1`).

@@ -51,20 +51,37 @@ export type Op = '=' | '<>' | '<' | '>' | '<=' | '>=';
 export type ArithOp = '+' | '-' | '*' | '/' | '%';
 export type Arith =
   | { k: 'col'; ref: Ref }
-  | { k: 'lit'; v: number }
+  | { k: 'lit'; v: SqlValue }
   | { k: 'bin'; op: ArithOp; a: Arith; b: Arith }
-  | { k: 'neg'; a: Arith };
+  | { k: 'neg'; a: Arith }
+  /** A function call, or `a || b` as `fn: '||'` (plan.md §30 E5). */
+  | { k: 'call'; fn: string; args: Arith[] }
+  /** `CASE WHEN a op b THEN … [ELSE …] END`, or with no `op` the simple form, `CASE a WHEN b THEN …`. */
+  | { k: 'case'; a: Arith; op?: Op; b: Arith; then: Arith; otherwise?: Arith };
+
+/** Depth-first over a value. */
+export function walkArith(a: Arith, visit: (a: Arith) => void): void {
+  visit(a);
+  const children = a.k === 'bin' ? [a.a, a.b] : a.k === 'neg' ? [a.a] : a.k === 'call' ? a.args : a.k === 'case' ? [a.a, a.b, a.then, ...(a.otherwise ? [a.otherwise] : [])] : [];
+  for (const child of children) walkArith(child, visit);
+}
 
 export function renderArith(a: Arith): string {
   switch (a.k) {
     case 'col':
       return renderRef(a.ref);
     case 'lit':
-      return String(a.v);
+      return renderLiteral(a.v);
     case 'bin':
       return `(${renderArith(a.a)} ${a.op} ${renderArith(a.b)})`;
     case 'neg':
       return `-(${renderArith(a.a)})`;
+    case 'call':
+      return a.fn === '||' ? `(${a.args.map(renderArith).join(' || ')})` : `${a.fn}(${a.args.map(renderArith).join(', ')})`;
+    case 'case': {
+      const [x, y] = [renderArith(a.a), renderArith(a.b)];
+      return `CASE ${a.op ? `WHEN ${x} ${a.op} ${y}` : `${x} WHEN ${y}`} THEN ${renderArith(a.then)}${a.otherwise ? ` ELSE ${renderArith(a.otherwise)}` : ''} END`;
+    }
   }
 }
 

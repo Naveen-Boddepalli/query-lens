@@ -221,6 +221,28 @@ function exprNode(expr: Expr, id: string): ASTNode {
         span: expr.span,
         children: [exprNode(expr.left, `${id}.l`), exprNode(expr.right, `${id}.r`)],
       };
+    case 'concat':
+      return { id, kind: 'Arith', label: '||', detail: 'join text', span: expr.span, children: [exprNode(expr.left, `${id}.l`), exprNode(expr.right, `${id}.r`)] };
+    case 'call':
+      return { id, kind: 'Function', label: expr.fn, span: expr.span, children: expr.args.map((a, i) => exprNode(a, `${id}.a${String(i)}`)) };
+    case 'case':
+      return {
+        id,
+        kind: 'Case',
+        label: 'CASE',
+        span: expr.span,
+        children: [
+          ...(expr.operand ? [exprNode(expr.operand, `${id}.o`)] : []),
+          ...expr.branches.map((b, i): ASTNode => ({
+            id: `${id}.w${String(i)}`,
+            kind: 'When',
+            label: 'WHEN',
+            span: { from: b.when.span.from, to: b.then.span.to },
+            children: [exprNode(b.when, `${id}.w${String(i)}.c`), exprNode(b.then, `${id}.w${String(i)}.t`)],
+          })),
+          ...(expr.otherwise ? [{ id: `${id}.e`, kind: 'Else', label: 'ELSE', span: expr.otherwise.span, children: [exprNode(expr.otherwise, `${id}.e.v`)] }] : []),
+        ],
+      };
     case 'neg':
       return { id, kind: 'Arith', label: '−', detail: 'negate', span: expr.span, children: [exprNode(expr.operand, `${id}.o`)] };
     case 'exists':
