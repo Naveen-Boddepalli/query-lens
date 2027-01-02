@@ -12,6 +12,8 @@
  * diagram.
  */
 
+import { SCALAR_FUNCTIONS } from '../engine/functions.ts';
+
 export type GrammarPart =
   | { kind: 'literal'; text: string }
   | { kind: 'rule'; name: string }
@@ -291,8 +293,10 @@ export const GRAMMAR: GrammarRule[] = [
   },
   {
     name: 'multiplicative',
-    parts: [rule('unary'), repeat(choice([lit('*')], [lit('/')], [lit('%')]), rule('unary'))],
+    parts: [rule('concat'), repeat(choice([lit('*')], [lit('/')], [lit('%')]), rule('concat'))],
   },
+  // Text joined end to end (plan.md §30 E5). Beside arithmetic it needs parentheses, since databases disagree on which goes first.
+  { name: 'concat', parts: [rule('unary'), repeat(lit('||'), rule('unary'))] },
   { name: 'unary', parts: [choice([lit('-'), rule('unary')], [rule('primary')])] },
   {
     name: 'primary',
@@ -305,6 +309,8 @@ export const GRAMMAR: GrammarRule[] = [
         [lit('TRUE')],
         [lit('FALSE')],
         [lit('('), rule('expr'), lit(')')],
+        [rule('functionCall')],
+        [rule('caseExpr')],
         // Only inside HAVING — an aggregate has no group to read in a WHERE.
         [rule('aggregateCall')],
         // Only in a SELECT's WHERE, as a condition joined by AND (plan.md §27.5 S1).
@@ -314,6 +320,30 @@ export const GRAMMAR: GrammarRule[] = [
       ),
     ],
   },
+  // One value from the values given (plan.md §30 E5); how many depends on the function.
+  {
+    name: 'functionCall',
+    parts: [
+      choice(...Object.keys(SCALAR_FUNCTIONS).map((fn) => [lit(fn)])),
+      lit('('),
+      rule('expr'),
+      repeat(lit(','), rule('expr')),
+      lit(')'),
+    ],
+  },
+  // With an operand, the first WHEN equal to it; without one, the first WHEN that is TRUE (plan.md §30 E5).
+  {
+    name: 'caseExpr',
+    parts: [
+      lit('CASE'),
+      opt(rule('operand')),
+      rule('caseBranch'),
+      repeat(opt(), rule('caseBranch')),
+      opt(lit('ELSE'), rule('expr')),
+      lit('END'),
+    ],
+  },
+  { name: 'caseBranch', parts: [lit('WHEN'), rule('expr'), lit('THEN'), rule('expr')] },
   // One SELECT standing for one value (plan.md §27.5 S6): a single column, at most one row — the engine checks both —
   // and nothing from the outer query, which it runs before.
   {

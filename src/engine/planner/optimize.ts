@@ -18,6 +18,8 @@ import { describeKeys as describeKeysText } from '../index/lookup.ts';
 import { columnsOfIndex, indexNameOf, indexSpecsOf, isClusteringIndex, joinIndexFor } from '../index/spec.ts';
 import { mapChildren, walkExpr } from '../parser/index.ts';
 import { arithmetic, negate } from '../value.ts';
+import { callScalar, concat } from '../functions.ts';
+import { sqlString } from '../parser/print.ts';
 import type { CompareOp, Expr, SortKey } from '../parser/index.ts';
 import { childOf, conjoin, conjuncts, equalityOn, exprToSql, formatRangeBounds, joinsIn, lookupText, rangeOn } from './plan.ts';
 import { isLeftDeep, searchJoinShapes, treeText } from './joinShapes.ts';
@@ -190,22 +192,25 @@ function foldComparison(expr: Extract<Expr, { kind: 'compare' }>): 'true' | 'fal
   return null;
 }
 
-/** Arithmetic built only from literals — `2 + 3`, `-(4 * 5)` — which needs no row to evaluate. */
+/** Arithmetic and functions built only from literals — `2 + 3`, `-(4 * 5)`, `UPPER('a')` — which need no row to evaluate. */
 function isConstantArithmetic(expr: Expr): boolean {
   if (expr.kind === 'literal') return true;
-  if (expr.kind === 'arith') return isConstantArithmetic(expr.left) && isConstantArithmetic(expr.right);
+  if (expr.kind === 'arith' || expr.kind === 'concat') return isConstantArithmetic(expr.left) && isConstantArithmetic(expr.right);
+  if (expr.kind === 'call') return expr.args.every(isConstantArithmetic);
   if (expr.kind === 'neg') return isConstantArithmetic(expr.operand);
   return false;
 }
 
 function literalFor(value: SqlValue, span: Expr['span']): Expr {
-  return { kind: 'literal', value, raw: value === null ? 'NULL' : String(value), span };
+  return { kind: 'literal', value, raw: value === null ? 'NULL' : typeof value === 'string' ? sqlString(value) : String(value), span };
 }
 
 function evaluateConstant(expr: Expr): SqlValue {
   if (expr.kind === 'literal') return expr.value;
   if (expr.kind === 'neg') return negate(evaluateConstant(expr.operand));
   if (expr.kind === 'arith') return arithmetic(expr.op, evaluateConstant(expr.left), evaluateConstant(expr.right));
+  if (expr.kind === 'concat') return concat(evaluateConstant(expr.left), evaluateConstant(expr.right));
+  if (expr.kind === 'call') return callScalar(expr.fn, expr.args.map(evaluateConstant));
   return null;
 }
 
@@ -216,7 +221,7 @@ function evaluateConstant(expr: Expr): SqlValue {
  * on a literal at all. Outermost only: `2 + 3 * 4` is one fold to 14, not two.
  */
 function foldArithmetic(expr: Expr, folds: { before: string; after: string }[]): Expr {
-  if ((expr.kind === 'arith' || expr.kind === 'neg') && isConstantArithmetic(expr)) {
+  if (expr.kind !== 'literal' && isConstantArithmetic(expr)) {
     const folded = literalFor(evaluateConstant(expr), expr.span);
     folds.push({ before: exprToSql(expr), after: folded.kind === 'literal' ? folded.raw : '' });
     return folded;

@@ -23,6 +23,7 @@
 import { aggregateKeyOf, columnKey } from '../parser/index.ts';
 import type { CompareOp, Expr } from '../parser/index.ts';
 import { arithmetic, negate as negateValue } from '../value.ts';
+import { callScalar, concat } from '../functions.ts';
 import type { Row, SqlValue } from '../types.ts';
 
 /** null means UNKNOWN. */
@@ -39,6 +40,17 @@ export function evaluateValue(expr: Expr, row: Row): SqlValue {
       return arithmetic(expr.op, evaluateValue(expr.left, row), evaluateValue(expr.right, row));
     case 'neg':
       return negateValue(evaluateValue(expr.operand, row));
+    case 'concat':
+      return concat(evaluateValue(expr.left, row), evaluateValue(expr.right, row));
+    case 'call':
+      return callScalar(expr.fn, expr.args.map((arg) => evaluateValue(arg, row)));
+    // The first branch that holds (plan.md §30 E5). UNKNOWN is not TRUE, so `CASE x WHEN NULL` never holds.
+    case 'case': {
+      const operand = expr.operand && evaluateValue(expr.operand, row);
+      const taken = expr.branches.find((b) => (operand === undefined ? evaluatePredicate(b.when, row) : compare('=', operand, evaluateValue(b.when, row))) === true);
+      const result = taken ? taken.then : expr.otherwise;
+      return result ? evaluateValue(result, row) : null;
+    }
     // A HAVING aggregate is a value the aggregate operator already computed for this group (plan.md §25.4 B2).
     case 'aggregate':
       return row[aggregateKeyOf(expr.fn, expr.arg)] ?? null;
@@ -179,6 +191,9 @@ export function evaluatePredicate(expr: Expr, row: Row): Truth {
 
     case 'aggregate':
     case 'arith':
+    case 'concat':
+    case 'call':
+    case 'case':
     case 'neg': {
       // A number used where a truth value is wanted: non-zero is TRUE, NULL is UNKNOWN.
       const value = evaluateValue(expr, row);

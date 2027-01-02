@@ -1,5 +1,6 @@
 import type { SqlValue } from '../types.ts';
 import type { ArithOp } from '../value.ts';
+import type { ScalarFn } from '../functions.ts';
 import { aggregateKeyOf, exprToSql } from './print.ts';
 export { aggregateKeyOf, tableRefSql } from './print.ts';
 
@@ -62,6 +63,16 @@ export type Expr =
   | { kind: 'arith'; op: ArithOp; left: Expr; right: Expr; span: Span }
   /** Unary minus on anything that is not a plain numeric literal (`-5` is folded to a literal at parse time). */
   | { kind: 'neg'; operand: Expr; span: Span }
+  /** `a || b` (plan.md §30 E5): the two as text, joined. NULL on either side is NULL. */
+  | { kind: 'concat'; left: Expr; right: Expr; span: Span }
+  /** `UPPER(x)`, `COALESCE(a, b)` (plan.md §30 E5): one value from the values in `args`. See `functions.ts`. */
+  | { kind: 'call'; fn: ScalarFn; args: Expr[]; span: Span }
+  /**
+   * `CASE [operand] WHEN … THEN … [ELSE …] END` (plan.md §30 E5): the `then` of the first branch that holds, or `otherwise`,
+   * or NULL. With an `operand`, a branch holds when its `when` equals it; without one, when its `when` is TRUE. UNKNOWN
+   * is neither, so a NULL operand equals no branch. Branches after the one that holds are not evaluated.
+   */
+  | { kind: 'case'; operand?: Expr; branches: CaseBranch[]; otherwise?: Expr; span: Span }
   /**
    * An aggregate call inside a `HAVING` predicate (plan.md §25.4 B2) — `COUNT(*) > 1`. It is a *reference to a
    * value the aggregate operator computes per group*: at run time it reads the group row's `key`
@@ -100,6 +111,12 @@ export type Expr =
        */
       applied?: string;
     };
+
+/** One `WHEN … THEN …` of a `CASE`. */
+export interface CaseBranch {
+  when: Expr;
+  then: Expr;
+}
 
 /**
  * The subquery inside `EXISTS (…)` (plan.md §27.5 S1): `SELECT * | value | column FROM table [WHERE expr]`. What it
@@ -634,7 +651,12 @@ export function childrenOf(expr: Expr): Expr[] {
     case 'and':
     case 'or':
     case 'arith':
+    case 'concat':
       return [expr.left, expr.right];
+    case 'call':
+      return expr.args;
+    case 'case':
+      return [...(expr.operand ? [expr.operand] : []), ...expr.branches.flatMap((b) => [b.when, b.then]), ...(expr.otherwise ? [expr.otherwise] : [])];
     case 'not':
     case 'isNull':
     case 'neg':
@@ -659,7 +681,17 @@ export function mapChildren(expr: Expr, f: (child: Expr) => Expr): Expr {
     case 'and':
     case 'or':
     case 'arith':
+    case 'concat':
       return { ...expr, left: f(expr.left), right: f(expr.right) };
+    case 'call':
+      return { ...expr, args: expr.args.map(f) };
+    case 'case':
+      return {
+        ...expr,
+        ...(expr.operand ? { operand: f(expr.operand) } : {}),
+        branches: expr.branches.map((b) => ({ when: f(b.when), then: f(b.then) })),
+        ...(expr.otherwise ? { otherwise: f(expr.otherwise) } : {}),
+      };
     case 'not':
     case 'isNull':
     case 'neg':

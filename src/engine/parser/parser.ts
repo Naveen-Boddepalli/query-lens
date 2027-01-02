@@ -21,7 +21,7 @@
  *   columnList    := '(' identifier (',' identifier)* ')'
  *   valueList     := '(' value (',' value)* ')'
  *   value         := an expr built from literals only — number | string | NULL | TRUE | FALSE,
- *                    negated or combined with arithmetic, folded to one value at parse time
+ *                    combined with arithmetic, `||` and functions, folded to one value at parse time
  *   selectList    := '*' | selectItem (',' selectItem)*
  *   selectItem    := (aggregateCall | expr) [AS identifier] | identifier '.' '*'
  *   aggregateCall := ('COUNT'|'SUM'|'AVG'|'MIN'|'MAX') '(' ('*' | qualifiedColumn) ')'
@@ -38,11 +38,15 @@
  *   compareOp     := '=' | '<>' | '!=' | '<' | '>' | '<=' | '>='
  *   operand       := additive
  *   additive      := multiplicative (('+' | '-') multiplicative)*
- *   multiplicative := unary (('*' | '/' | '%') unary)*
+ *   multiplicative := concat (('*' | '/' | '%') concat)*
+ *   concat        := unary ('||' unary)*         -- never beside arithmetic without parentheses
  *   unary         := '-' unary | primary
  *   primary       := qualifiedColumn | number | string | NULL | TRUE | FALSE | '(' expr ')'
+ *                    | functionCall | caseExpr
  *                    | aggregateCall              -- only inside HAVING
  *                    | EXISTS '(' existsSubquery ')'   -- only in a SELECT's WHERE, as a part joined by AND
+ *   functionCall  := function '(' expr (',' expr)* ')'     -- `SCALAR_FUNCTIONS`
+ *   caseExpr      := CASE [operand] (WHEN expr THEN expr)+ [ELSE expr] END
  *   existsSubquery := SELECT ('*' | value | qualifiedColumn) FROM identifier [WHERE expr]
  *   qualifiedColumn := identifier ['.' identifier]
  *
@@ -90,6 +94,7 @@ import type {
   AggregateArg,
   AggregateFn,
   AnalyzeStatement,
+  CaseBranch,
   CreateStatisticsStatement,
   CompareOp,
   CompoundStatement,
@@ -119,6 +124,8 @@ import type {
 import { aggregateKeyOf, baseTableOf, columnKey, itemNamed, mapChildren, outerReferencesOf, selectItemKey, sourceKeyOf, walkExpr } from './ast.ts';
 import { exprToSql, sqlString } from './print.ts';
 import { arithmetic, negate } from '../value.ts';
+import { callScalar, concat, isScalarFn, SCALAR_FUNCTIONS } from '../functions.ts';
+import type { ScalarFn } from '../functions.ts';
 import { syntaxHint } from './hints.ts';
 import { expandStars, outputColumns, resolverFor } from './names.ts';
 import type { Catalog, NameSource, Resolver, TableStar, WrittenSelectList } from './names.ts';
@@ -160,6 +167,8 @@ interface Cursor {
    * `FROM` is known.
    */
   correlating: boolean;
+  /** Inside an expression of a SELECT list, for what to say about an aggregate there. */
+  inSelectItem: boolean;
   /** The tables a plain column name in a join is looked up in, and `t.*` read from (plan.md §30 E4). */
   names: NameSource & { ctes: Map<string, readonly string[] | undefined> };
   /** The text being parsed — a scalar subquery keeps its own slice of it (plan.md §27.5 S6). */
@@ -209,7 +218,7 @@ function makeCursor(tokens: Token[], sql: string, catalog?: Catalog): Cursor {
     throw new ParseError(`Expected ${what}, found ${describe(token)}.`, token);
   }
 
-  return { allowAggregates: false, allowExists: false, inSubquery: false, correlating: false, names: { catalog, ctes: new Map() }, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
+  return { allowAggregates: false, allowExists: false, inSubquery: false, correlating: false, inSelectItem: false, names: { catalog, ctes: new Map() }, sql, peek, peekAt, next, atEnd, guardScope, expectKeyword, expectIdentifier };
 }
 
 /** The v0 aggregate functions. Not tokenizer keywords — they parse as identifiers, recognised by name here. */
@@ -248,7 +257,9 @@ function parseSelectItem(c: Cursor): SelectItem {
     return parseAggregateCall(c, token, upper);
   }
 
+  c.inSelectItem = true;
   const expr = parseExpr(c, true);
+  c.inSelectItem = false;
   const name = parseItemName(c);
   const alias = name?.value;
 
@@ -967,7 +978,7 @@ function parsePrimary(c: Cursor): Expr {
       throw new ParseError(
         `\`${token.value.toUpperCase()}(…)\` cannot be used here.`,
         token,
-        'An aggregate has no group to read in a WHERE clause — WHERE filters rows *before* they are grouped. Put it in HAVING, which filters the groups.',
+        c.inSelectItem ? AGGREGATE_IN_EXPRESSION_HINT : 'An aggregate has no group to read in a WHERE clause — WHERE filters rows *before* they are grouped. Put it in HAVING, which filters the groups.',
       );
     }
     c.next();
@@ -976,6 +987,8 @@ function parsePrimary(c: Cursor): Expr {
     const { arg, close } = parseAggregateArgs(c, upper);
     return { kind: 'aggregate', fn: upper as AggregateFn, arg, span: { from: token.from, to: close.to } };
   }
+  if (token.type === 'identifier' && isScalarFn(token.upper) && c.peekAt(1).type === 'lparen') return parseFunctionCall(c, token.upper);
+  if (startsCase(c)) return parseCase(c);
   if (token.type === 'identifier') {
     c.next();
     const ref = parseQualifiedColumnTail(c, token);
@@ -1070,6 +1083,61 @@ function parsePrimary(c: Cursor): Expr {
   throw new ParseError(`Expected a column name or a value, found ${describe(token)}.`, token);
 }
 
+const AGGREGATE_IN_EXPRESSION_HINT =
+  'An aggregate stands on its own in the SELECT list. Work it out in a subquery first: `SELECT ROUND(x, 2) FROM (SELECT AVG(a) AS x FROM t) AS s`.';
+
+/** `UPPER(name)`, from its name. */
+function parseFunctionCall(c: Cursor, fn: ScalarFn): Expr {
+  const token = c.next();
+  const { min, max, usage } = SCALAR_FUNCTIONS[fn];
+  const empty = c.peekAt(1);
+  const list = empty.type === 'rparen' ? (c.next(), c.next(), { items: [], to: empty.to }) : parseParenList(c, `values of ${fn}`, (inner) => parseExpr(inner, true));
+  const span = { from: token.from, to: list.to };
+  const n = list.items.length;
+  if (n < min || n > max) {
+    const takes = max === Infinity ? `at least ${String(min)}` : min === max ? String(min) : `${String(min)} or ${String(max)}`;
+    throw new ParseError(`\`${fn}\` takes ${takes} value${takes === '1' ? '' : 's'}, not ${String(n)}.`, span, `Write \`${usage}\`.`);
+  }
+  return { kind: 'call', fn, args: list.items, span };
+}
+
+/** The words of a `CASE`. Not keywords: a table may well have a column called `end`. */
+const isCaseWord = (t: Token, word: string): boolean => t.type === 'identifier' && t.upper === word;
+
+/** Whether a `CASE` starts here, and not a column of that name: what follows could only begin a value. */
+function startsCase(c: Cursor): boolean {
+  if (!isCaseWord(c.peek(), 'CASE')) return false;
+  const after = c.peekAt(1);
+  // `case - 1` takes one from a column; `CASE -1 WHEN …` has a WHEN to come.
+  if (after.type === 'operator' && after.value === '-') {
+    for (let i = 2; !['eof', 'comma', 'keyword'].includes(c.peekAt(i).type); i++) if (isCaseWord(c.peekAt(i), 'WHEN')) return true;
+    return false;
+  }
+  return (['identifier', 'number', 'string', 'lparen'].includes(after.type) || isKeyword(after, 'NULL', 'TRUE', 'FALSE'));
+}
+
+/** `CASE [operand] WHEN … THEN … [ELSE …] END` (plan.md §30 E5). */
+function parseCase(c: Cursor): Expr {
+  const start = c.next();
+  const expectWord = (word: string, what: string): Token => {
+    const token = c.peek();
+    if (isCaseWord(token, word)) return c.next();
+    c.guardScope(token);
+    throw new ParseError(`Expected \`${word}\` ${what}, found ${describe(token)}.`, token, 'A CASE reads `CASE WHEN price > 10 THEN 1 ELSE 0 END`.');
+  };
+  const operand = isCaseWord(c.peek(), 'WHEN') ? undefined : parseOperand(c);
+  const branches: CaseBranch[] = [];
+  do {
+    expectWord('WHEN', 'after CASE');
+    const when = operand ? parseOperand(c) : parseExpr(c);
+    expectWord('THEN', 'after the WHEN');
+    branches.push({ when, then: parseExpr(c, true) });
+  } while (isCaseWord(c.peek(), 'WHEN'));
+  const otherwise = isCaseWord(c.peek(), 'ELSE') ? (c.next(), parseExpr(c, true)) : undefined;
+  const end = expectWord('END', 'to finish the CASE');
+  return { kind: 'case', ...(operand ? { operand } : {}), branches, ...(otherwise ? { otherwise } : {}), span: { from: start.from, to: end.to } };
+}
+
 const numericLiteral = (e: Expr): e is Extract<Expr, { kind: 'literal' }> & { value: number } =>
   e.kind === 'literal' && typeof e.value === 'number';
 
@@ -1092,19 +1160,39 @@ function parseUnary(c: Cursor): Expr {
   return parsePrimary(c);
 }
 
-function parseMultiplicative(c: Cursor): Expr {
+const isArithmetic = (t: Token): boolean => t.type === 'star' || (t.type === 'operator' && ['+', '-', '/', '%'].includes(t.value));
+
+/**
+ * `a || b` (plan.md §30 E5). Beside arithmetic it needs parentheses: `'n' || a + 1` is `'n' || (a + 1)` in PostgreSQL and
+ * `('n' || a) + 1` in SQLite, so the parser refuses it rather than choose.
+ */
+function parseConcat(c: Cursor): Expr {
+  const before = c.peekAt(-1);
   let left = parseUnary(c);
+  while (c.peek().value === '||' && c.peek().type === 'operator') {
+    const bars = c.next();
+    const right = parseUnary(c);
+    left = { kind: 'concat', left, right, span: { from: left.span.from, to: right.span.to } };
+    if (isArithmetic(before) || isArithmetic(c.peek())) {
+      throw new ParseError('`||` beside arithmetic needs parentheses.', bars, "Databases disagree on which goes first. Write `'Total: ' || (a + b)`.");
+    }
+  }
+  return left;
+}
+
+function parseMultiplicative(c: Cursor): Expr {
+  let left = parseConcat(c);
   for (;;) {
     const t = c.peek();
     const isMul = t.type === 'star' || (t.type === 'operator' && (t.value === '/' || t.value === '%'));
     if (!isMul) return left;
     c.next();
-    const right = parseUnary(c);
+    const right = parseConcat(c);
     left = { kind: 'arith', op: t.value as '*' | '/' | '%', left, right, span: { from: left.span.from, to: right.span.to } };
   }
 }
 
-/** The operand of a comparison or a test: `+ -` over `* / %` over unary minus over a primary. */
+/** The operand of a comparison or a test: `+ -` over `* / %` over `||` over unary minus over a primary. */
 function parseOperand(c: Cursor): Expr {
   let left = parseMultiplicative(c);
   for (;;) {
@@ -1159,7 +1247,7 @@ function finishComparison(c: Cursor, left: Expr): Extract<Expr, { kind: 'compare
 
 /** True for a node that is a truth value on its own, so `WHERE (a = 1 OR b = 2)` needs no operator after it. */
 const isBooleanNode = (e: Expr): boolean =>
-  e.kind !== 'column' && e.kind !== 'literal' && e.kind !== 'arith' && e.kind !== 'neg';
+  !['column', 'literal', 'arith', 'neg', 'concat', 'call', 'case'].includes(e.kind);
 
 /**
  * One predicate: an operand followed by whatever it is being tested against.
@@ -1634,17 +1722,21 @@ function constantValue(expr: Expr): { value: SqlValue } | undefined {
     const inner = constantValue(expr.operand);
     return inner && { value: negate(inner.value) };
   }
-  if (expr.kind === 'arith') {
+  if (expr.kind === 'arith' || expr.kind === 'concat') {
     const left = constantValue(expr.left);
     const right = constantValue(expr.right);
-    return left && right && { value: arithmetic(expr.op, left.value, right.value) };
+    return left && right && { value: expr.kind === 'arith' ? arithmetic(expr.op, left.value, right.value) : concat(left.value, right.value) };
+  }
+  if (expr.kind === 'call') {
+    const args = expr.args.map(constantValue);
+    return args.every((a) => a !== undefined) ? { value: callScalar(expr.fn, args.map((a) => a.value)) } : undefined;
   }
   return undefined;
 }
 
 /**
  * A value for an INSERT's VALUES list: a literal, or arithmetic over literals
- * (`-5`, `2 * 3`), folded to one literal here — the row a statement writes is
+ * (`-5`, `2 * 3`) or a function of them, folded to one literal here — the row a statement writes is
  * known before it runs, so there is nothing to compute later. A column
  * reference is rejected: an INSERT has no row to read it from.
  */
@@ -1667,7 +1759,7 @@ function parseLiteralValue(c: Cursor): Extract<Expr, { kind: 'literal' }> {
     throw new ParseError(
       `Expected a value, found \`${column.name}\`.`,
       column.span,
-      'INSERT takes literal values, or arithmetic on them (`-5`, `2 * 3`) — no column references.',
+      'INSERT takes literal values, or arithmetic and functions of them (`-5`, `2 * 3`) — no column references.',
     );
   }
   c.guardScope(token);
@@ -1779,9 +1871,10 @@ function parseScalarSubquery(c: Cursor): Expr {
       'QueryLens runs one level of subquery inside EXISTS. Compute the value in the outer query instead.',
     );
   }
-  const outer = { allowAggregates: c.allowAggregates, allowExists: c.allowExists };
+  const outer = { allowAggregates: c.allowAggregates, allowExists: c.allowExists, inSelectItem: c.inSelectItem };
   c.allowAggregates = false;
   c.allowExists = false;
+  c.inSelectItem = false;
   c.correlating = true;
   let select: SelectStatement;
   try {
@@ -1795,6 +1888,7 @@ function parseScalarSubquery(c: Cursor): Expr {
   } finally {
     c.allowAggregates = outer.allowAggregates;
     c.allowExists = outer.allowExists;
+    c.inSelectItem = outer.inSelectItem;
   }
   if (select.select.kind === 'star' || select.select.items.length !== 1) {
     throw new ParseError(
@@ -2449,10 +2543,10 @@ export const MAX_HISTOGRAM_BUCKETS = 100;
 
 /**
  * Words the parser reads by their spelling in one place only, and so are not keywords: a column may still be called
- * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5) and `CREATE STATISTICS s (dependencies, ndistinct) ON …`
- * (plan.md §28.5 Q1) are where.
+ * `buckets`. `ANALYZE t WITH n BUCKETS` (plan.md §27.5 T5), `CREATE STATISTICS s (dependencies, ndistinct) ON …`
+ * (plan.md §28.5 Q1) and a `CASE` (plan.md §30 E5) are where.
  */
-export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT', 'MCV', 'MATERIALIZED', 'RECURSIVE']);
+export const CONTEXTUAL_WORDS: ReadonlySet<string> = new Set(['WITH', 'BUCKETS', 'STATISTICS', 'DEPENDENCIES', 'NDISTINCT', 'MCV', 'MATERIALIZED', 'RECURSIVE', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END']);
 
 function parseAnalyzeBody(c: Cursor): AnalyzeStatement {
   const analyzeToken = c.expectKeyword('ANALYZE', 'to begin an analyze');

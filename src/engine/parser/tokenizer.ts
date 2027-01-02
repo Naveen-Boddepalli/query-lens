@@ -169,7 +169,7 @@ export function tokenize(sql: string): Token[] {
     // Two-character operators are tokenised so the parser can reject them with
     // a message about v0 scope rather than a confusing character-level error.
     const two = sql.slice(i, i + 2);
-    if (two === '<=' || two === '>=' || two === '<>' || two === '!=') {
+    if (two === '<=' || two === '>=' || two === '<>' || two === '!=' || two === '||') {
       i += 2;
       tokens.push({ type: 'operator', value: two, upper: two, from: start, to: i });
       continue;

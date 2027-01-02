@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GRAMMAR, ruleNamed } from '../grammar.ts';
 import type { GrammarPart } from '../grammar.ts';
+import { isScalarFn } from '../../engine/functions.ts';
 import { KEYWORDS } from '../../engine/parser/tokenizer.ts';
 import { AGGREGATE_FNS, CONTEXTUAL_WORDS, parseStatement } from '../../engine/parser/parser.ts';
 
@@ -30,8 +31,8 @@ describe('grammar data — structural consistency', () => {
       walk(r.parts, (part) => {
         if (part.kind === 'literal' && /^[A-Z]+$/.test(part.text)) {
           expect(
-            KEYWORDS.has(part.text) || AGGREGATE_FNS.has(part.text) || CONTEXTUAL_WORDS.has(part.text),
-            `${r.name} claims "${part.text}" is a keyword, an aggregate function or a contextual word`,
+            KEYWORDS.has(part.text) || AGGREGATE_FNS.has(part.text) || isScalarFn(part.text) || CONTEXTUAL_WORDS.has(part.text),
+            `${r.name} claims "${part.text}" is a keyword, a function or a contextual word`,
           ).toBe(true);
         }
       });
@@ -127,6 +128,10 @@ describe('grammar data — every rule is demonstrated by a query the real parser
     ['primary — a scalarSubquery', 'SELECT name, age - (SELECT AVG(age) FROM users) FROM users WHERE id = (SELECT id FROM users ORDER BY age DESC LIMIT 1)'],
     ['operand — + and - repeated', 'SELECT * FROM users WHERE age + 1 - 2 > 3'],
     ['multiplicative — * / % repeated', 'SELECT * FROM users WHERE age * 2 / 3 % 4 = 1'],
+    ['concat — repeated', "SELECT name || ' ' || id AS label FROM users WHERE name || 'x' = 'ax'"],
+    ['functionCall — every function', "SELECT UPPER(name), LOWER(name), LENGTH(name), TRIM(name), SUBSTR(name, 1), SUBSTRING(name, 1, 2), REPLACE(name, 'a', 'b'), COALESCE(age, id, 0), NULLIF(age, 0), ABS(age), ROUND(age, 1) FROM users"],
+    ['caseExpr — searched, with and without ELSE', "SELECT CASE WHEN age > 60 THEN 'old' WHEN age > 30 THEN 'mid' ELSE 'young' END, CASE WHEN age IS NULL THEN 1 END FROM users"],
+    ['caseExpr — with an operand', "UPDATE users SET name = CASE age WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE name END"],
     ['unary — minus, nested', 'SELECT * FROM users WHERE age > - -5'],
     ['selectItem — an expression with AS', 'SELECT id, age * 2 AS double, name AS label FROM users'],
     ['assignment — an expression on the right', 'UPDATE users SET age = age + 1, name = name'],

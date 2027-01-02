@@ -19,7 +19,7 @@ export function sqlString(value: string): string {
 
 /**
  * How tightly a node binds, for parenthesising: OR < AND < NOT < a predicate <
- * `+ -` < `* / %` < unary minus < an atom. (plan.md §25.4 B1.)
+ * `||` < `+ -` < `* / %` < unary minus < an atom. (plan.md §25.4 B1.)
  */
 function precedence(expr: Expr): number {
   switch (expr.kind) {
@@ -34,10 +34,12 @@ function precedence(expr: Expr): number {
     case 'in':
     case 'like':
       return 4;
+    case 'concat':
+      return 5;
     case 'arith':
-      return expr.op === '+' || expr.op === '-' ? 5 : 6;
+      return expr.op === '+' || expr.op === '-' ? 6 : 7;
     case 'neg':
-      return 7;
+      return 8;
     // An atom. An `exists` is one too: its parentheses are part of its syntax, so it never needs another pair — and so
     // is a scalar subquery's (plan.md §27.5 S6).
     case 'column':
@@ -45,7 +47,9 @@ function precedence(expr: Expr): number {
     case 'aggregate':
     case 'exists':
     case 'scalar':
-      return 8;
+    case 'call':
+    case 'case':
+      return 9;
   }
 }
 
@@ -94,11 +98,22 @@ export function exprToSql(expr: Expr): string {
       const p = precedence(expr);
       return `${at(expr.left, p)} ${expr.op} ${at(expr.right, p + 1)}`;
     }
+    case 'concat': {
+      // Beside `||`, arithmetic has to have its parentheses: the parser refuses it without them.
+      const side = (child: Expr, min: number): string => (child.kind === 'arith' ? `(${exprToSql(child)})` : at(child, min));
+      return `${side(expr.left, 5)} || ${side(expr.right, 6)}`;
+    }
+    case 'call':
+      return `${expr.fn}(${expr.args.map(exprToSql).join(', ')})`;
+    case 'case': {
+      const branches = expr.branches.map((b) => ` WHEN ${exprToSql(b.when)} THEN ${exprToSql(b.then)}`).join('');
+      return `CASE${expr.operand ? ` ${exprToSql(expr.operand)}` : ''}${branches}${expr.otherwise ? ` ELSE ${exprToSql(expr.otherwise)}` : ''} END`;
+    }
     case 'neg': {
       // `- -x` would read as a comment, and `-(a + b)` needs its parentheses.
       const inner = expr.operand;
       const wrap = inner.kind === 'neg' || (inner.kind === 'literal' && inner.raw.startsWith('-'));
-      return wrap ? `-(${exprToSql(inner)})` : `-${at(inner, 7)}`;
+      return wrap ? `-(${exprToSql(inner)})` : `-${at(inner, 8)}`;
     }
   }
 }

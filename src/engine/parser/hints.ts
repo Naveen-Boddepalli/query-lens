@@ -1,3 +1,4 @@
+import { SCALAR_FUNCTIONS } from '../functions.ts';
 import { type Token } from './tokenizer.ts';
 
 /**
@@ -9,7 +10,8 @@ import { type Token } from './tokenizer.ts';
  */
 
 const STATEMENTS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'EXPLAIN', 'ANALYZE'];
-const FUNCTIONS = ['COUNT', 'SUM', 'AVG', 'MIN', 'MAX'];
+const AGGREGATES = ['COUNT', 'SUM', 'AVG', 'MIN', 'MAX'];
+const FUNCTIONS = [...AGGREGATES, ...Object.keys(SCALAR_FUNCTIONS)];
 const CLAUSES = ['WHERE', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'CROSS', 'UNION'];
 
 /** Whether one slip separates the words: a letter added, dropped or changed, or two neighbours swapped. */
@@ -39,7 +41,6 @@ export function characterHint(sql: string, at: number): string | undefined {
   if (c === '"') return "Text goes in single quotes, like 'Ada'. Table and column names are written without quotes.";
   if (c === '`' || c === '[') return 'Write table and column names as they are, without quotes or brackets.';
   if ('‘’“”'.includes(c)) return "These are curly quotes. Text goes in straight single quotes, like 'Ada'.";
-  if (sql.startsWith('||', at)) return 'Joining text with `||` is not supported. Select the columns separately.';
   if (sql.startsWith('&&', at)) return 'Write `AND`.';
   if (c === '!') return 'Write `NOT`, or `<>` for "not equal".';
   if (c === '#') return 'A comment starts with `--`.';
@@ -77,12 +78,13 @@ export function syntaxHint(tokens: readonly Token[], from: number, message: stri
   if (isWord(token, 'OVER') || (token.type === 'lparen' && tokens.slice(at).some((t) => isWord(t, 'OVER')))) {
     return 'Window functions are not supported.';
   }
-  if (token.type === 'lparen' && before.type === 'identifier') {
+  // `SUM(ROUND(x))`: the function exists, and what is wrong is that the aggregate computes — said below.
+  if (token.type === 'lparen' && before.type === 'identifier' && !message.startsWith('Expected `)` after the aggregate')) {
     // An aggregate in the wrong place, as in `FROM t COUNT(*)`: it is a function, so this would contradict itself.
     if (FUNCTIONS.includes(before.upper)) return undefined;
+    if (before.upper === 'CONCAT') return "Join text with `||`: `a || ' ' || b`.";
     return `\`${before.value}\` is not a function QueryLens has. The functions are ${FUNCTIONS.join(', ')}.`;
   }
-  if (isWord(before, 'CASE')) return 'CASE is not supported. Select the column and read its values.';
   if (isWord(before, 'TOP') && token.type === 'number') return `Write \`LIMIT ${token.value}\` at the end of the query.`;
   if (isWord(before, 'FETCH')) return 'Write `LIMIT n` at the end of the query.';
   if (token.type === 'star' && before.type === 'dot') return 'Write `*` for every column, or name the columns you want.';
