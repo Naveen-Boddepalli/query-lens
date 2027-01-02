@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`CASE` and functions** (plan.md §30 E5). `CASE WHEN … THEN … ELSE … END`, and the form that compares one value, in
+  a SELECT list, `WHERE`, `HAVING`, `ON` and `UPDATE … SET`. `UPPER`, `LOWER`, `LENGTH`, `TRIM`, `SUBSTR` (or
+  `SUBSTRING`), `REPLACE`, `COALESCE`, `NULLIF`, `ABS` and `ROUND`, and `||` to join text, there and in
+  `INSERT … VALUES`. A function of constants is worked out once, so an index can still look the answer up. Checked
+  against SQLite, in generated queries too; four differences are in the answers ledger.
 - **Easier joins** (plan.md §30 E4). `SELECT name, title FROM authors JOIN posts ON authors.id = authorId` now runs: a
   plain column name is found in the one table that has it, and a name two tables share is refused with both choices.
   `t.*` selects every column of one table, beside other items too. `ON` takes more conditions after its equality, joined by
